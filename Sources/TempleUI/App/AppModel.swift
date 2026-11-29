@@ -1906,11 +1906,13 @@ public final class AppModel: ObservableObject {
         // "Open" is the sidebar's own open group, held still under the
         // pointer, so closing a tab from the sidebar doesn't pull its
         // project out from under it.
-        // A tab also makes its project open before its agent has reported
-        // a session (a new Codex tab has no row yet).
+        // A tab whose agent has not reported a session yet (a new Codex tab
+        // has no row) makes its project open too. Only those: a tab with a
+        // session goes through the held open group, so opening one doesn't
+        // move projects under the pointer.
         let group = sidebarOpenGroup()
         var kept = Set(all.filter { $0.sessions.contains { group.isOpen($0.id) } }.map(\.key))
-        kept.formUnion(openSessions.openProjectKeys)
+        kept.formUnion(openSessions.tabs.filter { $0.kind == .session && $0.sessionKey == nil }.map(\.projectKey))
         if let activeKey = openSessions.activeProjectKey { kept.insert(activeKey) }
         // Closed projects fill in recency, except under Custom, where the
         // person's own order is the priority: a project dragged to the top
