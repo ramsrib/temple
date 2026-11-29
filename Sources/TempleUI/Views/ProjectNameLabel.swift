@@ -16,6 +16,8 @@ struct ProjectNameLabel: View {
     /// The name's own style (selection weight, colour) is the caller's.
     var nameStyle: AnyShapeStyle = AnyShapeStyle(.primary)
     var axis: Axis = .horizontal
+    /// Where the two lines line up when stacked (`.vertical`).
+    var alignment: HorizontalAlignment = .center
 
     /// The machine's tag, or nil on this Mac.
     static func hostTag(_ key: ProjectKey) -> String? {
@@ -30,7 +32,7 @@ struct ProjectNameLabel: View {
                 host
             }
         case .vertical:
-            VStack(spacing: 1) {
+            VStack(alignment: alignment, spacing: 1) {
                 name
                 host
             }

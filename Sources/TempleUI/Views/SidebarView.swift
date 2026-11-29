@@ -8,7 +8,9 @@ import TempleCore
 /// open).
 struct SidebarView: View {
     @EnvironmentObject var model: AppModel
-    @State private var showAllProjects = false
+    /// The blocks whose "N more projects" row is open: a machine's when
+    /// grouped by machine, nil for the one ungrouped list.
+    @State private var expandedFolds: Set<HostID?> = []
     /// Hosts whose projects are folded under their heading (Group by Host).
     /// Not persisted, as a project's fold isn't.
     @State private var collapsedHosts: Set<HostID> = []
@@ -238,18 +240,13 @@ struct SidebarView: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 4)
                     }
-                    let capped = model.capped(allProjects)
-                    let shown = showAllProjects ? allProjects : capped
-                    // Grouped by machine, each machine's projects sit under
-                    // its own heading; with every project on this Mac there
-                    // is nothing to group and no heading.
-                    let byMachine = model.sidebarOptions.grouping == .machine
-                        && shown.contains { !$0.key.host.isLocal }
-                    ForEach(Array(shown.enumerated()), id: \.element.id) { index, project in
-                        let host = project.key.host
-                        let startsHost = byMachine && (index == 0 || shown[index - 1].key.host != host)
-                        if startsHost {
-                            MachineHeading(host: host, expanded: !collapsedHosts.contains(host), isFirst: index == 0) {
+                    // One block per machine when grouped by machine, else one:
+                    // each lists its shown projects, then, expanded, the ones
+                    // its fold row reveals (AppModel.sidebarBlocks).
+                    let blocks = model.sidebarBlocks(allProjects)
+                    ForEach(Array(blocks.enumerated()), id: \.offset) { blockIndex, block in
+                        if let host = block.host {
+                            MachineHeading(host: host, expanded: !collapsedHosts.contains(host), isFirst: blockIndex == 0) {
                                 withAnimation(.easeInOut(duration: 0.18)) {
                                     if collapsedHosts.contains(host) { collapsedHosts.remove(host) } else { collapsedHosts.insert(host) }
                                 }
@@ -257,35 +254,36 @@ struct SidebarView: View {
                         }
                         // A folded host hides its projects whole, as a folded
                         // project hides its rows.
-                        if !(byMachine && collapsedHosts.contains(host)) {
-                            ProjectDisclosure(project: project, isFirst: index == 0, showsHost: !byMachine,
-                                              underHost: startsHost)
-                                .transition(.opacity)
-                        }
-                    }
-                    // The number folded away is what the cap left out MINUS the
-                    // active project `capped` appends past it: the old label
-                    // counted that one as hidden while it was on screen.
-                    let hidden = allProjects.count - capped.count
-                    if hidden > 0 {
-                        // The fold is a row in the project headers' own style
-                        // (chevron column, tracked uppercase label, rule to the
-                        // edge, the group gap above): it folds project GROUPS,
-                        // so it speaks the groups' language, the way a project
-                        // header folds its rows. Collapsed it stands where the
-                        // folded projects would, "N MORE PROJECTS" with the
-                        // chevron pointing right; expanded it moves to the end
-                        // of what it revealed, "SHOW FEWER PROJECTS" with the
-                        // chevron down, the way a project's "Show fewer" ends
-                        // its list. The count is the whole label, as in the
-                        // per-project "Show N more".
-                        let noun = hidden == 1 ? "project" : "projects"
-                        ProjectsFoldHeader(
-                            title: showAllProjects ? "Show fewer projects" : "\(hidden) more \(noun)",
-                            spoken: showAllProjects ? "Show fewer projects" : "Show \(hidden) more \(noun)",
-                            expanded: showAllProjects
-                        ) {
-                            showAllProjects.toggle()
+                        if !(block.host.map { collapsedHosts.contains($0) } ?? false) {
+                            let expanded = expandedFolds.contains(block.host)
+                            let projects = expanded ? block.shown + block.folded : block.shown
+                            ForEach(Array(projects.enumerated()), id: \.element.id) { index, project in
+                                ProjectDisclosure(project: project, isFirst: blockIndex == 0 && index == 0,
+                                                  showsHost: block.host == nil, underHost: block.host != nil && index == 0)
+                                    .transition(.opacity)
+                            }
+                            if !block.folded.isEmpty {
+                                // The fold is a row in the project headers' own style
+                                // (chevron column, tracked uppercase label, rule to the
+                                // edge, the group gap above): it folds project GROUPS,
+                                // so it speaks the groups' language, the way a project
+                                // header folds its rows. Collapsed it ends its block,
+                                // "N MORE PROJECTS" with the chevron pointing right;
+                                // expanded, what it folded sits above it, after the
+                                // projects already shown, and it reads "SHOW FEWER
+                                // PROJECTS" with the chevron down, the way a project's
+                                // "Show fewer" ends its list. The count is the whole
+                                // label, as in the per-project "Show N more".
+                                let hidden = block.folded.count
+                                let noun = hidden == 1 ? "project" : "projects"
+                                ProjectsFoldHeader(
+                                    title: expanded ? "Show fewer projects" : "\(hidden) more \(noun)",
+                                    spoken: expanded ? "Show fewer projects" : "Show \(hidden) more \(noun)",
+                                    expanded: expanded
+                                ) {
+                                    if expanded { expandedFolds.remove(block.host) } else { expandedFolds.insert(block.host) }
+                                }
+                            }
                         }
                     }
                 }

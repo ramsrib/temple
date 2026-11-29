@@ -25,12 +25,14 @@ struct NewSessionPickerView: View {
         // below it, "Choose folder on <host>…" per host a session can start on.
         let rowCount = projects.count + 1 + hosts.count
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 18))
+                    .foregroundStyle(.secondary)
                 TextField("New \(model.newSessionPickerAgent.displayName) session in project…",
                           text: $query)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 16))
+                    .font(.system(size: 20))
                     .focused($fieldFocused)
                     .onSubmit { open(index: selection, in: projects, hosts: hosts) }
                     .onChange(of: query) { selection = 0 }
@@ -40,13 +42,14 @@ struct NewSessionPickerView: View {
                         fieldFocused = true
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 13))
+                            .font(.system(size: 15))
                             .foregroundStyle(.tertiary)
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(14)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
 
             Divider()
 
@@ -74,7 +77,12 @@ struct NewSessionPickerView: View {
                     }
                 }
                 .frame(height: min(CGFloat(rowCount) * Self.rowHeight, 340))
-                .thinScrollers()
+                // No scroller: with "Show scroll bars: Always" (or a mouse attached) it
+                // took a strip at the right edge, and the rows' highlight sat
+                // twice as far from the right side as the left, clipped square
+                // until the first scroll. The half row at the bottom says more
+                // are below; the keys and the wheel scroll it.
+                .scrollIndicators(.never)
                 .onChange(of: selection) {
                     let target: AnyHashable
                     if selection < projects.count { target = AnyHashable(projects[selection].key) }
@@ -84,7 +92,7 @@ struct NewSessionPickerView: View {
                 }
             }
         }
-        .frame(width: 560)   // matches CommandPaletteView — visual siblings
+        .frame(width: CommandPaletteView.width)   // visual siblings
         .panelChrome()
         // The field takes the keyboard on mount and gives it back when the
         // picker goes (OverlayFocus).

@@ -5,14 +5,15 @@ import TempleCore
 /// ⌘⇥ order), not row order: hold ⌃ and tap ⇥ to walk, release ⌃ to land — so
 /// one tap bounces to the tab you were just on, wherever it lives.
 ///
-/// A centred list in the ⌘P switcher's frame (round 3). A tab is identified
+/// A list in the ⌘P switcher's frame (round 3), anchored high in the
+/// window like ⌘K (Spotlight's height) since 2026-11-29. A tab is identified
 /// by a sentence, its title, and a sentence fits a row, not a tile: round 2's
 /// 196×92 cards held one line of text in a 2:1 box, so 40% of every card was
 /// empty and the selection painted that empty slab. Nor is it the old ⌘K
-/// twin (top-anchored, ⌘K's width, two-line rows), which read as a search box
-/// with its field missing: this is narrower, centred in the window, one line
-/// a row, with no field, and says how it is used at the bottom. It is the
-/// form VS Code's and JetBrains' ⌃⇥ switchers take.
+/// twin (⌘K's width, two-line rows), which read as a search box with its
+/// field missing: this is narrower, one line a row, with no field, and says
+/// how it is used at the bottom. It is the form VS Code's and JetBrains' ⌃⇥
+/// switchers take.
 struct TabSwitcherHUD: View {
     @EnvironmentObject var model: AppModel
 
@@ -22,14 +23,17 @@ struct TabSwitcherHUD: View {
     /// tells you where you would land but not where you would be leaving.
     private var current: SessionTab.ID? { model.openSessions.activeTabID }
 
-    static let width: CGFloat = 480
-    static let rowHeight: CGFloat = 36
+    static let width: CGFloat = 560
+    static let rowHeight: CGFloat = 42
     /// Rows shown before the list scrolls.
     static let maxRows = 9
 
     var body: some View {
         let tabs = self.tabs
-        let listHeight = CGFloat(min(tabs.count, Self.maxRows)) * Self.rowHeight
+        // Past maxRows, half of the next row shows: there are more.
+        let listHeight = tabs.count > Self.maxRows
+            ? (CGFloat(Self.maxRows) + 0.5) * Self.rowHeight
+            : CGFloat(tabs.count) * Self.rowHeight
         VStack(spacing: 10) {
             ScrollViewReader { proxy in
                 ScrollView {
@@ -42,7 +46,12 @@ struct TabSwitcherHUD: View {
                 }
                 .frame(height: listHeight)
                 .scrollDisabled(tabs.count <= Self.maxRows)
-                .thinScrollers()
+                // No scroller: with "Show scroll bars: Always" (or a mouse attached) it
+                // took a strip at the right edge, and the rows' highlight sat
+                // twice as far from the right side as the left, clipped square
+                // until the first scroll. The half row at the bottom says more
+                // are below; the keys and the wheel scroll it.
+                .scrollIndicators(.never)
                 .onChange(of: model.tabSwitcherSelection) {
                     if let selection = model.tabSwitcherSelection {
                         proxy.scrollTo(selection, anchor: .center)
@@ -50,7 +59,7 @@ struct TabSwitcherHUD: View {
                 }
             }
             Text("Release ⌃ to switch")
-                .font(.system(size: 11))
+                .font(.system(size: 12))
                 .foregroundStyle(.tertiary)
         }
         .padding(.top, 8)
@@ -69,15 +78,15 @@ struct TabSwitcherHUD: View {
             Group {
                 if let symbol = tab.kind.utilitySymbol {
                     Image(systemName: symbol)
-                        .font(.system(size: 12))
+                        .font(.system(size: 14))
                         .foregroundStyle(.secondary)
                 } else {
-                    AgentBadge(agent: tab.agent, size: 14)
+                    AgentBadge(agent: tab.agent, size: 16)
                 }
             }
-            .frame(width: 16)
+            .frame(width: 18)
             Text(model.tabDisplayTitle(tab))
-                .font(.system(size: 13, weight: selected ? .medium : .regular))
+                .font(.system(size: 15, weight: selected ? .medium : .regular))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -85,17 +94,17 @@ struct TabSwitcherHUD: View {
             if tab.kind == .session {
                 HStack(spacing: 4) {
                     Text(tab.projectKey.name)
-                        .font(.system(size: 12))
+                        .font(.system(size: 13))
                         .foregroundStyle(.secondary)
                     if let host = ProjectNameLabel.hostTag(tab.projectKey) {
                         Text(host)
-                            .font(.system(size: 11))
+                            .font(.system(size: 12))
                             .foregroundStyle(.tertiary)
                     }
                 }
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .frame(maxWidth: 160, alignment: .trailing)
+                .frame(maxWidth: 200, alignment: .trailing)
             }
             // The state column: the tab you are leaving says so; an agent
             // working (or waiting on you) in a tab you are NOT looking at is
@@ -103,15 +112,15 @@ struct TabSwitcherHUD: View {
             Group {
                 if isCurrent {
                     Text("this tab")
-                        .font(.system(size: 11))
+                        .font(.system(size: 12))
                         .foregroundStyle(.tertiary)
                 } else if tab.activity == .running || tab.activity == .needsAttention {
-                    ActivityDot(state: tab.activity, size: 7)
+                    ActivityDot(state: tab.activity, size: 8)
                 }
             }
             .frame(minWidth: 12, alignment: .trailing)
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .frame(height: Self.rowHeight)
         .panelRow(selected: selected, hovering: false, mark: mark)
         .contentShape(Rectangle())

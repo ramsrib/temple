@@ -136,6 +136,102 @@ final class SidebarOrderTests: XCTestCase {
                        "this Mac first, each machine in the sort's order")
     }
 
+    /// Grouped by machine, the cap is each machine's: a cap over the whole
+    /// list kept this Mac's first projects and cut the host's, which come
+    /// after them, so the host's projects and heading never showed (owner,
+    /// 2026-11-29: a remote session open and in use, and no host heading).
+    func testTheProjectCapIsPerMachineWhenGroupedByMachine() {
+        let host = HostID(rawValue: "box")
+        let local = (0..<(AppModel.projectCap + 2)).map {
+            Fixture.row("l\($0)", project: "/p/local\($0)", updated: TimeInterval(100 - $0))
+        }
+        let model = makeModel(local + [Fixture.row("r", project: "/p/remote", updated: 1, host: host)])
+        model.setSidebarGrouping(.machine)
+        open(model, "l0")
+        pump()
+        let remote = ProjectKey(host: host, path: "/p/remote")
+        let capped = model.cappedDisplayProjects
+        XCTAssertEqual(capped.filter { $0.key.host.isLocal }.count, AppModel.projectCap)
+        XCTAssertEqual(capped.last?.key, remote, "the host's project, after this Mac's")
+        XCTAssertEqual(model.hiddenProjectsCount, 2, "only this Mac's overflow is folded")
+
+        model.setSidebarGrouping(.project)
+        XCTAssertFalse(model.cappedDisplayProjects.contains { $0.key == remote },
+                       "ungrouped, one cap over the whole list as before")
+    }
+
+    /// Twelve projects, `p00` the most recent and `p11` the oldest.
+    private func twelve() -> [Session] {
+        (0..<12).map { Fixture.row(String(format: "s%02d", $0), project: String(format: "/p/p%02d", $0),
+                                   updated: TimeInterval(100 - $0)) }
+    }
+
+    private func shownNames(_ model: AppModel) -> [String] { model.cappedDisplayProjects.map(\.key.name) }
+
+    /// Every project with a session open shows, however far down the sort
+    /// it is; closed ones fill the rest of the cap (owner, 2026-11-29: ⌘P
+    /// listed thirteen open projects and the sidebar hid five of them).
+    func testOpenProjectsAlwaysShowAndClosedOnesFillTheRestOfTheCap() {
+        let model = makeModel(twelve())
+        for id in ["s09", "s10", "s11"] { open(model, id) }
+        pump()
+        model.setSidebarSort(.recentActivity)
+        XCTAssertEqual(Set(shownNames(model)),
+                       Set(["p09", "p10", "p11", "p00", "p01", "p02", "p03", "p04"]))
+        XCTAssertEqual(model.hiddenProjectsCount, 4)
+    }
+
+    /// Under Name the closed fill is still the most recent projects, not
+    /// the alphabet's first, and they are listed A to Z.
+    func testUnderNameClosedProjectsFillByRecencyAndListByName() {
+        let rows = (0..<12).map { Fixture.row(String(format: "s%02d", $0), project: String(format: "/p/p%02d", $0),
+                                              updated: TimeInterval($0)) }  // p11 the most recent
+        let model = makeModel(rows)
+        model.setSidebarSort(.name)
+        XCTAssertEqual(shownNames(model), ["p04", "p05", "p06", "p07", "p08", "p09", "p10", "p11"])
+    }
+
+    /// Under Custom the person's order decides which closed projects fill:
+    /// one dragged to the top is one they expect to see.
+    func testUnderCustomClosedProjectsFillInTheDraggedOrder() {
+        let model = makeModel(twelve())
+        model.moveProject(Fixture.key("/p/p11"), before: Fixture.key("/p/p00"))
+        XCTAssertEqual(model.sidebarOptions.sort, .custom)
+        XCTAssertEqual(shownNames(model).first, "p11", "the oldest, dragged to the top, shows")
+        XCTAssertEqual(shownNames(model).count, AppModel.projectCap)
+    }
+
+    /// Expanding "N more projects" reveals the folded ones AFTER the shown
+    /// ones, each part in the sort's order, so nothing on screen moves
+    /// (owner, 2026-11-29); in sort order they landed between shown ones.
+    func testFoldedProjectsFollowTheShownOnesEachInTheSortsOrder() {
+        let model = makeModel(twelve())
+        for id in ["s10", "s11"] { open(model, id) }
+        pump()
+        model.setSidebarSort(.name)
+        let blocks = model.sidebarBlocks(model.displayProjects)
+        XCTAssertEqual(blocks.count, 1)
+        XCTAssertNil(blocks[0].host)
+        XCTAssertEqual(blocks[0].shown.map(\.key.name), ["p00", "p01", "p02", "p03", "p04", "p05", "p10", "p11"],
+                       "the open two and the six most recent closed, A to Z")
+        XCTAssertEqual(blocks[0].folded.map(\.key.name), ["p06", "p07", "p08", "p09"], "the rest, A to Z, after them")
+    }
+
+    /// Grouped by machine, each machine is a block with its own fold.
+    func testEachMachineIsABlockWithItsOwnFold() {
+        let host = HostID(rawValue: "box")
+        let remote = (0..<(AppModel.projectCap + 1)).map {
+            Fixture.row("r\($0)", project: "/r/r\($0)", updated: TimeInterval(50 - $0), host: host)
+        }
+        let model = makeModel(twelve() + remote)
+        model.setSidebarGrouping(.machine)
+        let blocks = model.sidebarBlocks(model.displayProjects)
+        XCTAssertEqual(blocks.map(\.host), [.local, host])
+        XCTAssertEqual(blocks.map(\.shown.count), [AppModel.projectCap, AppModel.projectCap])
+        XCTAssertEqual(blocks.map(\.folded.count), [4, 1])
+        XCTAssertEqual(blocks[1].folded.map(\.key.name), ["r8"], "a host's overflow stays under its heading")
+    }
+
     func testOpenOnlyListsOpenSessionsAndOnlyProjectsWithOne() {
         let model = makeModel(rows())
         open(model, "a2")

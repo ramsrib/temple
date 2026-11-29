@@ -209,7 +209,9 @@ final class SearchFilterTests: XCTestCase {
 
         model.openSessions.openSession(outsideProject.sessions[0])
 
-        XCTAssertEqual(model.cappedDisplayProjects.count, AppModel.projectCap + 1)
+        // An open project is always shown and counts toward the cap: the
+        // closed ones fill what is left of it.
+        XCTAssertEqual(model.cappedDisplayProjects.count, AppModel.projectCap)
         XCTAssertTrue(model.cappedDisplayProjects.contains { $0.path == outsideProject.path })
     }
 

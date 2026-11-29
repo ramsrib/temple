@@ -50,11 +50,13 @@ struct CommandPaletteView: View {
         let selection = cursor.index(in: results)
         let historyRow = !trimmedQuery.isEmpty
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 18))
+                    .foregroundStyle(.secondary)
                 TextField("Jump to a session…", text: $query)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 16))
+                    .font(.system(size: 20))
                     .focused($fieldFocused)
                     .onSubmit(openSelected)
                     .onChange(of: query) {
@@ -68,13 +70,14 @@ struct CommandPaletteView: View {
                         fieldFocused = true
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 13))
+                            .font(.system(size: 15))
                             .foregroundStyle(.tertiary)
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(14)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
 
             Divider()
 
@@ -85,10 +88,10 @@ struct CommandPaletteView: View {
                     .frame(height: Self.rowHeight)
             } else if results.isEmpty {
                 Text("No open sessions; type to search all")
-                    .font(.system(size: 13))
+                    .font(.system(size: 15))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(14)
+                    .padding(18)
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -109,8 +112,13 @@ struct CommandPaletteView: View {
                     // Hug the rows (a ScrollView greedily fills its proposal,
                     // leaving dead space under short result lists); scroll
                     // only past the cap.
-                    .frame(height: min(CGFloat(results.count) * Self.rowHeight, 340))
-                    .thinScrollers()
+                    .frame(height: min(CGFloat(results.count) * Self.rowHeight, Self.listCap))
+                    // No scroller: with "Show scroll bars: Always" (or a mouse attached) it
+                    // took a strip at the right edge, and the rows' highlight sat
+                    // twice as far from the right side as the left, clipped square
+                    // until the first scroll. The half row at the bottom says more
+                    // are below; the keys and the wheel scroll it.
+                    .scrollIndicators(.never)
                     .onChange(of: cursor) {
                         if !cursor.onHistoryRow, let id = cursor.selectedID { proxy.scrollTo(id, anchor: .center) }
                     }
@@ -125,7 +133,7 @@ struct CommandPaletteView: View {
                 }
             }
         }
-        .frame(width: 560)
+        .frame(width: Self.width)
         .panelChrome()
         // The field takes the keyboard when it mounts, and gives it back when
         // the palette goes: OverlayFocus owns both (a terminal holding the
@@ -154,6 +162,11 @@ struct CommandPaletteView: View {
     /// ⌃⇥ switcher's (design audit, 2026-11: the same sessions were two-line
     /// rows here and one-line rows there).
     private static let rowHeight: CGFloat = TabSwitcherHUD.rowHeight
+    /// Nine and a half rows before the list scrolls: the half row says
+    /// there are more.
+    private static let listCap: CGFloat = rowHeight * 9.5
+    /// ⌘N's width too: the two are visual siblings.
+    static let width: CGFloat = 680
 
     private func move(_ delta: Int) {
         cursor.move(delta, in: results, historyRow: !trimmedQuery.isEmpty)
@@ -254,15 +267,15 @@ private struct SearchHistoryRow: View {
         let isID = OpenByIDSheetModel.isSessionID(query)
         HStack(spacing: 10) {
             Image(systemName: isID ? "arrow.uturn.forward.circle" : "clock.arrow.circlepath")
-                .font(.system(size: 13))
+                .font(.system(size: 15))
                 .foregroundStyle(.secondary)
-                .frame(width: 14)
+                .frame(width: 18)
             Text(isID ? "Open session \(query.prefix(8))…" : "Search history for “\(query)”")
-                .font(.system(size: 13))
+                .font(.system(size: 15))
                 .lineLimit(1)
             Spacer()
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .frame(maxHeight: .infinity)
         .panelRow(selected: selected, hovering: hovering)
         .contentShape(Rectangle())
@@ -290,34 +303,34 @@ private struct PaletteResultRow: View {
         // then where it lives, quieter, at the right.
         HStack(spacing: 8) {
             Group {
-                if let agent = session.agent { AgentBadge(agent: agent, size: 14) }
+                if let agent = session.agent { AgentBadge(agent: agent, size: 16) }
             }
-            .frame(width: 16)
+            .frame(width: 18)
             Text(model.displayTitle(session))
-                .font(.system(size: 13, weight: selected ? .medium : .regular))
+                .font(.system(size: 15, weight: selected ? .medium : .regular))
                 .lineLimit(1)
                 .truncationMode(.tail)
             if let activity = model.openSessions.openTab(for: session.id)?.activity,
                activity == .running || activity == .needsAttention {
-                ActivityDot(state: activity, size: 7)
+                ActivityDot(state: activity, size: 8)
             }
             Spacer(minLength: 8)
             Group {
                 if let project = session.project {
-                    ProjectNameLabel(key: project, font: .system(size: 12), hostFont: .system(size: 11),
+                    ProjectNameLabel(key: project, font: .system(size: 13), hostFont: .system(size: 12),
                                      nameStyle: AnyShapeStyle(.secondary))
                 } else {
                     Text(openable ? "No project" : "No folder on record · opens in History")
-                        .font(.system(size: 12))
+                        .font(.system(size: 13))
                         .foregroundStyle(.secondary)
                 }
             }
             .lineLimit(1)
             .truncationMode(.middle)
-            .frame(maxWidth: 220, alignment: .trailing)
+            .frame(maxWidth: 260, alignment: .trailing)
         }
         .opacity(openable ? 1 : 0.55)
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .frame(maxHeight: .infinity)
         .panelRow(selected: selected, hovering: hovering, mark: TabColorMark.color(for: session.id, in: model))
         .contentShape(Rectangle())

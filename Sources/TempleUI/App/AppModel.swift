@@ -1894,13 +1894,69 @@ public final class AppModel: ObservableObject {
         guard searchText.trimmingCharacters(in: .whitespaces).isEmpty else {
             return all
         }
-        var projects = Array(all.prefix(Self.projectCap))
-        if let activeKey = openSessions.activeProjectKey,
-           !projects.contains(where: { $0.key == activeKey }),
-           let activeProject = all.first(where: { $0.key == activeKey }) {
-            projects.append(activeProject)
+        // Which projects show, not their order (the sort keeps that): every
+        // project with a session open, then closed ones up to `projectCap`
+        // (owner, 2026-11-29). A fixed count over the whole list hid
+        // projects held open in tabs behind "N more" while a project idle
+        // for a week showed, and under Name it kept the alphabet's first.
+        // "Open" is the sidebar's own open group, held still under the
+        // pointer, so closing a tab from the sidebar doesn't pull its
+        // project out from under it.
+        let group = sidebarOpenGroup()
+        var kept = Set(all.filter { $0.sessions.contains { group.isOpen($0.id) } }.map(\.key))
+        if let activeKey = openSessions.activeProjectKey { kept.insert(activeKey) }
+        // Closed projects fill in recency, except under Custom, where the
+        // person's own order is the priority: a project dragged to the top
+        // is one they expect to see. Recent Activity's list order is recency.
+        let fill: [SessionRowProject] = sidebarOptions.sort == .name
+            ? all.enumerated().sorted { lhs, rhs in
+                lhs.element.lastActivity != rhs.element.lastActivity
+                    ? lhs.element.lastActivity > rhs.element.lastActivity : lhs.offset < rhs.offset
+            }.map(\.element)
+            : all
+        // Grouped by machine, each machine fills on its own: one count over
+        // the whole list kept this Mac's projects, which come first, and
+        // cut every host's, heading and all.
+        let byMachine = sidebarOptions.grouping == .machine
+        var counts: [HostID?: Int] = [:]
+        for project in all where kept.contains(project.key) {
+            counts[byMachine ? project.key.host : nil, default: 0] += 1
         }
-        return projects
+        for project in fill where !kept.contains(project.key) {
+            let bucket: HostID? = byMachine ? project.key.host : nil
+            if counts[bucket, default: 0] < Self.projectCap {
+                kept.insert(project.key)
+                counts[bucket, default: 0] += 1
+            }
+        }
+        // In the list's own order: the sort decides where each one sits.
+        return all.filter { kept.contains($0.key) }
+    }
+
+    /// The sidebar's project list as blocks: one per machine when grouped
+    /// by machine and any project is on a host, else one. Each block lists
+    /// the projects `capped` keeps, then the ones it folds away, each part
+    /// in the sort's order. Expanding a block shows its folded projects
+    /// after its shown ones, under its own fold row, so nothing already on
+    /// screen moves (owner, 2026-11-29): inserted in sort order, they
+    /// pushed down every project below the first one, since open projects
+    /// always show and the folded ones are no longer the list's tail.
+    public func sidebarBlocks(_ all: [SessionRowProject]) -> [SidebarProjectBlock] {
+        let kept = Set(capped(all).map(\.key))
+        let byMachine = sidebarOptions.grouping == .machine && all.contains { !$0.key.host.isLocal }
+        var blocks: [SidebarProjectBlock] = []
+        for project in all {
+            let host: HostID? = byMachine ? project.key.host : nil
+            if blocks.last?.host != host || blocks.isEmpty {
+                blocks.append(SidebarProjectBlock(host: host, shown: [], folded: []))
+            }
+            if kept.contains(project.key) {
+                blocks[blocks.count - 1].shown.append(project)
+            } else {
+                blocks[blocks.count - 1].folded.append(project)
+            }
+        }
+        return blocks
     }
 
     /// Number of projects hidden by the default cap; search always reports zero.
@@ -1908,7 +1964,7 @@ public final class AppModel: ObservableObject {
 
     public func hiddenCount(_ all: [SessionRowProject]) -> Int {
         guard searchText.trimmingCharacters(in: .whitespaces).isEmpty else { return 0 }
-        return max(0, all.count - Self.projectCap)
+        return all.count - capped(all).count
     }
 
     /// Pinned section: user-pinned sessions, search filtered (pins are in-memory).

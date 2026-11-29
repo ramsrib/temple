@@ -97,6 +97,10 @@ public struct RootView: View {
                 // so they stay up for the shot (and nothing is committed).
                 case "tab-switcher": model.advanceTabSwitcher(by: 1)
                 case "project-switcher": model.advanceProjectSwitcher(by: 1, heldCommand: true)
+                // Held, with the selection walked to the last tile: on a row
+                // wider than the window, the scrolled end of it.
+                case "project-switcher-end":
+                    model.advanceProjectSwitcher(by: -1, heldCommand: true)
                 // The ⌘N picker, and the same with its last row selected
                 // ("Choose folder…" with no host): its selection is the
                 // view's own state, reached only by keys, so ↓ is delivered
@@ -244,31 +248,41 @@ public struct RootView: View {
 
     /// ⌘P switcher: centred like the app switcher, not top-anchored like ⌘K —
     /// it is a momentary HUD you hold, not a surface you type into.
+    /// Bounded by the window's width, as ⌘/ is by its height: a row of
+    /// tiles wider than the window grew this window-level stack, and the
+    /// terminal under it widened with it.
     private var projectSwitcherOverlay: some View {
-        ZStack {
-            OverlayBackdrop { model.cancelProjectSwitcher() }
-                .ignoresSafeArea()
-            PanelHost {
-                ProjectSwitcherHUD()
-                    .environmentObject(model)
+        GeometryReader { geo in
+            ZStack {
+                OverlayBackdrop { model.cancelProjectSwitcher() }
+                    .ignoresSafeArea()
+                PanelHost {
+                    ProjectSwitcherHUD(maxWidth: max(200, geo.size.width - 2 * ProjectSwitcherHUD.windowMargin))
+                        .environmentObject(model)
+                }
+                .fixedSize()
             }
-            .fixedSize()
+            .frame(width: geo.size.width, height: geo.size.height)
         }
         .transition(.opacity)
     }
 
-    /// ⌃⇥ switcher: centred like ⌘P and the app switcher. Both are HUDs you
-    /// hold, and look like it; ⌘K, which you type into, is the one anchored
-    /// high in the window.
+    /// ⌃⇥ switcher: anchored high like ⌘K (owner, 2026-11-29: "like how
+    /// spotlight positions instead of center"), where the eye already is
+    /// for the other list of sessions. ⌘P's row of tiles stays centred.
     private var tabSwitcherOverlay: some View {
-        ZStack {
-            OverlayBackdrop { model.cancelTabSwitcher() }
-                .ignoresSafeArea()
-            PanelHost {
-                TabSwitcherHUD()
-                    .environmentObject(model)
+        GeometryReader { geo in
+            ZStack(alignment: .top) {
+                OverlayBackdrop { model.cancelTabSwitcher() }
+                    .ignoresSafeArea()
+                PanelHost {
+                    TabSwitcherHUD()
+                        .environmentObject(model)
+                }
+                .fixedSize()
+                .frame(maxWidth: .infinity)
+                .padding(.top, geo.size.height * Self.spotlightAnchor)
             }
-            .fixedSize()
         }
         .transition(.opacity)
     }
@@ -296,9 +310,15 @@ public struct RootView: View {
         .transition(.opacity)
     }
 
+    /// How far down the space under the title bar the top edge of ⌘K, ⌘N
+    /// and ⌃⇥ sits: Spotlight's height, about a fifth of the way down the
+    /// whole window (Raycast sits higher still). It was 35%, which with a
+    /// full list put the card's middle below the window's.
+    static let spotlightAnchor: CGFloat = 0.15
+
     /// Full-window backdrop; the palette's TOP edge is anchored (Spotlight-
-    /// style, ~35% down) so the card grows downward as results change instead
-    /// of re-centering and bouncing its top edge.
+    /// style, `spotlightAnchor` down) so the card grows downward as results
+    /// change instead of re-centering and bouncing its top edge.
     private var paletteOverlay: some View {
         GeometryReader { geo in
             ZStack(alignment: .top) {
@@ -311,7 +331,7 @@ public struct RootView: View {
                 }
                 .fixedSize()
                 .frame(maxWidth: .infinity)
-                .padding(.top, geo.size.height * 0.35)
+                .padding(.top, geo.size.height * Self.spotlightAnchor)
             }
         }
         .transition(.opacity)
@@ -330,7 +350,7 @@ public struct RootView: View {
                 }
                 .fixedSize()
                 .frame(maxWidth: .infinity)
-                .padding(.top, geo.size.height * 0.35)
+                .padding(.top, geo.size.height * Self.spotlightAnchor)
             }
         }
         .transition(.opacity)

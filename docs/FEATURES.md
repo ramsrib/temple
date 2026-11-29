@@ -130,11 +130,15 @@ open tabs; any other session returns the next time it is opened
   lower half of its header means below it. The order persists. A manual order
   wins over recency (in Custom); projects nobody has placed stay above the placed ones, so a
   new project still surfaces at the top rather than under the eight-project cap.
-- The initial view shows up to eight projects and, per project, its open
-  sessions and recent ones up to six rows.
-  A row set like a project header, **N MORE PROJECTS**, stands where the
-  rest of the projects would be; clicking it reveals them in place, and
-  **SHOW FEWER PROJECTS** at the end of the list folds them back. Within a
+- The initial view shows every project with a session open, then closed
+  projects up to eight in all: the most recent ones, or under Custom the
+  top of your order. Grouped by host, each machine gets its own eight. The
+  sort only orders what shows. Per project, it shows its open sessions and
+  recent ones up to six rows.
+  A row set like a project header, **N MORE PROJECTS**, ends the list (each
+  machine's block, grouped by host); clicking it reveals the rest below the
+  projects already shown, in the sort's order, so nothing on screen moves,
+  and **SHOW FEWER PROJECTS** under them folds them back. Within a
   project, **Show N more** names how many are folded away and reveals ten at
   a time, and **Show fewer** folds the list back.
 - Filesystem watching, an index cache, and retries for files caught mid-write

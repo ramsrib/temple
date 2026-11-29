@@ -206,7 +206,10 @@ final class TabStripContainerView: NSView {
     /// Gap between the last visible chip pixel and the pinned `+`, and between
     /// the `+` and the window's right edge.
     private static let trailingGap: CGFloat = 2
-    private static let trailingInset: CGFloat = 16
+    /// Sets the + glyph's right edge 19 pt from the window's, as far as
+    /// the traffic lights sit from its left (measured; the + is a 15.5 pt
+    /// glyph centred in its 30 pt hover circle).
+    private static let trailingInset: CGFloat = 12
     /// A visible cue slot's width; collapsed to 0 when that side has nothing
     /// hidden. Slightly wider than the 16pt control so the circle gets air.
     private static let cueSlotWidth: CGFloat = 18

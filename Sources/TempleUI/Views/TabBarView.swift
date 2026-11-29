@@ -78,6 +78,22 @@ struct TabStripTrailingCluster: View {
 
     @State private var hovering = false
 
+    /// The + at the size of the sidebar's toolbar icons. A menu's label
+    /// draws a symbol at the control's own size, whatever `.font` or
+    /// `.imageScale` say (measured: 10.5 pt every time, against the
+    /// magnifier's 16), so the size is built into the image.
+    /// `plus` is two strokes and reads small at a shared font size; this
+    /// point size draws it as tall as the sidebar icons.
+    static let plusImage: NSImage = {
+        let image = NSImage(systemSymbolName: "plus", accessibilityDescription: "New session")?
+            .withSymbolConfiguration(.init(pointSize: plusPointSize, weight: .regular)) ?? NSImage()
+        image.isTemplate = true
+        return image
+    }()
+    static let plusPointSize: CGFloat = 19
+    /// The hover circle, the sidebar toolbar buttons' size.
+    static let hoverDiameter: CGFloat = 30
+
     var body: some View {
         // Needs somewhere to start: the strip also shows for a lone Settings tab,
         // which belongs to no project, and a `+` whose every row is a dead row is
@@ -87,18 +103,24 @@ struct TabStripTrailingCluster: View {
             Menu {
                 NewSessionMenuItems(project: projectKey)
             } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 12, weight: .medium))
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
+                Image(nsImage: Self.plusImage)
+                    .foregroundStyle(.primary)
             }
+            // Borderless: the accessory-bar style kept room for the hidden
+            // menu arrow, which pushed the + left of its pill and stretched
+            // the pill wide.
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            // On the Menu, not inside its label: the borderless button
-            // snapshots the label view, so state changes there never repaint.
-            .background(Color.primary.opacity(hovering ? 0.08 : 0),
-                        in: RoundedRectangle(cornerRadius: 6))
+            // The hover fill is a circle of a set size around the menu, like
+            // the sidebar's toolbar buttons': a borderless menu holds its
+            // own height near 20 pt whatever frame its label asks for, so a
+            // fill drawn on it came out a squat 27 x 20 rectangle. On the
+            // wrapper, not inside the label: the borderless button snapshots
+            // its label, so state changes there never repaint.
+            .frame(width: Self.hoverDiameter, height: Self.hoverDiameter)
+            .background(Color.primary.opacity(hovering ? 0.08 : 0), in: Circle())
+            .contentShape(Circle())
             .onHover { hovering = $0 }
             .help("New session in this project (⌘T)")
         }
@@ -350,13 +372,26 @@ private struct ProjectSwitcher: View {
 
     private var active: ProjectKey? { model.openSessions.activeProjectKey }
 
+    /// The widest a remote project's two lines get, a tab's width or
+    /// so: past it each line truncates from the middle on its own.
+    static let remoteLabelWidth: CGFloat = 170
+
     var body: some View {
+        // A project on another machine takes two lines, the name over its
+        // host: on one line a long name and host ran the control past a
+        // tab's width ("mentes-ai @mac-mini-personal"). The folder grows
+        // to stand beside both lines. A project on this Mac is unchanged.
+        let remote = active.map { !$0.host.isLocal } ?? false
         Button { presented.toggle() } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: remote ? 7 : 5) {
                 Image(systemName: "folder")
-                    .font(.system(size: 11))
+                    .font(.system(size: remote ? 15 : 11))
                     .foregroundStyle(.secondary)
-                if let active {
+                if let active, remote {
+                    ProjectNameLabel(key: active, font: .system(size: 12.5, weight: .medium),
+                                     hostFont: .system(size: 10), axis: .vertical, alignment: .leading)
+                        .frame(maxWidth: Self.remoteLabelWidth, alignment: .leading)
+                } else if let active {
                     ProjectNameLabel(key: active, font: .system(size: 12, weight: .medium))
                 } else {
                     Text("Projects")

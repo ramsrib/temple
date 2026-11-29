@@ -29,3 +29,15 @@ public struct SessionRowProject: Identifiable, Equatable, Sendable {
         return lhs.key.path < rhs.key.path
     }
 }
+
+/// One machine's projects in the sidebar (or every project, ungrouped):
+/// the ones shown, then the ones behind its "N more projects" row.
+public struct SidebarProjectBlock: Equatable, Sendable {
+    /// The machine, when the sidebar is grouped by machine; nil otherwise.
+    public let host: HostID?
+    public var shown: [SessionRowProject]
+    public var folded: [SessionRowProject]
+    public init(host: HostID?, shown: [SessionRowProject], folded: [SessionRowProject]) {
+        self.host = host; self.shown = shown; self.folded = folded
+    }
+}
