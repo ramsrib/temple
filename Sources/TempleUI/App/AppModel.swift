@@ -1854,7 +1854,11 @@ public final class AppModel: ObservableObject {
     public func moveProject(_ key: ProjectKey, before target: ProjectKey) { place(key) { $0.firstIndex(of: target) } }
     public func moveProject(_ key: ProjectKey, after target: ProjectKey) { place(key) { $0.firstIndex(of: target).map { $0 + 1 } } }
     private func place(_ key: ProjectKey, slot: ([ProjectKey]) -> Int?) {
-        var keys = orderedVisibleProjectKeys
+        // The screen's order, folded projects after each block's shown ones:
+        // a drop is read against what the person sees. The sort's own order
+        // put folded projects between shown ones, so a drop on a visible
+        // project could be a no-op, or move a hidden one into view.
+        var keys = sidebarBlocks(sidebarProjects(matching: "")).flatMap { $0.shown + $0.folded }.map(\.key)
         guard let from = keys.firstIndex(of: key) else { return }
         keys.remove(at: from)
         guard let to = slot(keys), to != from else { return }
@@ -1902,18 +1906,24 @@ public final class AppModel: ObservableObject {
         // "Open" is the sidebar's own open group, held still under the
         // pointer, so closing a tab from the sidebar doesn't pull its
         // project out from under it.
+        // A tab also makes its project open before its agent has reported
+        // a session (a new Codex tab has no row yet).
         let group = sidebarOpenGroup()
         var kept = Set(all.filter { $0.sessions.contains { group.isOpen($0.id) } }.map(\.key))
+        kept.formUnion(openSessions.openProjectKeys)
         if let activeKey = openSessions.activeProjectKey { kept.insert(activeKey) }
         // Closed projects fill in recency, except under Custom, where the
         // person's own order is the priority: a project dragged to the top
-        // is one they expect to see. Recent Activity's list order is recency.
-        let fill: [SessionRowProject] = sidebarOptions.sort == .name
-            ? all.enumerated().sorted { lhs, rhs in
-                lhs.element.lastActivity != rhs.element.lastActivity
-                    ? lhs.element.lastActivity > rhs.element.lastActivity : lhs.offset < rhs.offset
-            }.map(\.element)
-            : all
+        // is one they expect to see. Recent Activity's list order is recency;
+        // Name ranks by the same held order, so the two sorts pick the same
+        // projects and neither changes them under the pointer.
+        let fill: [SessionRowProject]
+        if sidebarOptions.sort == .name {
+            let rank = Dictionary(uniqueKeysWithValues: recencyOrder(all).enumerated().map { ($1, $0) })
+            fill = all.sorted { rank[$0.key, default: .max] < rank[$1.key, default: .max] }
+        } else {
+            fill = all
+        }
         // Grouped by machine, each machine fills on its own: one count over
         // the whole list kept this Mac's projects, which come first, and
         // cut every host's, heading and all.
@@ -1959,6 +1969,16 @@ public final class AppModel: ObservableObject {
         return blocks
     }
 
+    /// Projects most recent first: the held order while the sidebar's ranks
+    /// are held (the order Recent Activity lists), else by activity.
+    private func recencyOrder(_ projects: [SessionRowProject]) -> [ProjectKey] {
+        guard sidebarRanksFrozen else { return projects.sorted(by: SessionRowProject.moreRecent).map(\.key) }
+        let present = Set(projects.map(\.key))
+        let held = frozenProjectOrder.filter(present.contains)
+        let placed = Set(held)
+        return held + projects.sorted(by: SessionRowProject.moreRecent).map(\.key).filter { !placed.contains($0) }
+    }
+
     /// Number of projects hidden by the default cap; search always reports zero.
     public var hiddenProjectsCount: Int { hiddenCount(displayProjects) }
 
@@ -1973,8 +1993,10 @@ public final class AppModel: ObservableObject {
         return visibleRows.filter { $0.project != nil && $0.state.pinned && (q.isEmpty || $0.displayTitle.localizedCaseInsensitiveContains(q)) }
     }
 
+    /// In the screen's order: each block's shown projects, then its folded
+    /// ones, as an expanded fold lists them.
     public var highlightableSessions: [Session] {
-        pinnedSessions + displayProjects.flatMap(\.sessions)
+        pinnedSessions + sidebarBlocks(displayProjects).flatMap { $0.shown + $0.folded }.flatMap(\.sessions)
     }
 
     public func moveHighlight(by delta: Int) {

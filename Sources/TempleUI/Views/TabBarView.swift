@@ -103,24 +103,20 @@ struct TabStripTrailingCluster: View {
             Menu {
                 NewSessionMenuItems(project: projectKey)
             } label: {
+                // The circle is the button: drawn by SwiftUI (a plain-styled
+                // menu), so the hover fill, the click target and the + share
+                // one 30 pt frame. A borderless menu held its own height near
+                // 20 pt, so a circle around it promised clicks it missed.
                 Image(nsImage: Self.plusImage)
                     .foregroundStyle(.primary)
+                    .frame(width: Self.hoverDiameter, height: Self.hoverDiameter)
+                    .background(Color.primary.opacity(hovering ? 0.08 : 0), in: Circle())
+                    .contentShape(Circle())
             }
-            // Borderless: the accessory-bar style kept room for the hidden
-            // menu arrow, which pushed the + left of its pill and stretched
-            // the pill wide.
-            .menuStyle(.borderlessButton)
+            .menuStyle(.button)
+            .buttonStyle(.plain)
             .menuIndicator(.hidden)
             .fixedSize()
-            // The hover fill is a circle of a set size around the menu, like
-            // the sidebar's toolbar buttons': a borderless menu holds its
-            // own height near 20 pt whatever frame its label asks for, so a
-            // fill drawn on it came out a squat 27 x 20 rectangle. On the
-            // wrapper, not inside the label: the borderless button snapshots
-            // its label, so state changes there never repaint.
-            .frame(width: Self.hoverDiameter, height: Self.hoverDiameter)
-            .background(Color.primary.opacity(hovering ? 0.08 : 0), in: Circle())
-            .contentShape(Circle())
             .onHover { hovering = $0 }
             .help("New session in this project (⌘T)")
         }

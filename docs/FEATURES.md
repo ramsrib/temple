@@ -137,8 +137,9 @@ open tabs; any other session returns the next time it is opened
   recent ones up to six rows.
   A row set like a project header, **N MORE PROJECTS**, ends the list (each
   machine's block, grouped by host); clicking it reveals the rest below the
-  projects already shown, in the sort's order, so nothing on screen moves,
-  and **SHOW FEWER PROJECTS** under them folds them back. Within a
+  projects already shown, in the sort's order, so the projects already
+  shown stay where they are, and **SHOW FEWER PROJECTS** under them folds
+  them back. Dragging and the arrow keys follow that same on-screen order. Within a
   project, **Show N more** names how many are folded away and reveals ten at
   a time, and **Show fewer** folds the list back.
 - Filesystem watching, an index cache, and retries for files caught mid-write

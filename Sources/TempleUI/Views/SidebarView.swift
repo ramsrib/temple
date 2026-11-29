@@ -8,9 +8,9 @@ import TempleCore
 /// open).
 struct SidebarView: View {
     @EnvironmentObject var model: AppModel
-    /// The blocks whose "N more projects" row is open: a machine's when
-    /// grouped by machine, nil for the one ungrouped list.
-    @State private var expandedFolds: Set<HostID?> = []
+    /// The blocks whose "N more projects" row is open, by block id (this
+    /// Mac's block is the ungrouped list's too).
+    @State private var expandedFolds: Set<HostID> = []
     /// Hosts whose projects are folded under their heading (Group by Host).
     /// Not persisted, as a project's fold isn't.
     @State private var collapsedHosts: Set<HostID> = []
@@ -244,7 +244,7 @@ struct SidebarView: View {
                     // each lists its shown projects, then, expanded, the ones
                     // its fold row reveals (AppModel.sidebarBlocks).
                     let blocks = model.sidebarBlocks(allProjects)
-                    ForEach(Array(blocks.enumerated()), id: \.offset) { blockIndex, block in
+                    ForEach(Array(blocks.enumerated()), id: \.element.id) { blockIndex, block in
                         if let host = block.host {
                             MachineHeading(host: host, expanded: !collapsedHosts.contains(host), isFirst: blockIndex == 0) {
                                 withAnimation(.easeInOut(duration: 0.18)) {
@@ -255,7 +255,7 @@ struct SidebarView: View {
                         // A folded host hides its projects whole, as a folded
                         // project hides its rows.
                         if !(block.host.map { collapsedHosts.contains($0) } ?? false) {
-                            let expanded = expandedFolds.contains(block.host)
+                            let expanded = expandedFolds.contains(block.id)
                             let projects = expanded ? block.shown + block.folded : block.shown
                             ForEach(Array(projects.enumerated()), id: \.element.id) { index, project in
                                 ProjectDisclosure(project: project, isFirst: blockIndex == 0 && index == 0,
@@ -281,7 +281,7 @@ struct SidebarView: View {
                                     spoken: expanded ? "Show fewer projects" : "Show \(hidden) more \(noun)",
                                     expanded: expanded
                                 ) {
-                                    if expanded { expandedFolds.remove(block.host) } else { expandedFolds.insert(block.host) }
+                                    if expanded { expandedFolds.remove(block.id) } else { expandedFolds.insert(block.id) }
                                 }
                             }
                         }

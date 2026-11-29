@@ -232,6 +232,34 @@ final class SidebarOrderTests: XCTestCase {
         XCTAssertEqual(blocks[1].folded.map(\.key.name), ["r8"], "a host's overflow stays under its heading")
     }
 
+    /// A drop is read against the screen's order: under Name with the fold
+    /// open, the folded project listed last and dropped above the first
+    /// shown one moves there (review, 2026-11-29: the sort's order already
+    /// had it there, so the drop did nothing).
+    func testAProjectDropFollowsTheScreensOrder() {
+        let rows = (0..<9).map { Fixture.row(String(format: "s%02d", $0), project: String(format: "/p/p%02d", $0),
+                                             updated: TimeInterval($0)) }  // p00 the oldest
+        let model = makeModel(rows)
+        model.setSidebarSort(.name)
+        let block = model.sidebarBlocks(model.displayProjects)[0]
+        XCTAssertEqual(block.folded.map(\.key.name), ["p00"])
+        XCTAssertEqual(block.shown.first?.key.name, "p01")
+        model.moveProject(Fixture.key("/p/p00"), before: Fixture.key("/p/p01"))
+        XCTAssertEqual(model.sidebarOptions.sort, .custom)
+        XCTAssertEqual(model.displayProjects.first?.key.name, "p00", "the drop landed where it was dropped")
+    }
+
+    /// The arrow keys walk the screen's order: a folded project's sessions
+    /// come after the shown projects', as the open fold lists them.
+    func testTheKeyboardWalksTheScreensOrder() {
+        let rows = (0..<9).map { Fixture.row(String(format: "s%02d", $0), project: String(format: "/p/p%02d", $0),
+                                             updated: TimeInterval($0)) }
+        let model = makeModel(rows)
+        model.setSidebarSort(.name)
+        XCTAssertEqual(model.highlightableSessions.map(\.sessionID).last, "s00")
+        XCTAssertEqual(model.highlightableSessions.map(\.sessionID).first, "s01")
+    }
+
     func testOpenOnlyListsOpenSessionsAndOnlyProjectsWithOne() {
         let model = makeModel(rows())
         open(model, "a2")

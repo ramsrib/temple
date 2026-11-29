@@ -60,8 +60,13 @@ struct ProjectSwitcherHUD: View {
             .frame(width: visibleWidth)
             .scrollDisabled(rowWidth <= visibleWidth)
             .scrollIndicators(.never)
-            .onAppear { reveal(proxy) }
-            .onChange(of: model.projectSwitcherKeySelection) { reveal(proxy) }
+            // Again whenever what is on screen changes, not only the
+            // selection: a narrower window or a project closing under the
+            // panel otherwise left the selection off the edge.
+            .onAppear { reveal(proxy, width: visibleWidth) }
+            .onChange(of: model.projectSwitcherKeySelection) { reveal(proxy, width: visibleWidth) }
+            .onChange(of: visibleWidth) { reveal(proxy, width: visibleWidth) }
+            .onChange(of: projects) { reveal(proxy, width: visibleWidth) }
         }
         .padding(Self.padding)
         .panelChrome(cornerRadius: 20)
@@ -78,10 +83,24 @@ struct ProjectSwitcherHUD: View {
         return whole * step + tileWidth / 2
     }
 
-    private func reveal(_ proxy: ScrollViewProxy) {
-        if let selection = model.projectSwitcherKeySelection {
-            proxy.scrollTo(selection, anchor: .center)
-        }
+    /// Scrolls the selection onto a whole-tile slot near the middle, so the
+    /// edge still cuts a tile in half: centring it put the cut anywhere
+    /// (112 of 150 pt showing at one offset). Near either end the scroll
+    /// stops at the row's end, flush there, the half tile on the other side.
+    private func reveal(_ proxy: ScrollViewProxy, width: CGFloat) {
+        guard let selection = model.projectSwitcherKeySelection else { return }
+        proxy.scrollTo(selection, anchor: UnitPoint(x: Self.revealAnchor(visibleWidth: width), y: 0.5))
+    }
+
+    /// The anchor that puts a tile's leading edge on the middle slot's: a
+    /// tile at unit point x meets the viewport's own x, so its leading edge
+    /// lands x * (width - tileWidth) in.
+    static func revealAnchor(visibleWidth width: CGFloat) -> CGFloat {
+        let step = tileWidth + tileSpacing
+        let slots = ((width - tileWidth / 2) / step).rounded(.down)
+        guard width > tileWidth, slots >= 1 else { return 0 }
+        let middle = ((slots - 1) / 2).rounded(.down)
+        return min(middle * step / (width - tileWidth), 1)
     }
 
     private func tile(_ path: ProjectKey, selected: Bool, hostLine: Bool) -> some View {
