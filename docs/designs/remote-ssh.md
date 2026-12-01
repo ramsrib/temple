@@ -561,6 +561,23 @@ Option+B/F, Ctrl+C, Esc Esc, Tab, Up history, bracketed paste, Shift+Tab,
 Ctrl+R, Option+P, Option+T, Ctrl+O, Ctrl+G, Enter), all 29 behave as in a
 local tab.
 
+**Environment.** As built, the chain also sets `update-environment '*'`
+and, before `new-session`, unsets every name the running server's global
+environment holds (read first with `show-environment -g`). tmux gives a
+pane the global environment overlaid with the session's, and the global
+one is a copy of whatever the server was started with, possibly weeks
+earlier: a revoked `CLAUDE_CODE_OAUTH_TOKEN` exported by the host's
+`.zshenv` reached every new tab after the token was removed (2026-11-26).
+Now a new pane has exactly the creating client's environment; panes
+already running keep their own. That client runs with the login shell's
+exports: each creation asks the login shell (the bounded resolver, `env`
+frame: `/bin/sh -c 'export -p'` inside `$SHELL -lic`) and applies them in
+the client's subshell, keeping the launch's PATH, so a variable only
+`.zprofile`, `.zshrc` or `.profile` exports (`LANG` on a macOS host) is
+the tab's as it is at that moment. A login shell that does not answer
+within the budget, or exports a set `sh` cannot read back, leaves the tab
+with ssh's environment; a `fallback` plan does not ask again.
+
 `new-session` without `-A`: a fresh handle has no session on the host, and
 if one is there anyway (a handle reused by mistake), "duplicate session" is
 a loud `failed tmux`, not a silent attach to something Temple did not start.

@@ -111,6 +111,15 @@ public enum TmuxChain {
         // (tmux.c); a typed key then moved the cursor instead. Measured with
         // EDITOR=vim on tmux 3.4 and 3.8, 2026-11-28.
         ("mode-keys", "set -g mode-keys emacs"),
+        // A new session takes the creating client's whole environment
+        // (tmux matches each entry as a pattern, so `*` is every variable),
+        // not the server's global one, which is a copy of the environment
+        // the server first started with: a login token removed or replaced
+        // on the host since then reached every new tab regardless
+        // (2026-11-26, CLAUDE_CODE_OAUTH_TOKEN). The launch also empties
+        // the global environment before it creates, so a variable the
+        // client no longer has is not inherited from it either.
+        ("update-environment", "set -g update-environment '*'"),
         // The first key typed while scrolled back cancels copy-mode. `Any`
         // also catches every mouse event copy-mode leaves unbound: a
         // trackpad's sideways wheel (66/67), a click's release, motion when
