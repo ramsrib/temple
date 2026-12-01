@@ -62,10 +62,16 @@ public struct RemoteEnvironment: Sendable, Equatable {
     /// group the watchdog kills (measured on Ubuntu, tmux 3.4 host).
     /// Each answer is framed by the marker, `printenv` keeping both
     /// values as the shell holds them (any login shell, fish included);
-    /// prints the frame and exits 0, or exits 3.
+    /// prints the frame and exits 0, or exits 3. With a second argument
+    /// `env`, the frame also carries, between `<marker>.exp` and the closing
+    /// marker, every variable the login shell exports, as `/bin/sh`'s
+    /// `export -p` prints them (quoted to be read back by `sh`).
     static let loginScript = #"""
     _m=$1; _s=${SHELL:-/bin/sh}
-    _p="echo $_m; printenv PATH; echo $_m.cfg; printenv CLAUDE_CONFIG_DIR; echo $_m.cdx; printenv CODEX_HOME; echo $_m"
+    _p="echo $_m; printenv PATH; echo $_m.cfg; printenv CLAUDE_CONFIG_DIR; echo $_m.cdx; printenv CODEX_HOME"
+    _want=
+    [ "$2" != env ] || { _p="$_p; echo $_m.exp; /bin/sh -c 'export -p'"; _want="$_m.exp"; }
+    _p="$_p; echo $_m"
     _end=$(( $(date +%s) + 5 ))
     for _v in 1 2 3; do
       [ "$(date +%s)" -lt "$_end" ] || exit 3
@@ -74,7 +80,7 @@ public struct RemoteEnvironment: Sendable, Equatable {
         2) _o=$("$_s" -l -c "$_p" </dev/null 2>/dev/null) ;;
         *) _o=$("$_s" -c "$_p" </dev/null 2>/dev/null) ;;
       esac
-      case $_o in *"$_m"*"$_m.cfg"*"$_m.cdx"*"$_m"*)
+      case $_o in *"$_m"*"$_m.cfg"*"$_m.cdx"*"$_want"*"$_m"*)
         _o="$_m${_o#*"$_m"}"; _o="${_o%"$_m"*}$_m"
         printf '%s' "$_o"; exit 0 ;;
       esac
@@ -113,6 +119,9 @@ public struct RemoteEnvironment: Sendable, Equatable {
     ///   `TEMPLE_ENV_CFG` (`set` or `unset`) and `TEMPLE_ENV_CFG_VALUE`, and
     ///   `TEMPLE_ENV_CDX` and `TEMPLE_ENV_CDX_VALUE` the same way for
     ///   `CODEX_HOME`. A value set to the empty string is a value.
+    /// - `temple_split_env <frame> <marker>` takes an `env` frame apart:
+    ///   `TEMPLE_ENV_FRAME` is the frame `temple_parse_env` reads,
+    ///   `TEMPLE_ENV_EXPORTS` the login shell's `export -p`.
     /// - `temple_login_path <marker>` prints the PATH, or returns 3.
     public static var resolverFunction: String {
         "TEMPLE_LOGIN_SCRIPT=" + RemoteQuoting.quote(loginScript) + "\n" + #"""
@@ -175,6 +184,13 @@ public struct RemoteEnvironment: Sendable, Equatable {
             *) return 3 ;;
           esac
           case $TEMPLE_ENV_PATH in */*) ;; *) TEMPLE_ENV_PATH= ;; esac
+        }
+        temple_split_env() {
+          _NL='
+        '
+          case $1 in *"$_NL$2.exp$_NL"*"$_NL$2") ;; *) return 3 ;; esac
+          TEMPLE_ENV_FRAME="${1%%"$_NL$2.exp$_NL"*}$_NL$2"
+          _x=${1#*"$_NL$2.exp$_NL"}; TEMPLE_ENV_EXPORTS=${_x%"$_NL$2"}
         }
         temple_login_path() {
           _e=$(temple_bounded "$1") || return 3

@@ -225,7 +225,19 @@ public struct TmuxKeepAlive: KeepAlive {
     ///   and the queue unsets each of those names before `new-session`: with
     ///   `update-environment '*'` the pane then has exactly this client's
     ///   environment, never what the server was started with (a revoked
-    ///   login token, 2026-11-26). Running panes keep their own.
+    ///   login token, 2026-11-26). Running panes keep their own. The
+    ///   client itself runs with the login shell's exported environment
+    ///   (asked by the bounded resolver, `env` frame, read back from
+    ///   `/bin/sh`'s `export -p`), so a variable only the login files
+    ///   export (`.zprofile`, `.zshrc`, `.profile`) is the tab's too, as
+    ///   it is now. The exports are applied in the client's subshell only,
+    ///   after every value of this launch is already in its argv, and
+    ///   PATH stays the launch's (tmux copies the client's PATH over
+    ///   `new-session -e`, measured on 3.8); a set
+    ///   that `sh` cannot read back (a readonly name) is dropped whole,
+    ///   and so is a login shell that does not answer within the budget:
+    ///   the tab then has ssh's environment, as before. A `fallback` plan
+    ///   (a login shell already known not to answer) does not ask again.
     /// - `attach`: `attach-session` on the pinned socket (`-S`), or on
     ///   `-L temple` when the run has no pin yet. It runs no pane command
     ///   and writes no record.
@@ -256,7 +268,7 @@ public struct TmuxKeepAlive: KeepAlive {
         case nil: header += ["xs=", "xv="]
         }
         header.append("pane=\(q(pane))")
-        let resolver = launch.path == .unresolved ? RemoteEnvironment.resolverFunction + "\n" : ""
+        let resolver = launch.path == .unresolved || mode == "create" ? RemoteEnvironment.resolverFunction + "\n" : ""
         return header.joined(separator: "\n") + "\n" + resolver + RecordDirectory.functions + "\n" + launchBody
     }
 
@@ -264,16 +276,23 @@ public struct TmuxKeepAlive: KeepAlive {
         """
         T=$(printf '\\t')
         unset TMUX
-        case $pm in
-          resolved) PATH=$lp; export PATH ;;
-          resolve)
+        le=
+        case $mode:$pm in
+          create:resolved|*:resolve)
             mk="__temple_env_$$__"
-            if e=$(temple_bounded "$mk") && temple_parse_env "$e" "$mk"; then
+            if [ "$mode" = create ]; then
+              e=$(temple_bounded "$mk" env) && temple_split_env "$e" "$mk" && e=$TEMPLE_ENV_FRAME && le=$TEMPLE_ENV_EXPORTS || e=
+            else
+              e=$(temple_bounded "$mk") || e=
+            fi
+            if [ "$pm" = resolve ] && [ -n "$e" ] && temple_parse_env "$e" "$mk"; then
               [ -n "$TEMPLE_ENV_PATH" ] && { PATH=$TEMPLE_ENV_PATH; export PATH; }
               [ -n "$cs" ] || { cs=$TEMPLE_ENV_CFG; cv=$TEMPLE_ENV_CFG_VALUE; }
               [ -n "$xs" ] || { xs=$TEMPLE_ENV_CDX; xv=$TEMPLE_ENV_CDX_VALUE; }
             fi ;;
         esac
+        [ "$pm" != resolved ] || { PATH=$lp; export PATH; }
+        if [ -n "$le" ]; then ( eval "$le" ) >/dev/null 2>&1 || le=; fi
         if [ -z "$cs" ]; then
           if [ -n "${CLAUDE_CONFIG_DIR+x}" ]; then cs=set; cv=$CLAUDE_CONFIG_DIR; else cs=unset; cv=; fi
         fi
@@ -297,8 +316,10 @@ public struct TmuxKeepAlive: KeepAlive {
           for n in $(tmux -L temple show-environment -g 2>/dev/null | sed -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p'); do
             set -- "$@" set-environment -g -u "$n" ';'
           done
-          tmux -L temple -f /dev/null \(TmuxChain.head) "$@" new-session -s "$s" -c / -e PATH="$PATH" -e TEMPLE_RECORD="$r" \\
-            -e TEMPLE_CFG="$cs" -e TEMPLE_CFG_VALUE="$cv" -e TEMPLE_CDX="$xs" -e TEMPLE_CDX_VALUE="$xv" "$pane" 2>"$e"
+          set -- -L temple -f /dev/null \(TmuxChain.head) "$@" new-session -s "$s" -c / -e PATH="$PATH" -e TEMPLE_RECORD="$r" \\
+            -e TEMPLE_CFG="$cs" -e TEMPLE_CFG_VALUE="$cv" -e TEMPLE_CDX="$xs" -e TEMPLE_CDX_VALUE="$xv" "$pane"
+          ( TEMPLE_LAUNCH_PATH=$PATH; [ -z "$le" ] || eval "$le"; PATH=$TEMPLE_LAUNCH_PATH; export PATH; unset TEMPLE_LAUNCH_PATH
+            exec tmux "$@" ) 2>"$e"
           st=$?
           if [ "$st" -ne 0 ] && [ -n "$rd" ]; then
             temple_write "$rd/$m.client" "failed${T}tmux${T}${st}${T}$(head -n 1 "$e" 2>/dev/null)"

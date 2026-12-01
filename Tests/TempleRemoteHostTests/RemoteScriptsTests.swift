@@ -1152,6 +1152,58 @@ final class RemoteScriptsTests: XCTestCase {
         XCTAssertNotNil(try attachedCount(host, "temple-e1"))
     }
 
+    /// A variable only the login files export (`.zprofile`, `.profile`:
+    /// never in ssh's command environment) reaches each new tab as the
+    /// login shell has it at that moment: set, changed, removed, with a
+    /// value sh has to quote. A login shell that hangs leaves the tab with
+    /// ssh's environment, within the budget.
+    func testRealTmuxANewTabHasTheLoginShellsExportsAsTheyAreNow() throws {
+        let host = StandIn()
+        try host.installRealTmux()
+        let keepAlive = TmuxKeepAlive()
+        defer { _ = try? host.tmux(["-L", "temple", "kill-server"]) }
+        let out = host.tree.path
+        // The login shell: exports the token from a file, as dotfiles do,
+        // and a value with quotes, a dollar and a newline; then runs the
+        // command it was given.
+        host.tree.write("bin/fakeshell", """
+        #!/bin/sh
+        while [ $# -gt 1 ]; do shift; done
+        echo 'motd chatter'
+        [ -e "$HOME/hang" ] && sleep 30
+        [ -e "$HOME/token" ] && { CLAUDE_CODE_OAUTH_TOKEN=$(cat "$HOME/token"); export CLAUDE_CODE_OAUTH_TOKEN; }
+        TEMPLE_TEST_ODD='a'\\''b"c $x `id`
+        d'; export TEMPLE_TEST_ODD
+        eval "$1"
+        """, executable: true)
+        host.extra = ["SHELL": host.bin + "/fakeshell", "TEMPLE_TEST_SSH": "ssh"]
+        let report = "printf '%s|%s|%s\\n' \"${CLAUDE_CODE_OAUTH_TOKEN-none}\" \"${TEMPLE_TEST_SSH-none}\" \"$TEMPLE_TEST_ODD\""
+        func open(_ n: String) throws -> PTYClient {
+            try launchClient(host, host.staged(keepAlive.createScript(plan(host, handle: "l\(n)", marker: "k\(n)",
+                argv: ["/bin/sh", "-c", report + " > \(out)/o\(n); sleep 30"]))))
+        }
+        func read(_ n: String, wait: TimeInterval = 5) throws -> String {
+            XCTAssertTrue(try waitFor(wait) { FileManager.default.fileExists(atPath: out + "/o\(n)") })
+            return try String(contentsOfFile: out + "/o\(n)", encoding: .utf8)
+        }
+        let odd = "a'b\"c $x `id`\nd"
+        FileManager.default.createFile(atPath: host.home + "/token", contents: Data("sk-old".utf8))
+        let first = try open("1"); defer { first.end() }
+        XCTAssertEqual(try read("1"), "sk-old|ssh|\(odd)\n")
+        try FileManager.default.removeItem(atPath: host.home + "/token")
+        let second = try open("2"); defer { second.end() }
+        XCTAssertEqual(try read("2"), "none|ssh|\(odd)\n", "removed from the login files: gone from the next tab")
+        FileManager.default.createFile(atPath: host.home + "/token", contents: Data("sk-new".utf8))
+        let third = try open("3"); defer { third.end() }
+        XCTAssertEqual(try read("3"), "sk-new|ssh|\(odd)\n")
+        // A login shell that does not answer: ssh's environment, no login-only value.
+        FileManager.default.createFile(atPath: host.home + "/hang", contents: nil)
+        let started = Date()
+        let fourth = try open("4"); defer { fourth.end() }
+        XCTAssertEqual(try read("4", wait: 12), "none|ssh|\n")
+        XCTAssertLessThan(Date().timeIntervalSince(started), 12)
+    }
+
     /// The tab's title is the agent's (B1): tmux titles a fresh pane with
     /// the host's name, and the title Temple's chain hands the outer
     /// terminal is empty until the agent sets its own (then exactly that).
