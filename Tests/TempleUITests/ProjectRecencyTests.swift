@@ -119,6 +119,234 @@ final class ProjectRecencyTests: XCTestCase {
         XCTAssertEqual(ProjectRecencyCodec.decode(nil), [])
     }
 
+    /// "When I close the tabs in one project it goes back to the previous
+    /// project, but to its first session, not the one I was in." Closing walks
+    /// back through the tabs you visited, and after a relaunch that trail held
+    /// only the tab you quit on, so the walk fell through to the first tab in
+    /// the list.
+    private func quitInBAfterLeavingAOnItsSecondTab(_ db: TempleDB) throws {
+        let first = launch(db)
+        for id in ["sa1", "sa2"] { first.openSessions.openSession(Fixture.row(id, project: a.path)) }
+        first.openSessions.openSession(Fixture.row("sb1", project: b.path))
+        first.openSessions.prepareForQuit()
+        first.openSessions.tabs.map(\.id).forEach(first.openSessions.closeTab)
+    }
+
+    func testClosingAProjectAfterRelaunchReturnsToThePreviousProjectsLastTab() throws {
+        let db = try TempleDB.inMemory()
+        try quitInBAfterLeavingAOnItsSecondTab(db)
+
+        let relaunchedApp = launch(db)
+        defer { withExtendedLifetime(relaunchedApp) {} }
+        let relaunched = relaunchedApp.openSessions
+        XCTAssertEqual(relaunched.activeTab?.sessionID, "sb1")
+        relaunched.closeTab(try XCTUnwrap(relaunched.openTab(forSessionID: "sb1")).id)
+        XCTAssertEqual(relaunched.activeProjectKey, a)
+        XCTAssertEqual(relaunched.activeTab?.sessionID, "sa2", "the tab you left a on, not its first")
+    }
+
+    func testSwitchingProjectAfterRelaunchLandsOnItsLastTab() throws {
+        let db = try TempleDB.inMemory()
+        try quitInBAfterLeavingAOnItsSecondTab(db)
+
+        let relaunchedApp = launch(db)
+        defer { withExtendedLifetime(relaunchedApp) {} }
+        let relaunched = relaunchedApp.openSessions
+        relaunched.activateProject(a)
+        XCTAssertEqual(relaunched.activeTab?.sessionID, "sa2")
+        relaunched.returnToPreviousTab()
+        XCTAssertEqual(relaunched.activeTab?.sessionID, "sb1")
+    }
+
+    /// Within one run the trail can run out too (it is capped): closing a
+    /// project's last tab then goes to the most recent project, on its last tab.
+    func testClosingWithNoTrailLeftFollowsRecency() throws {
+        let db = try TempleDB.inMemory()
+        let modelApp = launch(db)
+        defer { withExtendedLifetime(modelApp) {} }
+        let app = modelApp.openSessions
+        for id in ["sa1", "sa2"] { app.openSession(Fixture.row(id, project: a.path)) }
+        app.openSession(Fixture.row("sb1", project: b.path))
+        app.openSession(Fixture.row("sc1", project: c.path))
+        app.activateProject(b)
+        app.activateProject(c)
+        app.forgetActivationTrailForTesting()
+        app.closeTab(try XCTUnwrap(app.openTab(forSessionID: "sc1")).id)
+        XCTAssertEqual(app.activeTab?.sessionID, "sb1", "b was used after a")
+        app.closeTab(try XCTUnwrap(app.openTab(forSessionID: "sb1")).id)
+        XCTAssertEqual(app.activeTab?.sessionID, "sa2")
+    }
+
+    /// The trail itself comes back, not one tab per project: closing b2
+    /// goes to b1, visited after a's tab, and ⌃⇥ lists what it listed at quit.
+    func testTheTrailSurvivesRelaunchInOrder() throws {
+        let db = try TempleDB.inMemory()
+        let first = launch(db)
+        for id in ["sa1", "sa2"] { first.openSessions.openSession(Fixture.row(id, project: a.path)) }
+        for id in ["sb1", "sb2"] { first.openSessions.openSession(Fixture.row(id, project: b.path)) }
+        let atQuit = first.openSessions.tabsByRecency.compactMap(\.sessionID)
+        XCTAssertEqual(atQuit, ["sb2", "sb1", "sa2", "sa1"])
+        first.openSessions.prepareForQuit()
+
+        let relaunchedApp = launch(db)
+        defer { withExtendedLifetime(relaunchedApp) {} }
+        let relaunched = relaunchedApp.openSessions
+        XCTAssertEqual(relaunched.tabsByRecency.compactMap(\.sessionID), atQuit)
+        relaunched.closeTab(try XCTUnwrap(relaunched.openTab(forSessionID: "sb2")).id)
+        XCTAssertEqual(relaunched.activeTab?.sessionID, "sb1")
+        relaunched.closeTab(try XCTUnwrap(relaunched.openTab(forSessionID: "sb1")).id)
+        XCTAssertEqual(relaunched.activeTab?.sessionID, "sa2")
+    }
+
+    /// A switch inside one project is saved as it happens, the tab set too:
+    /// after a force-quit (no `prepareForQuit`) the two agree.
+    func testASameProjectSwitchIsSavedAtTheSwitch() throws {
+        let db = try TempleDB.inMemory()
+        let firstApp = launch(db)
+        defer { withExtendedLifetime(firstApp) {} }
+        let first = firstApp.openSessions
+        for id in ["sa1", "sa2"] { first.openSession(Fixture.row(id, project: a.path)) }
+        first.activate(try XCTUnwrap(first.openTab(forSessionID: "sa1")))
+
+        let relaunchedApp = launch(db)
+        defer { withExtendedLifetime(relaunchedApp) {} }
+        let relaunched = relaunchedApp.openSessions
+        XCTAssertEqual(relaunched.activeTab?.sessionID, "sa1")
+        XCTAssertEqual(relaunched.tabsByRecency.compactMap(\.sessionID), ["sa1", "sa2"])
+    }
+
+    /// An archived chip is no one's way back: walking back to it would open
+    /// it, and an open is what brings an archived row back.
+    func testArchivedChipsAreLeftOffTheRestoredTrail() throws {
+        let db = try TempleDB.inMemory()
+        try quitInBAfterLeavingAOnItsSecondTab(db)
+        SessionOverlayStore(db: db).setArchived(true, sessionID: "sa2")
+
+        let relaunchedApp = launch(db)
+        defer { withExtendedLifetime(relaunchedApp) {} }
+        let relaunched = relaunchedApp.openSessions
+        relaunched.closeTab(try XCTUnwrap(relaunched.openTab(forSessionID: "sb1")).id)
+        XCTAssertEqual(relaunched.activeTab?.sessionID, "sa1")
+        XCTAssertNil(relaunched.openTab(forSessionID: "sa2")?.surface, "never opened")
+    }
+
+    /// Quit on an archived tab and Temple comes back on the launcher; leaving
+    /// History from there returns to the launcher, not to a tab from before
+    /// the quit.
+    func testLeavingHistoryAfterRelaunchOnTheLauncherOpensNothing() throws {
+        let db = try TempleDB.inMemory()
+        try quitInBAfterLeavingAOnItsSecondTab(db)
+        SessionOverlayStore(db: db).setArchived(true, sessionID: "sb1")
+
+        let relaunchedApp = launch(db)
+        defer { withExtendedLifetime(relaunchedApp) {} }
+        let relaunched = relaunchedApp.openSessions
+        XCTAssertNil(relaunched.activeTabID)
+        relaunched.openHistory()
+        relaunched.returnToPreviousTab()
+        XCTAssertNil(relaunched.activeTab)
+        XCTAssertTrue(relaunched.tabs.allSatisfy { $0.surface == nil }, "no agent started")
+    }
+
+    /// When the trail runs out, the fallback skips archived chips too: with
+    /// only an archived one left, closing lands on the launcher.
+    func testClosingNeverFallsBackOntoAnArchivedChip() throws {
+        let db = try TempleDB.inMemory()
+        let first = launch(db)
+        first.openSessions.openSession(Fixture.row("sa1", project: a.path))
+        first.openSessions.openSession(Fixture.row("sb1", project: b.path))
+        first.openSessions.prepareForQuit()
+        SessionOverlayStore(db: db).setArchived(true, sessionID: "sa1")
+
+        let relaunchedApp = launch(db)
+        defer { withExtendedLifetime(relaunchedApp) {} }
+        let relaunched = relaunchedApp.openSessions
+        relaunched.closeTab(try XCTUnwrap(relaunched.openTab(forSessionID: "sb1")).id)
+        XCTAssertNil(relaunched.activeTab)
+        XCTAssertNil(relaunched.openTab(forSessionID: "sa1")?.surface, "never opened")
+    }
+
+    /// Back on the launcher after a relaunch, the order is still there for
+    /// ⌃⇥ and ⌘K, and for the next save; closing History with ⌘W returns
+    /// to the launcher as leaving it does.
+    func testALauncherRelaunchKeepsTheOrder() throws {
+        let db = try TempleDB.inMemory()
+        let firstApp = launch(db)
+        defer { withExtendedLifetime(firstApp) {} }
+        let first = firstApp.openSessions
+        for id in ["sa1", "sa2", "sa3"] { first.openSession(Fixture.row(id, project: a.path)) }
+        first.activate(try XCTUnwrap(first.openTab(forSessionID: "sa2")))
+        first.showHome()
+        first.persist()
+        first.prepareForQuit()
+
+        let relaunchedApp = launch(db)
+        defer { withExtendedLifetime(relaunchedApp) {} }
+        let relaunched = relaunchedApp.openSessions
+        XCTAssertNil(relaunched.activeTabID)
+        XCTAssertEqual(relaunched.tabsByRecency.compactMap(\.sessionID), ["sa2", "sa3", "sa1"])
+        relaunched.openHistory()
+        relaunched.closeTab(try XCTUnwrap(relaunched.tabs.first { $0.kind == .history }).id)
+        XCTAssertNil(relaunched.activeTab)
+        relaunched.persist()
+        XCTAssertEqual(DBTabPersistence(db: db).loadVisitTrail().map(\.sessionID), ["sa1", "sa3", "sa2"])
+    }
+
+    /// History remembers where it was last reached from, not where it was
+    /// first opened: reopened from a session by its chip, leaving it goes
+    /// back to that session.
+    func testHistoryGoesBackToWhereItWasLastReachedFrom() throws {
+        let db = try TempleDB.inMemory()
+        let modelApp = launch(db)
+        defer { withExtendedLifetime(modelApp) {} }
+        let model = modelApp.openSessions
+        model.openSession(Fixture.row("sa1", project: a.path))
+        model.showHome()
+        model.openHistory()
+        model.returnToPreviousTab()
+        XCTAssertNil(model.activeTab, "opened from the launcher")
+
+        model.activate(try XCTUnwrap(model.openTab(forSessionID: "sa1")))
+        model.activate(tabID: try XCTUnwrap(model.tabs.first { $0.kind == .history }).id)
+        model.returnToPreviousTab()
+        XCTAssertEqual(model.activeTab?.sessionID, "sa1")
+    }
+
+    /// A chip can come back under the folder its row now states; its visit
+    /// still finds it.
+    func testAVisitFindsAChipThatCameBackUnderAnotherFolder() throws {
+        let db = try TempleDB.inMemory()
+        let persistence = DBTabPersistence(db: db)
+        _ = persistence.saveVisitTrail([TabVisit(project: ProjectKey(host: .local, path: "/old"), sessionID: "moved")])
+        let model = OpenSessionsModel(surfaceFactory: FakeTerminalSurfaceFactory(), appearanceProvider: { .default },
+                                      runtime: SessionRuntimeController(gracefulTimeout: 3),
+                                      registry: InMemoryProcessRegistry(), persistence: persistence)
+        model.sessionRow = { key in key.id == "moved" ? Fixture.row("moved", project: "/new") : nil }
+        persistence.save([PersistedTab(sessionID: "moved", agent: .claude, projectPath: "/old", title: "t"),
+                          PersistedTab(sessionID: "other", agent: .claude, projectPath: "/new", title: "t")])
+        model.restore()
+        XCTAssertEqual(model.tabsByRecency.compactMap(\.sessionID), ["moved", "other"])
+    }
+
+    func testTheTrailRoundTripsAndDropsWhatCannotBeRead() {
+        let remote = ProjectKey(host: HostID(rawValue: "devbox"), path: a.path)
+        let trail = [TabVisit(project: a, sessionID: "s1"), TabVisit(project: remote, sessionID: "s1"),
+                     TabVisit(project: a, sessionID: "s2")]
+        XCTAssertEqual(VisitTrailCodec.decode(VisitTrailCodec.encode(trail)), trail, "the host keeps two visits apart")
+        XCTAssertNil(VisitTrailCodec.encode([]))
+        let stored = """
+        [{"path":"/work/b","session":"x"}, 42, {"path":"/work/c"}, {"path":"/work/c","session":""},
+         {"host":"","path":"/work/a","session":"z"}, {"host":"","path":"/work/b","session":"x"}]
+        """
+        XCTAssertEqual(VisitTrailCodec.decode(stored),
+                       [TabVisit(project: a, sessionID: "z"), TabVisit(project: b, sessionID: "x")],
+                       "a visit listed twice counts where it was last")
+        XCTAssertEqual(VisitTrailCodec.decode("{not json"), [])
+        let long = (0..<200).map { TabVisit(project: a, sessionID: "s\($0)") }
+        XCTAssertEqual(VisitTrailCodec.decode(VisitTrailCodec.encode(long)),
+                       Array(long.suffix(VisitTrailCodec.limit)), "the most recent visits are kept")
+    }
+
     func testTheListIsCapped() {
         let many = (0..<200).map { ProjectKey(host: .local, path: "/p\($0)") }
         let decoded = ProjectRecencyCodec.decode(ProjectRecencyCodec.encode(many))

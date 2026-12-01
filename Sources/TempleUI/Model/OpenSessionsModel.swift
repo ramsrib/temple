@@ -58,6 +58,11 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
             // not open yet is no longer waited on.
             if activeTabID != pendingRestoreActivation { pendingRestoreActivation = nil }
             guard let id = activeTabID, id != oldValue else { return }
+            // However a utility tab is reached (its chip, a shortcut), where
+            // it was reached from is where leaving it goes.
+            if tabs.contains(where: { $0.id == id && $0.isUtility }) {
+                if oldValue == nil { openedFromLauncher.insert(id) } else { openedFromLauncher.remove(id) }
+            }
             activationHistory.removeAll { $0 == id }
             activationHistory.append(id)
             if activationHistory.count > 50 { activationHistory.removeFirst() }
@@ -71,6 +76,8 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     /// moment the row can (`rowsChanged`), unless the user has gone elsewhere
     /// in the meantime: that is what its message promises.
     private var pendingRestoreActivation: SessionTab.ID?
+    /// `restore()` is putting back the tab the saved set marks active.
+    private var restoringActive = false
     /// Derived from the active *session* tab; the Settings tab never changes it.
     @Published public private(set) var activeProjectKey: ProjectKey?
 
@@ -127,6 +134,10 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     /// Transitional lookup: legacy callers, restore and reopen prefer the
     /// durable row. A session is its id on a host (ADR-041).
     public var sessionRow: (SessionKey) -> Session? = { _ in nil }
+    /// Whether a session, or its whole project (ADR-031), is archived, from
+    /// the overlay store itself; set by AppModel.
+    public var isArchived: (SessionKey) -> Bool = { _ in false }
+    public var isProjectArchived: (ProjectKey) -> Bool = { _ in false }
     /// The owning host's folder evidence, asked after an agent exits: a
     /// folder deleted while it ran gets its own line. (Before a spawn, the
     /// launcher's `prepare` is what proves a folder gone.)
@@ -482,6 +493,7 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
 
     public func activate(_ tab: SessionTab) {
         let openable = prepareInertResume(tab)
+        let tabChanged = activeTabID != tab.id
         activeTabID = tab.id
         if tab.kind == .session {
             let projectChanged = activeProjectKey != tab.projectKey
@@ -490,9 +502,11 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
             touchProject(tab.projectKey)
             if openable { ensureSurface(for: tab) }
             if tab.remote != nil, tab.hasLiveProcess { remoteTabs.activated(tab) }
-            // Keep the persisted active-project ordering current even when the
-            // switch happens by focusing an already-open tab (no open/close).
-            if projectChanged { persist() }
+            // Keep the saved active tab, project order and visit trail current
+            // even when the switch happens by focusing an already-open tab (no
+            // open/close): a force-quit then comes back to this tab, and the
+            // trail and the tab set never disagree about where you were.
+            if (projectChanged || tabChanged) && !restoringActive { persist() }
             // Viewing a tab that was waiting for you clears its attention. The
             // agent already stopped working (that's what rang), so it settles to
             // idle rather than back to running (Item E).
@@ -954,8 +968,13 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     /// Back to the tab that was active before the current one, closing
     /// nothing — the launcher if there is none.
     public func returnToPreviousTab() {
+        // Opened from the launcher: that is where it goes back to.
+        if let current = activeTabID, openedFromLauncher.contains(current) {
+            showHome()
+            return
+        }
         let previous = activationHistory.dropLast().last { id in
-            id != activeTabID && tabs.contains { $0.id == id }
+            id != activeTabID && tabs.contains { $0.id == id && reachableAutomatically($0) }
         }
         guard let previousID = previous,
               let tab = tabs.first(where: { $0.id == previousID }) else {
@@ -974,6 +993,31 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
                              projectPath: "", title: kind.utilityTitle ?? "")
         tabs.append(tab)
         activeTabID = tab.id
+    }
+
+    /// Utility tabs (History, Settings) last reached from the launcher:
+    /// leaving or closing one goes back there, not to a tab visited before
+    /// it. Kept by `activeTabID`'s observer.
+    private var openedFromLauncher: Set<SessionTab.ID> = []
+
+    /// Whether going back or closing a tab may land on `tab` by itself. A
+    /// chip that never opened, whose row or project is archived, may not:
+    /// activating it would open it, and an open is what brings an archived
+    /// row back.
+    private func reachableAutomatically(_ tab: SessionTab) -> Bool {
+        guard tab.kind == .session, !tab.hasSurface else { return true }
+        if let key = tab.sessionKey, isArchived(key) || sessionRow(key)?.state.archived == true { return false }
+        // The folder it would open in is the row's, when the row has learned
+        // a newer one since the chip was saved.
+        let rowProject = tab.sessionKey.flatMap { sessionRow($0)?.project }
+        return !isProjectArchived(tab.projectKey) && !(rowProject.map(isProjectArchived) ?? false)
+    }
+
+    /// Where landing in `key` by itself goes: the tab you were last on
+    /// there, else its first, among the tabs it may land on.
+    private func automaticTab(in key: ProjectKey) -> SessionTab? {
+        let inProject = tabs.filter { $0.kind == .session && $0.projectKey == key && reachableAutomatically($0) }
+        return lastActiveTabByProject[key].flatMap { id in inProject.first { $0.id == id } } ?? inProject.first
     }
 
     // MARK: Close (U3 lifecycle)
@@ -1157,6 +1201,7 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
         tab.launchResult = nil
         if let key = tab.sessionKey { registry.unregister(session: key) }
         let wasActive = activeTabID == tabID
+        let backToLauncher = openedFromLauncher.remove(tabID) != nil
         tabs.remove(at: index)
         // Free the native surface here, at a known point, not when ARC gets to
         // the tab: the runtime orders the free against its own drain so a
@@ -1170,8 +1215,15 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
         if !tabs.contains(where: { $0.kind == .session && $0.projectKey == tab.projectKey }) {
             forgetProject(tab.projectKey)
             lastActiveTabByProject.removeValue(forKey: tab.projectKey)
+        } else if lastActiveTabByProject[tab.projectKey] == tabID {
+            // The project stays open: its last tab is now the most recent one
+            // of its own you visited, if any.
+            lastActiveTabByProject[tab.projectKey] = lastVisitedTab(in: tab.projectKey)
         }
-        if wasActive { selectNeighbor(removedIndex: index, removedProject: tab.projectKey, wasUtility: tab.isUtility) }
+        if wasActive {
+            if backToLauncher { activeTabID = nil }
+            else { selectNeighbor(removedIndex: index, removedProject: tab.projectKey, wasUtility: tab.isUtility) }
+        }
         persist()
         // After persist: the row must no longer be in a restorable tab.
         if tab.startedNothing, let key = tab.sessionKey { unstartedHandler?(key) }
@@ -1182,18 +1234,17 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
         // Go back where you came from (browser MRU): closing Settings or a
         // just-opened tab returns to the previously active tab, wherever it
         // lives — not to the first tab in the row.
-        if let previousID = activationHistory.last,
-           let previous = tabs.first(where: { $0.id == previousID }) {
+        if let previous = activationHistory.reversed().lazy
+            .compactMap({ id in self.tabs.first { $0.id == id } })
+            .first(where: reachableAutomatically) {
             if previous.kind == .session { activate(previous) } else { activeTabID = previous.id }
             return
         }
-        // No history (e.g. relaunch-restored chips): prefer another tab in the
-        // same project; else any session tab; else nil.
-        let sameProject = tabs.filter { $0.kind == .session && $0.projectKey == removedProject }
-        if let next = sameProject.first {
+        // The trail ran out (it is capped): prefer the same project, else the
+        // most recently used one, each on the tab it was last on.
+        if let next = automaticTab(in: removedProject)
+            ?? projectKeysByRecency.lazy.compactMap(automaticTab(in:)).first {
             activate(next)
-        } else if let anySession = tabs.first(where: { $0.kind == .session }) {
-            activate(anySession)
         } else if let utility = tabs.first(where: \.isUtility) {
             activeTabID = utility.id
         } else {
@@ -1265,6 +1316,33 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     }
     /// Compatibility for legacy callers. Presentation uses host-aware keys.
     private var lastActiveTabByProject: [ProjectKey: SessionTab.ID] = [:]
+    /// The most recent tab of `key` on the trail.
+    private func lastVisitedTab(in key: ProjectKey) -> SessionTab.ID? {
+        activationHistory.last { id in tabs.contains { $0.id == id && $0.kind == .session && $0.projectKey == key } }
+    }
+    /// The trail as saved: the visits on it, led by each open project's last
+    /// tab that fell off it (the trail is capped), oldest project first.
+    /// Tabs with no session id yet are left out; `persist()` saves again
+    /// once one has it, as it does for the tab set.
+    private func visitTrailToSave() -> [TabVisit] {
+        let fallen = lastActiveTabByProject.filter { !activationHistory.contains($0.value) }
+        let leading = projectKeysByRecency.reversed().compactMap { fallen[$0] }
+        return (leading + activationHistory).compactMap { id in
+            guard let tab = tabs.first(where: { $0.id == id }), tab.kind == .session, !tab.isProvisional,
+                  let sid = tab.sessionID else { return nil }
+            return TabVisit(project: tab.projectKey, sessionID: sid)
+        }
+    }
+    /// What was last written; a failed write leaves it, so the next save
+    /// tries again.
+    private var savedVisitTrail: [TabVisit]?
+    private func saveVisitTrail() {
+        let trail = VisitTrailCodec.deduplicated(visitTrailToSave())
+        guard trail != savedVisitTrail else { return }
+        if persistence.saveVisitTrail(trail) { savedVisitTrail = trail }
+    }
+    /// Tests only: the trail is capped in a long run; this stands in for that.
+    func forgetActivationTrailForTesting() { activationHistory.removeAll() }
     public var projectKeysByRecency: [ProjectKey] {
         let open = Set(openProjectKeys)
         let recent = projectMRU.filter(open.contains)
@@ -1342,6 +1420,12 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
         return visited + unvisited
     }
 
+    /// The tab for a session that you visited last: the one ⌘K ranks it by
+    /// and opens, when a remote adoption left two tabs on one session.
+    public func mostRecentTab(for key: SessionKey) -> SessionTab? {
+        tabsByRecency.first { $0.kind == .session && $0.sessionKey == key }
+    }
+
     // MARK: Persistence & lazy restore (U2)
 
     /// Title churn persists on a trailing edge. Every retitle used to rewrite
@@ -1367,9 +1451,12 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     func persist() {
         // The same single save as ever; whether it was written is kept, so
         // a hand-over waiting on it never needs a save of its own.
+        // The trail is written only after the tab set it names: a failed
+        // tab-set save leaves both as they were, never one ahead of the other.
         if persistence.saveAcknowledged(restorableTabs()) {
             acknowledgedSaves += 1
             remoteTabs.tabSetSaved()
+            saveVisitTrail()
         }
     }
 
@@ -1425,6 +1512,24 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
         // whose tabs did not is dropped, as closing its last tab would have.
         let restored = Set(openProjectKeys)
         projectMRU = persistence.loadProjectRecency().filter(restored.contains)
+        // The visit trail as it was at quit: closing a tab walks back the
+        // way it would have before the quit, ⌃⇥ and ⌘K list tabs in that
+        // order, and each project opens on the tab you left it on. A chip
+        // whose row is archived is no one's way back: activating it is what
+        // brings an archived row back.
+        // A visit names a tab as it was saved, and a chip can come back
+        // under the folder its row states instead: match the saved descriptor.
+        let savedTrail = persistence.loadVisitTrail()
+        savedVisitTrail = savedTrail
+        let trail: [SessionTab.ID] = savedTrail.compactMap { visit in
+            guard let index = saved.firstIndex(where: { $0.projectKey == visit.project && $0.sessionID == visit.sessionID }),
+                  reachableAutomatically(tabs[index]) else { return nil }
+            return tabs[index].id
+        }
+        for id in trail {
+            if let tab = tabs.first(where: { $0.id == id }) { lastActiveTabByProject[tab.projectKey] = id }
+        }
+        activationHistory = Array(trail.suffix(50))
         // Restore active project context without spawning anything.
         activeProjectKey = tabs.first?.projectKey
         // Every other chip stays inert until clicked (lazy restore). The one the
@@ -1444,7 +1549,10 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
             activeTabID = nil
             return
         }
+        // What is on screen is what was saved: nothing to write back.
+        restoringActive = true
         activate(active)
+        restoringActive = false
         if !active.hasSurface, active.launchPreparationError == Self.unknownDirectoryMessage {
             pendingRestoreActivation = active.id
         }
@@ -1663,9 +1771,16 @@ extension OpenSessionsModel {
         if activeTabID == tab.id || activeProjectKey == old && !tabs.contains(where: { $0.kind == .session && $0.projectKey == old }) {
             activeProjectKey = new
         }
-        if lastActiveTabByProject[old] == tab.id {
-            lastActiveTabByProject.removeValue(forKey: old)
-            lastActiveTabByProject[new] = tab.id
+        // The tab moved projects: each side's last tab is the most recent
+        // one of its own you visited, not this tab by default — a late
+        // report must not displace a tab you visited since.
+        for key in [old, new] {
+            if let last = lastVisitedTab(in: key) {
+                lastActiveTabByProject[key] = last
+            } else if let remembered = lastActiveTabByProject[key],
+                      !tabs.contains(where: { $0.id == remembered && $0.projectKey == key }) {
+                lastActiveTabByProject.removeValue(forKey: key)
+            }
         }
         let oldStillOpen = tabs.contains { $0.kind == .session && $0.projectKey == old }
         if let index = projectMRU.firstIndex(of: old) {

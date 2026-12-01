@@ -21,6 +21,8 @@ public final class UIStateStore {
         /// it moves with the tabs, not with the window. Named here so every
         /// `ui_state` key lives in one list.
         public static let projectRecency = "projectRecency"
+        /// Also `DBTabPersistence`'s: the tabs in the order you visited them.
+        public static let tabVisitTrail = "tabVisitTrail"
     }
 
     private let db: TempleDB

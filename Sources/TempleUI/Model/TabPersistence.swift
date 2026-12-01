@@ -63,6 +63,23 @@ public protocol TabPersistence: AnyObject {
     /// say which project you were in before the one you quit in.
     func loadProjectRecency() -> [ProjectKey]
     func saveProjectRecency(_ keys: [ProjectKey])
+    /// The tabs in the order you visited them, oldest first: what closing a
+    /// tab walks back through, ⌃⇥ and ⌘K list, and each project's last tab,
+    /// after a relaunch as before it. The tab set alone records only the
+    /// one tab you quit on. Returns whether it was written.
+    func loadVisitTrail() -> [TabVisit]
+    func saveVisitTrail(_ trail: [TabVisit]) -> Bool
+}
+
+/// One visit in the trail: a saved tab, as `open_tabs` keys it.
+public struct TabVisit: Equatable {
+    public var project: ProjectKey
+    public var sessionID: String
+
+    public init(project: ProjectKey, sessionID: String) {
+        self.project = project
+        self.sessionID = sessionID
+    }
 }
 
 public extension TabPersistence {
@@ -76,6 +93,11 @@ public extension TabPersistence {
     /// is what every build before this one did.
     func loadProjectRecency() -> [ProjectKey] { [] }
     func saveProjectRecency(_ keys: [ProjectKey]) {}
+
+    /// Without a place for it, a relaunch starts with no trail, as every
+    /// build before this one did.
+    func loadVisitTrail() -> [TabVisit] { [] }
+    func saveVisitTrail(_ trail: [TabVisit]) -> Bool { true }
 }
 
 @MainActor
@@ -147,6 +169,28 @@ public final class DBTabPersistence: TabPersistence {
                 "failed to persist project recency — it will not survive relaunch: \(String(describing: error), privacy: .public)")
         }
     }
+
+    /// In `ui_state` beside the recency, for the same reason: no migration.
+    public func loadVisitTrail() -> [TabVisit] {
+        do {
+            return VisitTrailCodec.decode(try db.uiState(UIStateStore.Key.tabVisitTrail))
+        } catch {
+            TempleUILog.db.error(
+                "failed to read the tab visit trail, starting without one: \(String(describing: error), privacy: .public)")
+            return []
+        }
+    }
+
+    public func saveVisitTrail(_ trail: [TabVisit]) -> Bool {
+        do {
+            try db.setUIState(VisitTrailCodec.encode(trail), for: UIStateStore.Key.tabVisitTrail)
+            return true
+        } catch {
+            TempleUILog.db.error(
+                "failed to persist the tab visit trail — it will not survive relaunch: \(String(describing: error), privacy: .public)")
+            return false
+        }
+    }
 }
 
 /// The stored form of the project recency list: a JSON array of
@@ -213,6 +257,53 @@ enum ProjectRecencyCodec {
     private static func deduplicated(_ keys: [ProjectKey]) -> [ProjectKey] {
         var seen = Set<ProjectKey>()
         return Array(keys.filter { seen.insert($0).inserted }.prefix(limit))
+    }
+}
+
+/// The stored form of the visit trail: a JSON array of `{"host", "path",
+/// "session"}`, oldest first. Reading never throws; an entry that cannot be
+/// read is dropped, and a visit listed twice counts where it was last.
+enum VisitTrailCodec {
+    /// The most recent visits are kept: the in-memory trail is capped at 50,
+    /// plus one entry for each open project whose last tab fell off it.
+    static let limit = 128
+
+    private struct Entry: Codable {
+        var host: String?
+        var path: String
+        var session: String
+    }
+
+    private struct Lossy: Decodable {
+        let entry: Entry?
+        init(from decoder: Decoder) throws { entry = try? Entry(from: decoder) }
+    }
+
+    static func encode(_ trail: [TabVisit]) -> String? {
+        let entries = deduplicated(trail).map {
+            Entry(host: $0.project.host.rawValue, path: $0.project.path, session: $0.sessionID)
+        }
+        guard !entries.isEmpty, let data = try? JSONEncoder().encode(entries) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func decode(_ value: String?) -> [TabVisit] {
+        guard let data = value?.data(using: .utf8),
+              let entries = try? JSONDecoder().decode([Lossy].self, from: data) else { return [] }
+        return deduplicated(entries.compactMap(\.entry).compactMap { entry in
+            // An empty path is a legacy folderless tab's, and still names it.
+            guard !entry.session.isEmpty else { return nil }
+            return TabVisit(project: ProjectKey(host: HostID(rawValue: entry.host ?? HostID.local.rawValue),
+                                                path: entry.path),
+                            sessionID: entry.session)
+        })
+    }
+
+    /// Each visit once, where it was last; the most recent `limit`.
+    static func deduplicated(_ trail: [TabVisit]) -> [TabVisit] {
+        var seen: [TabVisit] = []
+        for visit in trail.reversed() where !seen.contains(visit) { seen.append(visit) }
+        return Array(seen.prefix(limit).reversed())
     }
 }
 

@@ -176,8 +176,9 @@ struct CommandPaletteView: View {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Watch what this query shows: a typed search reorders by activity too
-    /// (ties in rank), not only the open-session list. Restarted per query.
+    /// Watch what this query shows: a typed search orders closed sessions
+    /// by their activity (ties in rank), which moves while the palette is
+    /// open. Open sessions follow visits, which do not. Restarted per query.
     private func watchRecency() {
         let query = self.query
         recency.watch(model.overlay) { [weak model] in

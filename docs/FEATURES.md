@@ -323,6 +323,14 @@ the terminal; there is no bottom composer and no intervening shell.
   reactivated and its agent resumed, so relaunching puts you back where you were
   rather than on the launcher. Quit from the launcher (`⌘⇧H`) and you come back
   to the launcher.
+- Closing the active tab goes back to the tab you were on before it, in any
+  project, and switching to a project lands on the tab you were last on there.
+  The order you visited tabs in survives a relaunch (an archived chip is left
+  out of it), so both work the same after one, and `⌃⇥` and `⌘K` list tabs in
+  that order. Going back or closing a tab never lands on a chip whose session
+  or project is archived (that would bring it back). History or Settings
+  opened from the launcher go back to the launcher when you leave or close
+  them.
 - Closing the window quits Temple. The window is the app, so the red button runs
   the same graceful shutdown as `⌘Q` — every agent drained, the tab set saved —
   instead of leaving a windowless process with agents running out of sight. If an
@@ -704,8 +712,12 @@ new-session modal or prompt composer.
   loses focus, on Esc, or from its ✕. It has no shortcut (`⌘F` is
   find-in-terminal).
 - `⌘K` opens a top-anchored command palette. With an empty query it is a
-  switcher over the **open** sessions only, most recent activity first (live
-  recency, unlike the launch-frozen sidebar). `⌘K` jumps; `⌘Y` browses.
+  switcher over the **open** sessions only, in the order you last visited
+  them, the one on screen first: the same order as `⌃⇥`. An agent working in
+  the background does not move its session up. A typed query lists open
+  matches first, then closed ones; each group is best match first, open
+  matches that score the same in visit order, closed ones by their last
+  activity. `⌘K` jumps; `⌘Y` browses.
 - Typing searches every Temple session and weights open matches above closed
   ones. Search matches the *displayed* title — a rename or the agent's own
   title — as well as the original first-prompt title, whichever scores better.
@@ -1041,7 +1053,7 @@ of truth.
 | **⌘P** | Project switcher (hold ⌘, tap P to walk, release to land). |
 | **⌘F** | Find in the active terminal (bar over the top-right corner); on the History tab, its search. |
 | **⌘G / ⌘⇧G** | Next / previous match while the find bar is open. |
-| **⌘K / ⌘⇧P** | Command palette (`⌘⇧P` as in Cursor and VS Code): open sessions by recency when empty; ranked search over everything when typed. |
+| **⌘K / ⌘⇧P** | Command palette (`⌘⇧P` as in Cursor and VS Code): open sessions in the order you last visited them when empty; ranked search over everything when typed. |
 | **⌘Y** | History tab: every session on disk, by day. Opens or focuses it; pressed on it, stays. |
 | **⌘R / ⌘I / ⌘A** | On the History tab: refresh the snapshot / import the selection / select every row in view (from the list; in the search field ⌘A selects its text). |
 | **⌘⌫** | On the History tab: archive the selection, when every selected row can be (from the list; in the search field it deletes text). |

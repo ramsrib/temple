@@ -466,7 +466,7 @@ Fixture variants must be described in the run log with titles, IDs, membership, 
 - **Priority:** P1. **Safety:** Manual only, explicitly permits opening isolated real session results.
 - **Preconditions:** Open and closed matching test sessions across projects.
 - **Steps:** Open empty palette, inspect open-chip recency, type a query, select with arrows and Return. Reopen and Esc; verify the original Temple chip remains selected without typing into its terminal.
-- **Expected:** Empty query shows open sessions by recent activity; typed results weight open sessions first. Return opens/focuses the intended chip, switches project and dismisses the panel. Esc preserves the original chip selection.
+- **Expected:** Empty query shows open sessions in the order you last visited them, the one on screen first (the same order as ⌃⇥), whatever the agents are doing in the background; typed results weight open sessions first. Return opens/focuses the intended chip, switches project and dismisses the panel. Esc preserves the original chip selection.
 - **Notes:** No duplicate tabs or accidental input to an underlying terminal.
 
 #### PAL-004: Immediate typing focus race

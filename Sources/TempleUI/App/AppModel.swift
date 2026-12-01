@@ -1166,6 +1166,12 @@ public final class AppModel: ObservableObject {
         openSessions.sessionRow = { [weak self] id in
             self?.presentedByID[id]
         }
+        openSessions.isArchived = { [weak self] key in
+            self?.overlay.isArchived(key) ?? false
+        }
+        openSessions.isProjectArchived = { [weak self] key in
+            self?.overlay.isProjectArchived(key) ?? false
+        }
 
         // Sidebar highlight follows the active session tab (UX "Select vs.
         // open"), and that tab's id as it changes: a new Codex session has
@@ -2021,18 +2027,27 @@ public final class AppModel: ObservableObject {
 
     // MARK: Command palette (U8)
 
-    /// Empty query = a switcher over the OPEN sessions only, most recent
-    /// activity first (live recency, unlike the launch-frozen sidebar).
-    /// Browsing everything on disk is the History tab's job (⌘Y). Typing
-    /// searches every Temple session.
+    /// Empty query = a switcher over the OPEN sessions only, in the order
+    /// you visited them, the one on screen first: the order ⌃⇥ walks. An
+    /// agent's own activity does not move a session here; it used to, and a
+    /// session working in the background then sat above the one you had just
+    /// read. Browsing everything on disk is the History tab's job (⌘Y).
+    /// Typing searches every Temple session: open matches first, best match
+    /// first, equal matches in that same visit order; closed ones after, by
+    /// their last activity, the only recency a closed session has.
     public func paletteResults(_ query: String) -> [Session] {
         let rows = visibleRows
-        let open = Set(openSessions.openSessionKeysInTabOrder)
-        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return rows.filter { open.contains($0.id) }.sorted(by: Self.moreRecentRow)
+        var visitRank: [SessionKey: Int] = [:]
+        for tab in openSessions.tabsByRecency where tab.kind == .session {
+            if let key = tab.sessionKey, visitRank[key] == nil { visitRank[key] = visitRank.count }
         }
-        let ranked = SessionRowSearch.rank(rows, query: query)
-        return ranked.filter { open.contains($0.id) } + ranked.filter { !open.contains($0.id) }
+        let open = rows.filter { visitRank[$0.id] != nil }
+        let byVisit: (Session, Session) -> Bool = { visitRank[$0.id]! < visitRank[$1.id]! }
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return open.sorted(by: byVisit)
+        }
+        return SessionRowSearch.rank(open, query: query, ties: byVisit)
+            + SessionRowSearch.rank(rows.filter { visitRank[$0.id] == nil }, query: query)
     }
 
     /// A palette row can open when its tab is already there or its row knows
@@ -2046,7 +2061,7 @@ public final class AppModel: ObservableObject {
     /// narrowed to that one session, where it can be seen and archived.
     public func openPaletteResult(_ session: Session) {
         commandPalettePresented = false
-        if let tab = openSessions.openTab(for: session.id) {
+        if let tab = openSessions.mostRecentTab(for: session.id) {
             openSessions.activate(tab)
         } else if session.canResume {
             openSessions.openSession(session)

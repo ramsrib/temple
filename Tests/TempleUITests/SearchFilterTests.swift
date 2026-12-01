@@ -295,12 +295,28 @@ final class SearchFilterTests: XCTestCase {
         await withCheckedContinuation { continuation in
             DispatchQueue.main.async { continuation.resume() }
         }
-        // Open in "wrong" recency order: the switcher sorts by live activity,
-        // not tab order, and never mixes in closed sessions ("b1").
+        // The one on screen first, then where you were before; never a
+        // closed session ("b1").
         XCTAssertEqual(model.paletteResults("").map(\.id), ["a1", "c1"])
     }
 
-    func testPaletteNonEmptyQueryWeightsOpenMatches() {
+    /// "The sessions listed are not sorted by recency": the list followed the
+    /// agents' activity, so a session working in the background sat above the
+    /// one you had just read. It follows your visits, as ⌃⇥ does.
+    func testPaletteEmptyQueryFollowsVisitsNotActivity() async {
+        let rows = ["a", "b", "c"].map { Fixture.row($0, project: "/p/\($0)", updated: 10) }
+        let (model, overlay) = makeRowModel(rows)
+        for row in rows { model.openSessions.openSession(row) }
+        model.openSessions.activate(model.openSessions.openTab(forSessionID: "a")!)
+        // b works on in the background; you were last on a, before it on c.
+        overlay.touch("b", host: .local, at: Date(timeIntervalSince1970: 9_000_000_000))
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        XCTAssertEqual(model.paletteResults("").map(\.sessionID), ["a", "c", "b"])
+    }
+
+    func testPaletteNonEmptyQueryWeightsOpenMatches() async {
         let a = Fixture.row("a1", project: "/p/a", title: "alpha work", updated: 10)
         let b = Fixture.row("b1", project: "/p/b", title: "alpha review", updated: 30)
         let c = Fixture.row("c1", project: "/p/c", title: "alpha notes", updated: 20)
@@ -312,9 +328,18 @@ final class SearchFilterTests: XCTestCase {
 
         model.openSessions.openSession(c)
         model.openSessions.openSession(a)
-        // Search puts open matches above closed ones ("b1" matches but is closed).
-        XCTAssertEqual(model.paletteResults("alpha").map(\.id).last, "b1")
-        XCTAssertEqual(Set(model.paletteResults("alpha").prefix(2).map(\.id)), ["a1", "c1"])
+        model.openSessions.activate(model.openSessions.openTab(forSessionID: "c1")!)
+        // a has the newer activity; c was visited last, and wins the tie.
+        model.overlay.touch("a1", host: .local, at: Date(timeIntervalSince1970: 9_000_000_000))
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        let presented = model.paletteResults("alpha")
+        XCTAssertGreaterThan(try! XCTUnwrap(presented.first { $0.sessionID == "a1" }).sortDate,
+                             try! XCTUnwrap(presented.first { $0.sessionID == "c1" }).sortDate)
+        // Search puts open matches above closed ones ("b1" matches but is
+        // closed, and most active), and equal open matches in visit order.
+        XCTAssertEqual(model.paletteResults("alpha").map(\.sessionID), ["c1", "a1", "b1"])
     }
 
 
@@ -362,13 +387,15 @@ final class SearchFilterTests: XCTestCase {
         XCTAssertTrue(model.paletteResults("databases").isEmpty)
     }
 
-    /// After the freeze a touch reorders the open-session palette without a
-    /// redraw. Return must open the session the highlight is drawn on, not
-    /// whichever one slid into its row.
-    func testATouchBetweenDrawAndReturnStillOpensTheHighlightedSession() async {
+    /// The open-session palette can reorder under a drawn highlight. Return
+    /// must open the session the highlight is drawn on, not whichever one
+    /// slid into its row.
+    func testAReorderBetweenDrawAndReturnStillOpensTheHighlightedSession() async {
         let a = Fixture.row("a", project: "/p/a", updated: 50)
         let b = Fixture.row("b", project: "/p/b", updated: 40)
         let (model, _) = makeRowModel([a, b])
+        // The list moves when you visit a tab, which the palette's own keys
+        // cannot do, but a tab closing or a click behind it can.
         model.openSessions.openSession(b)
         model.openSessions.openSession(a)
         model.receiveEngineSnapshot(EngineSnapshot(generation: 1, resolutions: ["a": .confirmedAbsent, "b": .confirmedAbsent]).onThisMac)
@@ -381,14 +408,11 @@ final class SearchFilterTests: XCTestCase {
         cursor.anchor(in: drawn)
         let highlighted = try! XCTUnwrap(drawn.first)
         XCTAssertEqual(cursor.index(in: drawn), 0)
-        // The user is on the other session's tab, so opening the highlighted
-        // one is a visible change.
+        // The user goes to the other session's tab: that reorders the list
+        // unseen, and opening the highlighted one is a visible change.
         let other = highlighted.sessionID == "a" ? "b" : "a"
         model.openSessions.activate(model.openSessions.openTab(forSessionID: other)!)
         XCTAssertEqual(model.openSessions.activeTab?.sessionID, other)
-
-        // The other session works on: its touch reorders the list unseen.
-        model.overlay.touch(other, host: .local, at: Date(timeIntervalSince1970: 9_000_000_000))
         XCTAssertEqual(CommandPaletteView.results("", model: model).first?.sessionID, other, "the list moved under the highlight")
 
         CommandPaletteView.submit(cursor, query: "", model: model)
@@ -396,7 +420,7 @@ final class SearchFilterTests: XCTestCase {
         // And the next draw lights the same session, wherever it now sits.
         let redrawn = CommandPaletteView.results("", model: model)
         XCTAssertEqual(cursor.selected(in: redrawn)?.id, highlighted.id)
-        XCTAssertEqual(cursor.index(in: redrawn), 1)
+        XCTAssertEqual(cursor.index(in: redrawn), 0, "it is on screen now, so it leads again")
     }
 
     /// Activity pushes the highlighted session past the 40-row cap between
@@ -428,23 +452,6 @@ final class SearchFilterTests: XCTestCase {
         XCTAssertEqual(model.openSessions.activeTab?.sessionKey, highlighted)
     }
 
-    func testPaletteEmptyQueryBreaksRecencyTiesByID() async {
-        let b = Fixture.row("b", project: "/p/a", updated: 10)
-        let a = Fixture.row("a", project: "/p/b", updated: 10)
-        let (model, _) = makeRowModel( [
-            b,
-            a,
-        ])
-
-        model.openSessions.openSession(b)
-        model.openSessions.openSession(a)
-        model.overlay.touch("a", host: .local, at: Date(timeIntervalSince1970: 9_000_000_000))
-        model.overlay.touch("b", host: .local, at: Date(timeIntervalSince1970: 9_000_000_000))
-        await withCheckedContinuation { continuation in
-            DispatchQueue.main.async { continuation.resume() }
-        }
-        XCTAssertEqual(model.paletteResults("").map(\.id), ["a", "b"])
-    }
     // MARK: ⌘K's way on to History
 
     /// Archived sessions are never in ⌘K, so a query that finds live
