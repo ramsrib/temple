@@ -220,7 +220,12 @@ public struct TmuxKeepAlive: KeepAlive {
     ///   set or unset, so an older server's environment never decides it.
     ///   The client's own failure goes to `<marker>.client`, apart from the
     ///   pane's `<marker>` (note 3): a tmux client can fail after the
-    ///   session exists.
+    ///   session exists. Before that queue, one read (`show-environment
+    ///   -g`) names what the running server's global environment holds,
+    ///   and the queue unsets each of those names before `new-session`: with
+    ///   `update-environment '*'` the pane then has exactly this client's
+    ///   environment, never what the server was started with (a revoked
+    ///   login token, 2026-11-26). Running panes keep their own.
     /// - `attach`: `attach-session` on the pinned socket (`-S`), or on
     ///   `-L temple` when the run has no pin yet. It runs no pane command
     ///   and writes no record.
@@ -288,7 +293,11 @@ public struct TmuxKeepAlive: KeepAlive {
         create)
           r=; e=/dev/null
           if [ -n "$rd" ]; then r=$rd/$m; e=$rd/$m.err; rm -f "$e"; fi
-          tmux -L temple -f /dev/null \(TmuxChain.head) new-session -s "$s" -c / -e PATH="$PATH" -e TEMPLE_RECORD="$r" \\
+          set --
+          for n in $(tmux -L temple show-environment -g 2>/dev/null | sed -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p'); do
+            set -- "$@" set-environment -g -u "$n" ';'
+          done
+          tmux -L temple -f /dev/null \(TmuxChain.head) "$@" new-session -s "$s" -c / -e PATH="$PATH" -e TEMPLE_RECORD="$r" \\
             -e TEMPLE_CFG="$cs" -e TEMPLE_CFG_VALUE="$cv" -e TEMPLE_CDX="$xs" -e TEMPLE_CDX_VALUE="$xv" "$pane" 2>"$e"
           st=$?
           if [ "$st" -ne 0 ] && [ -n "$rd" ]; then

@@ -53,6 +53,7 @@ final class RemoteScriptsTests: XCTestCase {
             tree.write("bin/tmux", #"""
             #!/bin/sh
             { printf 'call'; for a in "$@"; do printf '\t%s' "$(printf '%s' "$a" | tr '\n' '\036')"; done; printf '\n'; } >> "$STUB_LOG"
+            case " $* " in *" show-environment "*) [ -n "$STUB_GLOBAL_ENV" ] && printf '%s\n' "$STUB_GLOBAL_ENV"; exit 0 ;; esac
             rec=; pane=; prev=; ppath=$PATH; cfg=; cfgv=; cdx=; cdxv=
             for a in "$@"; do
               case $prev in -e) case $a in TEMPLE_RECORD=*) rec=${a#TEMPLE_RECORD=};; PATH=*) ppath=${a#PATH=};;
@@ -394,10 +395,15 @@ final class RemoteScriptsTests: XCTestCase {
         let host = StandIn()
         host.installStub()
         let keepAlive = TmuxKeepAlive()
+        // The running server's global environment, as `show-environment -g`
+        // prints it: a set name, a removed one, and a line of a multi-line
+        // value that names nothing.
+        host.extra = ["STUB_GLOBAL_ENV": "CLAUDE_CODE_OAUTH_TOKEN=sk-old\n-REMOVED\n not a name\nHOME=/h"]
         try host.runLaunch(host.staged(keepAlive.createScript(plan(host))))
         let calls = host.calls
-        XCTAssertEqual(calls.count, 1, "one command queue, one client")
-        let argv = Array(calls[0].dropFirst())
+        XCTAssertEqual(calls.count, 2, "one read of the global environment, then one command queue, one client")
+        XCTAssertEqual(Array(calls[0].dropFirst()), ["-L", "temple", "show-environment", "-g"])
+        let argv = Array(calls[1].dropFirst())
         XCTAssertEqual(Array(argv.prefix(5)), ["-L", "temple", "-f", "/dev/null", "start-server"])
         // Every configure command, in order, before new-session.
         let joined = argv.joined(separator: " ")
@@ -409,6 +415,13 @@ final class RemoteScriptsTests: XCTestCase {
         }
         let newSession = try XCTUnwrap(argv.firstIndex(of: "new-session"))
         XCTAssertGreaterThan(newSession, 5)
+        // Every global name is unset in the same queue, after the
+        // configuration and before the creation.
+        let unsets = argv.indices.filter { argv[$0] == "set-environment" }.map { Array(argv[$0..<($0 + 5)]) }
+        XCTAssertEqual(unsets, [["set-environment", "-g", "-u", "CLAUDE_CODE_OAUTH_TOKEN", ";"],
+                                ["set-environment", "-g", "-u", "HOME", ";"]])
+        XCTAssertTrue(argv.indices.filter { argv[$0] == "set-environment" }.allSatisfy { $0 < newSession })
+        XCTAssertTrue(argv.contains("update-environment"))
         XCTAssertEqual(Array(argv[newSession...].prefix(9)),
                        ["new-session", "-s", "temple-h1", "-c", "/", "-e", "PATH=\(host.path)",
                         "-e", "TEMPLE_RECORD=\(host.recordDirectory)/m1"])
@@ -460,7 +473,7 @@ final class RemoteScriptsTests: XCTestCase {
         """, executable: true)
         host.extra = ["SHELL": host.bin + "/fakeshell"]
         try host.runLaunch(host.staged(TmuxKeepAlive().createScript(plan(host, path: .unresolved))))
-        let argv = try XCTUnwrap(host.calls.first)
+        let argv = try XCTUnwrap(host.calls.last)
         XCTAssertTrue(argv.contains("PATH=\(host.bin):/login/only/bin:/usr/bin:/bin"), "\(argv)")
     }
 
@@ -710,7 +723,7 @@ final class RemoteScriptsTests: XCTestCase {
             // The launch script's own check, run directly (the executor
             // refuses such a directory before any script runs; tested apart).
             try host.runLaunch(RemoteQuoting.command(["sh", "-c", TmuxKeepAlive().createScript(plan(host)), "temple-launch"]))
-            let argv = try XCTUnwrap(host.calls.first)
+            let argv = try XCTUnwrap(host.calls.last)
             XCTAssertTrue(argv.contains("TEMPLE_RECORD="), "\(setup): no record path is handed to the pane")
             do {
                 _ = try await LaunchRecords.fetch(marker: "m1", using: host.exec)
@@ -1094,6 +1107,49 @@ final class RemoteScriptsTests: XCTestCase {
         XCTAssertEqual(try String(contentsOfFile: out + "/t2", encoding: .utf8), "tmux-256color\n")
         let clients = try host.tmux(["-L", "temple", "list-clients", "-t", "=temple-h2", "-F", "#{client_termname}"])
         XCTAssertEqual(clients.stdout.trimmingCharacters(in: .whitespacesAndNewlines), "xterm-256color")
+    }
+
+    /// A server started under a login token hands its environment to every
+    /// session it later creates; a new tab must have the host's current
+    /// one instead (2026-11-26: a revoked CLAUDE_CODE_OAUTH_TOKEN reached
+    /// every new tab). A variable since removed is gone, a changed one is
+    /// new, and the pane already running keeps what it started with.
+    func testRealTmuxANewTabHasTheClientsEnvironmentNotTheServersFirst() throws {
+        let host = StandIn()
+        try host.installRealTmux()
+        let keepAlive = TmuxKeepAlive()
+        defer { _ = try? host.tmux(["-L", "temple", "kill-server"]) }
+        let out = host.tree.path
+        host.extra = ["CLAUDE_CODE_OAUTH_TOKEN": "sk-old", "TEMPLE_TEST_KEPT": "first"]
+        let first = try launchClient(host, host.staged(keepAlive.createScript(plan(host, handle: "e1", marker: "n1",
+            argv: ["/bin/sh", "-c", "touch \(out)/ready1; while [ ! -e \(out)/go ]; do sleep 0.05; done; "
+                   + "printf '%s\\n' \"${CLAUDE_CODE_OAUTH_TOKEN-none}\" > \(out)/t1; sleep 30"]))))
+        defer { first.end() }
+        XCTAssertTrue(try waitFor { FileManager.default.fileExists(atPath: out + "/ready1") })
+        XCTAssertTrue(try host.tmux(["-L", "temple", "show-environment", "-g"]).stdout.contains("CLAUDE_CODE_OAUTH_TOKEN=sk-old"),
+                      "the server kept the environment it started with")
+
+        // The token is removed on the host, another variable changed.
+        host.extra = ["TEMPLE_TEST_KEPT": "second"]
+        let second = try launchClient(host, host.staged(keepAlive.createScript(plan(host, handle: "e2", marker: "n2",
+            argv: ["/bin/sh", "-c", "printf '%s %s\\n' \"${CLAUDE_CODE_OAUTH_TOKEN-none}\" \"$TEMPLE_TEST_KEPT\" > \(out)/t2; sleep 30"]))))
+        defer { second.end() }
+        XCTAssertTrue(try waitFor { FileManager.default.fileExists(atPath: out + "/t2") })
+        XCTAssertEqual(try String(contentsOfFile: out + "/t2", encoding: .utf8), "none second\n")
+
+        // A new token on the host reaches the next tab.
+        host.extra = ["CLAUDE_CODE_OAUTH_TOKEN": "sk-new"]
+        let third = try launchClient(host, host.staged(keepAlive.createScript(plan(host, handle: "e3", marker: "n3",
+            argv: ["/bin/sh", "-c", "printf '%s\\n' \"${CLAUDE_CODE_OAUTH_TOKEN-none}\" > \(out)/t3; sleep 30"]))))
+        defer { third.end() }
+        XCTAssertTrue(try waitFor { FileManager.default.fileExists(atPath: out + "/t3") })
+        XCTAssertEqual(try String(contentsOfFile: out + "/t3", encoding: .utf8), "sk-new\n")
+
+        // The first tab's agent is untouched.
+        FileManager.default.createFile(atPath: out + "/go", contents: nil)
+        XCTAssertTrue(try waitFor { FileManager.default.fileExists(atPath: out + "/t1") })
+        XCTAssertEqual(try String(contentsOfFile: out + "/t1", encoding: .utf8), "sk-old\n")
+        XCTAssertNotNil(try attachedCount(host, "temple-e1"))
     }
 
     /// The tab's title is the agent's (B1): tmux titles a fresh pane with
