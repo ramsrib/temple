@@ -76,8 +76,6 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     /// moment the row can (`rowsChanged`), unless the user has gone elsewhere
     /// in the meantime: that is what its message promises.
     private var pendingRestoreActivation: SessionTab.ID?
-    /// `restore()` is putting back the tab the saved set marks active.
-    private var restoringActive = false
     /// Derived from the active *session* tab; the Settings tab never changes it.
     @Published public private(set) var activeProjectKey: ProjectKey?
 
@@ -319,7 +317,7 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
             isResume: true, host: session.host)
         tab.transcriptHint = session.transcript
         tabs.append(tab)
-        activate(tab)
+        activate(tab, saving: false)
         persist()
     }
 
@@ -374,7 +372,7 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
         tab.carriedMarks = request.carried
         tab.peerTabNote = request.peerTabNote
         tabs.append(tab)
-        activate(tab)
+        activate(tab, saving: false)
         persist()
         return true
     }
@@ -399,7 +397,7 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
             isResume: true, host: session.locator.host)
         tab.transcriptHint = session.locator
         tabs.append(tab)
-        activate(tab)
+        activate(tab, saving: false)
         persist()
     }
 
@@ -431,7 +429,7 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
                 self.adopt(sessionID: id, for: tab.id, locator: locator)
             }
         }
-        activate(tab)
+        activate(tab, saving: false)
         persist()
         return tab
     }
@@ -492,6 +490,12 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     // MARK: Activation & lazy surface spawn
 
     public func activate(_ tab: SessionTab) {
+        activate(tab, saving: true)
+    }
+
+    /// `saving: false` is for a caller that saves the tab set itself right
+    /// after (an open, a close, a restore): one action, one save.
+    func activate(_ tab: SessionTab, saving: Bool) {
         let openable = prepareInertResume(tab)
         let tabChanged = activeTabID != tab.id
         activeTabID = tab.id
@@ -506,7 +510,7 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
             // even when the switch happens by focusing an already-open tab (no
             // open/close): a force-quit then comes back to this tab, and the
             // trail and the tab set never disagree about where you were.
-            if (projectChanged || tabChanged) && !restoringActive { persist() }
+            if saving && (projectChanged || tabChanged) { persist() }
             // Viewing a tab that was waiting for you clears its attention. The
             // agent already stopped working (that's what rang), so it settles to
             // idle rather than back to running (Item E).
@@ -1174,7 +1178,7 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
                 isResume: true, host: closed.host
             )
             tabs.append(tab)
-            activate(tab)
+            activate(tab, saving: false)
             persist()
             return
         }
@@ -1222,6 +1226,7 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
         }
         if wasActive {
             if backToLauncher { activeTabID = nil }
+            // No save of its own: removeTab's, just below, covers it.
             else { selectNeighbor(removedIndex: index, removedProject: tab.projectKey, wasUtility: tab.isUtility) }
         }
         persist()
@@ -1237,14 +1242,14 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
         if let previous = activationHistory.reversed().lazy
             .compactMap({ id in self.tabs.first { $0.id == id } })
             .first(where: reachableAutomatically) {
-            if previous.kind == .session { activate(previous) } else { activeTabID = previous.id }
+            if previous.kind == .session { activate(previous, saving: false) } else { activeTabID = previous.id }
             return
         }
         // The trail ran out (it is capped): prefer the same project, else the
         // most recently used one, each on the tab it was last on.
         if let next = automaticTab(in: removedProject)
             ?? projectKeysByRecency.lazy.compactMap(automaticTab(in:)).first {
-            activate(next)
+            activate(next, saving: false)
         } else if let utility = tabs.first(where: \.isUtility) {
             activeTabID = utility.id
         } else {
@@ -1332,14 +1337,6 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
                   let sid = tab.sessionID else { return nil }
             return TabVisit(project: tab.projectKey, sessionID: sid)
         }
-    }
-    /// What was last written; a failed write leaves it, so the next save
-    /// tries again.
-    private var savedVisitTrail: [TabVisit]?
-    private func saveVisitTrail() {
-        let trail = VisitTrailCodec.deduplicated(visitTrailToSave())
-        guard trail != savedVisitTrail else { return }
-        if persistence.saveVisitTrail(trail) { savedVisitTrail = trail }
     }
     /// Tests only: the trail is capped in a long run; this stands in for that.
     func forgetActivationTrailForTesting() { activationHistory.removeAll() }
@@ -1450,13 +1447,14 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
 
     func persist() {
         // The same single save as ever; whether it was written is kept, so
-        // a hand-over waiting on it never needs a save of its own.
-        // The trail is written only after the tab set it names: a failed
-        // tab-set save leaves both as they were, never one ahead of the other.
-        if persistence.saveAcknowledged(restorableTabs()) {
+        // a hand-over waiting on it never needs a save of its own. The visit
+        // trail rides in the same transaction, every time (it is one small
+        // row): each saved tab set carries its own trail, even when another
+        // Temple process saved in between, and a failed save retries both.
+        if persistence.saveAcknowledged(restorableTabs(),
+                                        trail: VisitTrailCodec.deduplicated(visitTrailToSave())) {
             acknowledgedSaves += 1
             remoteTabs.tabSetSaved()
-            saveVisitTrail()
         }
     }
 
@@ -1520,7 +1518,6 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
         // A visit names a tab as it was saved, and a chip can come back
         // under the folder its row states instead: match the saved descriptor.
         let savedTrail = persistence.loadVisitTrail()
-        savedVisitTrail = savedTrail
         let trail: [SessionTab.ID] = savedTrail.compactMap { visit in
             guard let index = saved.firstIndex(where: { $0.projectKey == visit.project && $0.sessionID == visit.sessionID }),
                   reachableAutomatically(tabs[index]) else { return nil }
@@ -1550,9 +1547,7 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
             return
         }
         // What is on screen is what was saved: nothing to write back.
-        restoringActive = true
-        activate(active)
-        restoringActive = false
+        activate(active, saving: false)
         if !active.hasSurface, active.launchPreparationError == Self.unknownDirectoryMessage {
             pendingRestoreActivation = active.id
         }

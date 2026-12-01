@@ -1321,7 +1321,15 @@ public final class TempleDB: @unchecked Sendable {
     /// Atomically replaces every project's restorable tabs, including the
     /// metadata required to reconstruct lazy inert chips.
     public func replaceOpenTabs(_ records: [OpenTabRecord]) throws {
+        try replaceOpenTabs(records, settingUIState: [])
+    }
+
+    /// The same replacement, with `ui_state` values that describe the tabs
+    /// (the visit trail) set in the same transaction: both land, or neither.
+    public func replaceOpenTabs(_ records: [OpenTabRecord],
+                                settingUIState values: [(key: String, value: String?)]) throws {
         try db.write { database in
+            for (key, value) in values { try Self.setUIState(value, for: key, in: database) }
             try database.execute(sql: "DELETE FROM open_tabs")
             for record in records {
                 try database.execute(
@@ -1385,16 +1393,18 @@ public final class TempleDB: @unchecked Sendable {
     }
 
     public func setUIState(_ value: String?, for key: String) throws {
-        try db.write { database in
-            guard let value else {
-                try database.execute(sql: "DELETE FROM ui_state WHERE key = ?", arguments: [key])
-                return
-            }
-            try database.execute(
-                sql: "INSERT OR REPLACE INTO ui_state (key, value) VALUES (?, ?)",
-                arguments: [key, value]
-            )
+        try db.write { database in try Self.setUIState(value, for: key, in: database) }
+    }
+
+    private static func setUIState(_ value: String?, for key: String, in database: Database) throws {
+        guard let value else {
+            try database.execute(sql: "DELETE FROM ui_state WHERE key = ?", arguments: [key])
+            return
         }
+        try database.execute(
+            sql: "INSERT OR REPLACE INTO ui_state (key, value) VALUES (?, ?)",
+            arguments: [key, value]
+        )
     }
 
     public func registerProcess(pid: Int32, sessionID: String, host: HostID, startedAt: Date = Date()) throws {

@@ -317,7 +317,7 @@ final class ProjectRecencyTests: XCTestCase {
     func testAVisitFindsAChipThatCameBackUnderAnotherFolder() throws {
         let db = try TempleDB.inMemory()
         let persistence = DBTabPersistence(db: db)
-        _ = persistence.saveVisitTrail([TabVisit(project: ProjectKey(host: .local, path: "/old"), sessionID: "moved")])
+        _ = persistence.saveAcknowledged([], trail: [TabVisit(project: ProjectKey(host: .local, path: "/old"), sessionID: "moved")])
         let model = OpenSessionsModel(surfaceFactory: FakeTerminalSurfaceFactory(), appearanceProvider: { .default },
                                       runtime: SessionRuntimeController(gracefulTimeout: 3),
                                       registry: InMemoryProcessRegistry(), persistence: persistence)
@@ -326,6 +326,79 @@ final class ProjectRecencyTests: XCTestCase {
                           PersistedTab(sessionID: "other", agent: .claude, projectPath: "/new", title: "t")])
         model.restore()
         XCTAssertEqual(model.tabsByRecency.compactMap(\.sessionID), ["moved", "other"])
+    }
+
+    /// The tab set and the trail are one transaction: a save that fails
+    /// partway leaves both as they were, never one ahead of the other.
+    func testTheTabSetAndTheTrailAreSavedTogetherOrNotAtAll() throws {
+        let db = try TempleDB.inMemory()
+        let persistence = DBTabPersistence(db: db)
+        let kept = PersistedTab(sessionID: "kept", agent: .claude, projectPath: a.path, title: "t", isActive: true)
+        XCTAssertTrue(persistence.saveAcknowledged([kept], trail: [TabVisit(project: a, sessionID: "kept")]))
+
+        // The same tab twice breaks open_tabs' uniqueness after the trail
+        // was written inside the transaction.
+        let twice = PersistedTab(sessionID: "new", agent: .claude, projectPath: b.path, title: "t")
+        XCTAssertFalse(persistence.saveAcknowledged([twice, twice], trail: [TabVisit(project: b, sessionID: "new")]))
+        XCTAssertEqual(persistence.load().map(\.sessionID), ["kept"])
+        XCTAssertEqual(persistence.loadVisitTrail(), [TabVisit(project: a, sessionID: "kept")])
+
+        // A nil trail leaves the stored one alone.
+        XCTAssertTrue(persistence.saveAcknowledged([kept, twice], trail: nil))
+        XCTAssertEqual(persistence.loadVisitTrail(), [TabVisit(project: a, sessionID: "kept")])
+    }
+
+    /// Another Temple process on the same file (an installed app beside a
+    /// dev build) can save its own trail in between: this process's next
+    /// save writes its trail with its tab set, never the tab set alone.
+    func testEverySaveCarriesItsOwnTrail() throws {
+        let db = try TempleDB.inMemory()
+        let modelApp = launch(db)
+        defer { withExtendedLifetime(modelApp) {} }
+        let model = modelApp.openSessions
+        for id in ["sa1", "sa2"] { model.openSession(Fixture.row(id, project: a.path)) }
+        let ours = DBTabPersistence(db: db).loadVisitTrail()
+        XCTAssertEqual(ours.map(\.sessionID), ["sa1", "sa2"])
+
+        try db.setUIState(VisitTrailCodec.encode([TabVisit(project: a, sessionID: "elsewhere")]),
+                          for: UIStateStore.Key.tabVisitTrail)
+        model.persist()
+        XCTAssertEqual(DBTabPersistence(db: db).loadVisitTrail(), ours)
+    }
+
+    /// One action, one save: opening a tab, switching to another, closing
+    /// the active one onto its neighbour each write the tab set once, and a
+    /// relaunch that puts back what was saved writes nothing.
+    func testEachActionSavesTheTabSetOnce() throws {
+        let db = try TempleDB.inMemory()
+        let firstApp = launch(db)
+        defer { withExtendedLifetime(firstApp) {} }
+        let model = firstApp.openSessions
+        model.openSession(Fixture.row("sa1", project: a.path))
+
+        var saves = model.acknowledgedSaves
+        model.openSession(Fixture.row("sa2", project: a.path))
+        XCTAssertEqual(model.acknowledgedSaves - saves, 1, "open in the same project")
+        saves = model.acknowledgedSaves
+        model.openSession(Fixture.row("sb1", project: b.path))
+        XCTAssertEqual(model.acknowledgedSaves - saves, 1, "open in another project")
+        saves = model.acknowledgedSaves
+        model.activate(try XCTUnwrap(model.openTab(forSessionID: "sa2")))
+        XCTAssertEqual(model.acknowledgedSaves - saves, 1, "switch")
+        saves = model.acknowledgedSaves
+        model.removeTab(try XCTUnwrap(model.openTab(forSessionID: "sa2")).id)
+        XCTAssertEqual(model.activeTab?.sessionID, "sb1")
+        XCTAssertEqual(model.acknowledgedSaves - saves, 1, "close onto another project's tab")
+        saves = model.acknowledgedSaves
+        model.removeTab(try XCTUnwrap(model.openTab(forSessionID: "sb1")).id)
+        XCTAssertEqual(model.activeTab?.sessionID, "sa1")
+        XCTAssertEqual(model.acknowledgedSaves - saves, 1, "close onto the previous project")
+        model.prepareForQuit()
+
+        let relaunchedApp = launch(db)
+        defer { withExtendedLifetime(relaunchedApp) {} }
+        XCTAssertEqual(relaunchedApp.openSessions.activeTab?.sessionID, "sa1")
+        XCTAssertEqual(relaunchedApp.openSessions.acknowledgedSaves, 0, "restore writes nothing back")
     }
 
     func testTheTrailRoundTripsAndDropsWhatCannotBeRead() {

@@ -2255,7 +2255,7 @@ public final class RemoteTabController {
             return
         }
         let tab = model.appendSessionChip(host: hostID, sessionID: id, agent: agent, directory: directory)
-        model.activate(tab)
+        model.activate(tab, saving: false)
         model.persist()
     }
 

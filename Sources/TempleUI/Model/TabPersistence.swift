@@ -66,9 +66,12 @@ public protocol TabPersistence: AnyObject {
     /// The tabs in the order you visited them, oldest first: what closing a
     /// tab walks back through, ⌃⇥ and ⌘K list, and each project's last tab,
     /// after a relaunch as before it. The tab set alone records only the
-    /// one tab you quit on. Returns whether it was written.
+    /// one tab you quit on.
     func loadVisitTrail() -> [TabVisit]
-    func saveVisitTrail(_ trail: [TabVisit]) -> Bool
+    /// `saveAcknowledged(_:)` with the visit trail written in the same
+    /// transaction, so the two never disagree on disk; a nil trail leaves the
+    /// stored one as it is.
+    func saveAcknowledged(_ tabs: [PersistedTab], trail: [TabVisit]?) -> Bool
 }
 
 /// One visit in the trail: a saved tab, as `open_tabs` keys it.
@@ -95,9 +98,9 @@ public extension TabPersistence {
     func saveProjectRecency(_ keys: [ProjectKey]) {}
 
     /// Without a place for it, a relaunch starts with no trail, as every
-    /// build before this one did.
+    /// build before this one did, and only the tab set is saved.
     func loadVisitTrail() -> [TabVisit] { [] }
-    func saveVisitTrail(_ trail: [TabVisit]) -> Bool { true }
+    func saveAcknowledged(_ tabs: [PersistedTab], trail: [TabVisit]?) -> Bool { saveAcknowledged(tabs) }
 }
 
 @MainActor
@@ -126,6 +129,10 @@ public final class DBTabPersistence: TabPersistence {
     }
 
     public func saveAcknowledged(_ tabs: [PersistedTab]) -> Bool {
+        saveAcknowledged(tabs, trail: nil)
+    }
+
+    public func saveAcknowledged(_ tabs: [PersistedTab], trail: [TabVisit]?) -> Bool {
         var positions: [ProjectKey: Int] = [:]
         let records = tabs.map { tab in
             let position = positions[tab.projectKey, default: 0]
@@ -140,10 +147,15 @@ public final class DBTabPersistence: TabPersistence {
                 isActive: tab.isActive
             )
         }
+        // The trail rides in the tab set's own transaction (`ui_state`, beside
+        // the recency: no migration).
+        let values = trail.map { [(key: UIStateStore.Key.tabVisitTrail, value: VisitTrailCodec.encode($0))] } ?? []
         do {
-            try db.replaceOpenTabs(records)
+            try db.replaceOpenTabs(records, settingUIState: values)
             return true
         } catch {
+            TempleUILog.db.error(
+                "failed to persist the open tabs — they will not survive relaunch: \(String(describing: error), privacy: .public)")
             return false
         }
     }
@@ -178,17 +190,6 @@ public final class DBTabPersistence: TabPersistence {
             TempleUILog.db.error(
                 "failed to read the tab visit trail, starting without one: \(String(describing: error), privacy: .public)")
             return []
-        }
-    }
-
-    public func saveVisitTrail(_ trail: [TabVisit]) -> Bool {
-        do {
-            try db.setUIState(VisitTrailCodec.encode(trail), for: UIStateStore.Key.tabVisitTrail)
-            return true
-        } catch {
-            TempleUILog.db.error(
-                "failed to persist the tab visit trail — it will not survive relaunch: \(String(describing: error), privacy: .public)")
-            return false
         }
     }
 }
