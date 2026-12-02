@@ -313,6 +313,10 @@ enum StoreIO {
     static func readTailData(_ url: URL, maxBytes: Int = readWindowBytes) -> Data? {
         guard maxBytes > 0, let fh = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? fh.close() }
+        return readTailData(fh, maxBytes: maxBytes)
+    }
+
+    static func readTailData(_ fh: FileHandle, maxBytes: Int) -> Data? {
         guard let end = try? fh.seekToEnd() else { return nil }
         let start = end > UInt64(maxBytes) ? end - UInt64(maxBytes) : 0
         do {

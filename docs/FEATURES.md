@@ -1120,7 +1120,8 @@ it ships in, the same number About shows.
   `terminal:`. Use the `state` field for the tab's current activity.
 - **`sessions get --json` and `sessions open --json` use the same fields.**
   `last_active` is an ISO-8601 timestamp from the latest conversation turn
-  in the transcript tail, falling back to recorded activity when unavailable.
+  in the transcript tail or Antigravity's conversation summary. It falls
+  back to recorded activity when unavailable.
   In text it appears as a relative time such as `5 days ago`. When the last
   assistant message ends with a question, `last_question` (shown as `asks:`
   in text) gives the closing sentence, up to 200 characters. The user may have

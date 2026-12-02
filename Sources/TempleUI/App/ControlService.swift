@@ -63,11 +63,13 @@ extension AppModel {
         case .sessionsGet:
             guard let id = request.id else { return .failure(.invalid, "sessions get needs an id") }
             let host = Self.host(request)
+            let key = SessionKey(id: id, host: host)
             // A tab of a host since removed is still a tab: found first.
-            guard let tab = openSessions.openTab(for: SessionKey(id: id, host: host)) else {
+            guard let tab = openSessions.openTab(for: key) else {
                 return unknownHost(request.host) ?? notOpen(id, host: host)
             }
-            return ControlResponse(session: await controlDetail(tab))
+            guard let session = await controlDetail(tab, key: key) else { return notOpen(id, host: host) }
+            return ControlResponse(session: session)
         case .sessionsNew:
             return newSession(request, commit: commit)
         case .sessionsOpen:
@@ -188,49 +190,51 @@ extension AppModel {
     /// Open and get report the same detail. A slow host may leave a tab in
     /// preparation, or fail to return a transcript. Neither delays the reply
     /// past the short observation window.
-    private func controlDetail(_ tab: SessionTab, waitForLaunch: Bool = false,
-                               verifiedLocator: TranscriptLocator? = nil) async -> ControlSession {
+    private func controlDetail(_ tab: SessionTab, key: SessionKey, waitForLaunch: Bool = false,
+                               locatedTranscript: TranscriptLocator? = nil) async -> ControlSession? {
         let deadline = ContinuousClock.now + .seconds(2)
-        var tail: TranscriptTail?
-        let key = tab.sessionKey
-        let row = key.flatMap(controlRow)
-        let verified = (row?.transcript ?? verifiedLocator ?? tab.transcriptHint).flatMap {
-            $0.host == key?.host ? $0 : nil
-        }
-        var transcript = verified
+        let row = controlRow(key)
+        let storedHint = row?.state.transcriptPath.map { TranscriptLocator(host: key.host, path: $0) }
+        let candidate = row?.transcript ?? locatedTranscript ?? tab.transcriptHint ?? storedHint
+        var transcript: TranscriptLocator?
+        var lastActive: Date?
+        var lastQuestion: String?
         var reading = false
         var read: Task<Void, Never>?
-        if tab.agent != .antigravity, let key,
+        if let candidate, candidate.host == key.host,
            let source = hostRegistry.entry(for: key.host)?.source {
-            let hint = row?.state.transcriptPath.map { TranscriptLocator(host: key.host, path: $0) }
             let agent = tab.agent
-            if let locator = verified ?? hint {
-                reading = true
-                read = Task {
-                    defer { reading = false }
-                    if verified == nil {
-                        // A stored pointer is a hint until its identity has been checked.
-                        guard let check = try? await source.read(locator, agent: agent, expecting: key.id, facts: false),
-                              check.identity == .verified else { return }
-                    }
-                    guard !Task.isCancelled else { return }
-                    transcript = locator
-                    tail = await source.transcriptTail(locator, agent: agent)
+            reading = true
+            read = Task {
+                defer { reading = false }
+                // Even a locator verified by History or the engine can now
+                // point at a different file. Bind the tail to this read.
+                guard let check = try? await source.read(candidate, agent: agent, expecting: key.id,
+                                                         facts: agent == .antigravity),
+                      check.identity == .verified, !Task.isCancelled else { return }
+                transcript = candidate
+                if agent == .antigravity {
+                    lastActive = check.summary?.lastEntryAt
+                } else {
+                    let tail = await source.transcriptTail(candidate, agent: agent, matching: check.signature)
+                    lastActive = tail?.lastActive
+                    lastQuestion = tail?.lastQuestion
                 }
             }
         }
         defer { read?.cancel() }
-        while reading || (waitForLaunch && tab.remote?.phase == .opening && openSessions.activeTabID == tab.id) {
+        while openSessions.openTab(for: key) === tab,
+              reading || (waitForLaunch && tab.remote?.phase == .opening && openSessions.activeTabID == tab.id) {
             guard ContinuousClock.now < deadline else { break }
             do { try await Task.sleep(for: .milliseconds(25)) } catch { break }
         }
+        guard openSessions.openTab(for: key) === tab else { return nil }
         var session = controlSession(tab)
         let argv = resumeArgv(for: tab)
         session.resumeCommand = argv.isEmpty ? nil : argv
-        let current = key.flatMap(controlRow)
-        session.transcript = (transcript ?? current?.transcript)?.localURL?.path
-        session.lastActive = tail?.lastActive ?? current?.state.lastActiveAt
-        session.lastQuestion = tail?.lastQuestion
+        if let transcript, transcript.host.isLocal { session.transcript = transcript.path }
+        session.lastActive = lastActive ?? controlRow(key)?.state.lastActiveAt
+        session.lastQuestion = lastQuestion
         return session
     }
 
@@ -255,10 +259,12 @@ extension AppModel {
     /// named with its host.
     static func host(_ request: ControlRequest) -> HostID { HostID(cliValue: request.host ?? "") }
 
-    private func notOpen(_ id: String, host: HostID) -> ControlResponse {
+    private func notOpen(_ id: String, host: HostID, closedDuringOpen: Bool = false) -> ControlResponse {
         let on = host.isLocal ? "" : " on \(host.displayName)"
         let flag = host.isLocal ? "" : " --host \(host.rawValue)"
-        return .failure(.notFound, "No open session has the id \(id)\(on). `temple history get \(id)\(flag)` finds closed ones.")
+        let reason = closedDuringOpen ? "The tab for \(id)\(on) closed during `sessions open`."
+            : "No open session has the id \(id)\(on)."
+        return .failure(.notFound, "\(reason) `temple history get \(id)\(flag)` finds closed ones.")
     }
 
     /// A `--host` naming no host Temple has: said as that, never as a
@@ -354,7 +360,7 @@ extension AppModel {
         } else if let catalog = row.catalog {
             openSessions.openSession(catalog)
         }
-        return await opened(key, verifiedLocator: row.catalog?.locator)
+        return await opened(key, locatedTranscript: row.catalog?.locator)
     }
 
     /// Open on a named host Temple has no row for this id on: that host is
@@ -396,7 +402,7 @@ extension AppModel {
                                                 title: agent.newSessionTitle, launchDirectory: directory)) else {
             return .failure(.refused, "Temple did not open it.")
         }
-        return await opened(SessionKey(id: id, host: host), verifiedLocator: locator)
+        return await opened(SessionKey(id: id, host: host), locatedTranscript: locator)
     }
 
     /// Temple's sessions with this id, by host.
@@ -408,13 +414,18 @@ extension AppModel {
         return found
     }
 
-    /// Success only for what is on screen now: the session's tab, focused.
-    private func opened(_ key: SessionKey, verifiedLocator: TranscriptLocator? = nil) async -> ControlResponse {
+    /// The tab has to survive the observation window. Focus can move while
+    /// we wait, but a reconnect can remove the tab altogether.
+    private func opened(_ key: SessionKey, locatedTranscript: TranscriptLocator? = nil) async -> ControlResponse {
         guard let tab = openSessions.activeTab, tab.sessionKey == key else {
             return .failure(.refused, "Temple did not open it.")
         }
         bringForward()
-        return ControlResponse(session: await controlDetail(tab, waitForLaunch: true, verifiedLocator: verifiedLocator))
+        guard let session = await controlDetail(tab, key: key, waitForLaunch: true,
+                                                locatedTranscript: locatedTranscript) else {
+            return notOpen(key.id, host: key.host, closedDuringOpen: true)
+        }
+        return ControlResponse(session: session)
     }
 
     static let quitting = ControlResponse.failure(.refused, "Temple is quitting.")

@@ -36,6 +36,7 @@ public final class FakeHostSource: HostSessionSource, HostSourceDiagnostics, @un
     /// an operation in flight.
     public var readGate: FakeGate? { get { locked { gates.read } } set { locked { gates.read = newValue } } }
     public var locateGate: FakeGate? { get { locked { gates.locate } } set { locked { gates.locate = newValue } } }
+    public var tailGate: FakeGate? { get { locked { gates.tail } } set { locked { gates.tail = newValue } } }
     /// Holds every folder-evidence check until it opens — or until the
     /// asking task is cancelled, which answers `.unknown`.
     public var evidenceGate: FakeGate? { get { locked { gateForEvidence } } set { locked { gateForEvidence = newValue } } }
@@ -86,7 +87,7 @@ public final class FakeHostSource: HostSessionSource, HostSourceDiagnostics, @un
     private var clock = Date(timeIntervalSince1970: 1_800_000_000)
     private var continuations: [UUID: AsyncThrowingStream<SourceChange, Error>.Continuation] = [:]
     private var counts = Counters()
-    private var gates: (read: FakeGate?, locate: FakeGate?) = (nil, nil)
+    private var gates: (read: FakeGate?, locate: FakeGate?, tail: FakeGate?) = (nil, nil, nil)
 
     public init(host: HostID = HostID(rawValue: "fake-remote"), hasInodes: Bool = true) {
         self.host = host
@@ -435,6 +436,16 @@ public final class FakeHostSource: HostSessionSource, HostSourceDiagnostics, @un
                                   bytesRead: bytes, sharedRevision: revision)
         }
         throw TranscriptReadError.changedDuringRead
+    }
+
+    public func transcriptTail(_ locator: TranscriptLocator, agent: Agent,
+                               matching expected: TranscriptSignature) async -> TranscriptTail? {
+        await tailGate?.waitUnlessCancelled()
+        guard !Task.isCancelled, let file = locked({ files[locator.path] }), locator.host == host, file.agent == agent,
+              !file.unreadable, signature(file) == expected else { return nil }
+        let limit = TranscriptTail.window + 1
+        return TranscriptFormats.format(for: agent).conversationTail(Data(file.data.suffix(limit)),
+                                                                       startsAtBeginning: file.data.count <= limit)
     }
 
     /// What a transport reading under `scan` would hand the format, and how much it read.

@@ -213,12 +213,15 @@ final class TempleCLITests: XCTestCase {
         XCTAssertEqual(fields["last_question"] as? String, "Want me to run it?")
 
         let now = lastActive.addingTimeInterval(5 * 86_400)
+        let formatter = RelativeDateTimeFormatter()
+        formatter.dateTimeStyle = .numeric
+        let relative = formatter.localizedString(for: lastActive, relativeTo: now)
         XCTAssertEqual(Output.opened(session, now: now), """
-            Opened abc · "fix coredns spread" · idle, on screen · last active 5 days ago
+            Opened abc · "fix coredns spread" · idle, on screen · last active \(relative)
             asks:      "Want me to run it?"
             """)
         XCTAssertTrue(Output.session(session, now: now).contains("terminal:    need user response"))
-        XCTAssertTrue(Output.session(session, now: now).contains("last active: 5 days ago"))
+        XCTAssertTrue(Output.session(session, now: now).contains("last active: \(relative)"))
     }
 
     func testTheTableMarksTheSessionOnScreen() async {

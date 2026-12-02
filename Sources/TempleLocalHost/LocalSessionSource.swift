@@ -854,29 +854,36 @@ public final class LocalSessionSource: HostSessionSource, HostSourceDiagnostics,
         guard locator.host == host, let store = stores.first(where: { $0.agent == agent }) else {
             throw TranscriptReadError.unreadable("not a \(agent.displayName) transcript on this Mac")
         }
-        let url = locator.localURL ?? URL(fileURLWithPath: locator.path)
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
+                let url = locator.localURL ?? URL(fileURLWithPath: locator.path, isDirectory: false)
                 continuation.resume(with: Result { try self.readNow(url, store: store, expecting: id, facts: facts) })
             }
         }
     }
 
-    public func transcriptTail(_ locator: TranscriptLocator, agent: Agent) async -> TranscriptTail? {
-        guard locator.host == host, let url = locator.localURL, agent != .antigravity,
+    public func transcriptTail(_ locator: TranscriptLocator, agent: Agent,
+                               matching signature: TranscriptSignature) async -> TranscriptTail? {
+        guard locator.host == host, agent != .antigravity,
               let store = stores.first(where: { $0.agent == agent }) else { return nil }
         let format = store.format
         let limit = TranscriptTail.window + 1
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                guard let before = try? store.signature(at: url),
-                      let bytes = StoreIO.readTailData(url, maxBytes: limit),
-                      bytes.count == min(before.size, limit),
-                      (try? store.signature(at: url)) == before else {
+                let fd = open(locator.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+                guard fd >= 0 else { continuation.resume(returning: nil); return }
+                let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+                defer { try? handle.close() }
+                // Stat the open descriptor so the proof describes the bytes
+                // we read even if the path is replaced during this call.
+                guard FileSignature(regularFile: fd)?.transcript == signature,
+                      let bytes = StoreIO.readTailData(handle, maxBytes: limit),
+                      bytes.count == min(signature.size, limit),
+                      FileSignature(regularFile: fd)?.transcript == signature else {
                     continuation.resume(returning: nil)
                     return
                 }
-                continuation.resume(returning: format.conversationTail(bytes, startsAtBeginning: bytes.count == before.size))
+                continuation.resume(returning: format.conversationTail(bytes, startsAtBeginning: bytes.count == signature.size))
             }
         }
     }
@@ -1161,6 +1168,16 @@ struct FileSignature: Equatable {
     init(_ url: URL) throws {
         var info = stat()
         guard lstat(url.path, &info) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        self.init(info)
+    }
+
+    init?(regularFile descriptor: Int32) {
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+        self.init(info)
+    }
+
+    private init(_ info: stat) {
         date = Date(timeIntervalSince1970: TimeInterval(info.st_mtimespec.tv_sec) + TimeInterval(info.st_mtimespec.tv_nsec) / 1_000_000_000)
         size = Int(info.st_size)
         fileNumber = UInt64(info.st_ino)

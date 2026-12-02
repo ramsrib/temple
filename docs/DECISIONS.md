@@ -1889,8 +1889,10 @@ a development build. It takes no other word or flag.
   durable row even before sidebar presentation. Live JSON carries a different
   non-placeholder terminal title as `terminal_title`. `last_active` prefers a
   conversation timestamp over Temple's activity clock, which moves when a tab
-  starts. The owning host can supply the last assistant message's closing
-  question from a bounded transcript tail. After the open action commits,
+  starts. Antigravity supplies the timestamp from its conversation summary.
+  For Claude and Codex, the owning host can supply the last assistant
+  message's closing question from a bounded transcript tail whose file
+  signature matches the identity check. After the open action commits,
   preparation and the optional read have a shared two-second observation
   window.
 - **Every command is an action the app already has, with the app's guards.**

@@ -237,7 +237,7 @@ final class ControlServiceTests: XCTestCase {
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let file = folder.appendingPathComponent("\(id).jsonl")
-        let turnDate = Date().addingTimeInterval(-5 * 86_400).formatted(.iso8601)
+        let turnDate = Date().addingTimeInterval(-5 * 86_400 - 60).formatted(.iso8601)
         let turns = [
             #"{"type":"user","sessionId":"\#(id)","cwd":"\#(project.path)","timestamp":"\#(turnDate)","message":{"content":"Check the deployment."}}"#,
             #"{"type":"assistant","sessionId":"\#(id)","timestamp":"\#(turnDate)","message":{"content":"I checked the deployment. Want me to run it?"}}"#,
@@ -258,7 +258,11 @@ final class ControlServiceTests: XCTestCase {
 
         let first = try await runBuiltCLI(["sessions", "open", id])
         XCTAssertTrue(first.hasPrefix("Opened \(id) · \"fix coredns spread\" · "), first)
-        XCTAssertTrue(first.contains("last active 5 days ago\nasks:      \"Want me to run it?\""), first)
+        let formatter = RelativeDateTimeFormatter()
+        formatter.dateTimeStyle = .numeric
+        let turn = try Date.ISO8601FormatStyle().parse(turnDate)
+        let relative = formatter.localizedString(for: turn, relativeTo: Date())
+        XCTAssertTrue(first.contains("last active \(relative)\nasks:      \"Want me to run it?\""), first)
         let tab = try XCTUnwrap(app.openSessions.openTab(for: key))
         let surface = try XCTUnwrap(tab.surface as? FakeTerminalSurface)
         surface.simulateTitle("need user response")
@@ -312,6 +316,113 @@ final class ControlServiceTests: XCTestCase {
         let got = await ask(app, ControlRequest(.sessionsGet, id: id, host: host.rawValue))
         XCTAssertEqual(got.session, opened.session)
         XCTAssertNil(app.openSessions.openTab(for: SessionKey(id: id, host: .local)))
+    }
+
+    func testPeerResumeHintCannotReportADifferentSessionsQuestion() async throws {
+        let host = HostID(rawValue: "box")
+        let source = FakeHostSource(host: host)
+        let answerTime = try Date.ISO8601FormatStyle().parse("2026-10-01T10:00:00Z")
+        let bytes = Data(#"{"type":"assistant","sessionId":"B","timestamp":"2026-10-01T10:00:00Z","message":{"content":"This is B. Should I proceed?"}}"#.utf8)
+        let hint = source.write("/history/A.jsonl", agent: .claude, data: bytes)
+        let hosts = HostRegistry(entries: Fixture.hostsWithoutFolderEvidence().entries + [
+            .init(source: source, launcher: FakeRemoteHost(host.rawValue)),
+        ])
+        let app = model(try TempleDB.inMemory(), hosts: hosts)
+        // Peer History hands its recorded locator to this resume path.
+        XCTAssertTrue(app.openSessions.resume(ResumeRequest(host: host, agent: .claude, id: "A", locator: hint,
+                                                            title: "Session A", launchDirectory: "/p")))
+        let key = SessionKey(id: "A", host: host)
+        let tab = try XCTUnwrap(app.openSessions.openTab(for: key))
+        XCTAssertEqual(tab.transcriptHint, hint)
+        try await settle { tab.hasLiveProcess }
+        for verb: ControlRequest.Command in [.sessionsGet, .sessionsOpen] {
+            let response = await ask(app, ControlRequest(verb, id: key.id, host: host.rawValue))
+            let session = try XCTUnwrap(response.session)
+            XCTAssertEqual(session.title, "Session A")
+            XCTAssertNil(session.lastQuestion)
+            XCTAssertNotEqual(session.lastActive, answerTime)
+        }
+    }
+
+    func testOpenReportsATabThatDisappearsDuringReconnect() async throws {
+        let host = HostID(rawValue: "box")
+        let key = SessionKey(id: "ended-session", host: host)
+        let gate = FakeGate()
+        defer { gate.open() }
+        let remote = FakeRemoteHost(host.rawValue)
+        remote.reattachGate = { await gate.waitUnlessCancelled() }
+        let hosts = HostRegistry(entries: Fixture.hostsWithoutFolderEvidence().entries + [
+            .init(source: FakeHostSource(host: host), launcher: remote),
+        ])
+        let db = try TempleDB.inMemory()
+        Fixture.join([Fixture.row(key.id, project: "/p", host: host)], to: db)
+        let app = model(db, hosts: hosts)
+        let first = await ask(app, ControlRequest(.sessionsOpen, id: key.id, host: host.rawValue))
+        XCTAssertNotNil(first.session)
+        let tab = try XCTUnwrap(app.openSessions.openTab(for: key))
+        let surface = try XCTUnwrap(tab.surface as? FakeTerminalSurface)
+        remote.clientExitStatus = 255
+        surface.simulateExit(status: 0)
+        try await settle { !remote.reattaches.isEmpty }
+        XCTAssertEqual(tab.remote?.phase, .opening)
+
+        app.openSessions.showHome()
+        let request = Task { await ask(app, ControlRequest(.sessionsOpen, id: key.id, host: host.rawValue)) }
+        try await settle { app.openSessions.activeTab === tab }
+        remote.runs[0].ended = true
+        gate.open()
+
+        let response = await request.value
+        XCTAssertNil(response.session)
+        XCTAssertEqual(response.error?.code, .notFound)
+        XCTAssertTrue(response.error?.message.contains("temple history get \(key.id) --host box") == true)
+        XCTAssertNil(app.openSessions.openTab(for: key))
+        let got = await ask(app, ControlRequest(.sessionsGet, id: key.id, host: host.rawValue))
+        XCTAssertEqual(got.error?.code, .notFound)
+    }
+
+    func testGetReturnsTheRawLocalPathWhenATailTimesOut() async throws {
+        let source = FakeHostSource(host: .local)
+        let gate = FakeGate()
+        source.tailGate = gate
+        defer { gate.open() }
+        let path = "fixture-only/path-only.jsonl"
+        let hint = source.write(path, agent: .claude,
+                                data: Data(#"{"type":"assistant","sessionId":"path-only","message":{"content":"Proceed?"}}"#.utf8))
+        let hosts = HostRegistry(entries: [.init(source: source, launcher: LocalHostLauncher(folderEvidence: { _ in .unknown }))])
+        let app = model(try TempleDB.inMemory(), hosts: hosts)
+        XCTAssertTrue(app.openSessions.resume(ResumeRequest(host: .local, agent: .claude, id: "path-only", locator: hint,
+                                                            title: "Local session", launchDirectory: "/p")))
+        let start = ContinuousClock.now
+        let got = await ask(app, ControlRequest(.sessionsGet, id: "path-only"))
+        XCTAssertLessThan(start.duration(to: .now), .seconds(3))
+        XCTAssertEqual(gate.arrivals, 1)
+        XCTAssertEqual(got.session?.transcript, path, "A path-only locator does not need a Foundation file URL")
+        XCTAssertNil(got.session?.lastQuestion)
+    }
+
+    func testOpeningAntigravityUsesTheConversationsSummaryTime() async throws {
+        let id = "502dbaf1-4ae5-4f7c-ab0f-53dfb69d6efd"
+        let modified = Date().addingTimeInterval(-5 * 86_400).formatted(.iso8601)
+        let oldActivity = try Date.ISO8601FormatStyle().parse(modified)
+        let record = AntigravityFormat.Record(ids: [id], summary: .init(title: "Old conversation",
+            workspaceURIs: "[\"file:///p\"]", parent: "", stepCount: 2, lastModified: modified), firstUserStep: nil)
+        let source = FakeHostSource(host: .local)
+        let locator = source.write("/agy/conversations/\(id).db", agent: .antigravity, data: record.encoded(),
+                                   modifiedAt: Date())
+        let hosts = HostRegistry(entries: [.init(source: source, launcher: LocalHostLauncher(folderEvidence: { _ in .exists }))])
+        let db = try TempleDB.inMemory()
+        try db.join(sessionID: id, via: .imported, agent: .antigravity, locator: locator,
+                    core: SessionCore(directory: "/p", directorySource: .transcript, title: "Old conversation"))
+        let app = model(db, hosts: hosts)
+
+        let opened = await ask(app, ControlRequest(.sessionsOpen, id: id))
+        XCTAssertEqual(opened.session?.lastActive, oldActivity)
+        XCTAssertNil(opened.session?.lastQuestion)
+        let got = await ask(app, ControlRequest(.sessionsGet, id: id))
+        XCTAssertEqual(got.session?.lastActive, oldActivity)
+        XCTAssertNil(got.session?.lastQuestion)
+        XCTAssertGreaterThan(try XCTUnwrap(app.overlay.rows[SessionKey(id: id, host: .local)]?.lastActiveAt), oldActivity)
     }
 
     func testOpenReturnsEvenWhenTheHostKeepsPreparingTheTab() async throws {

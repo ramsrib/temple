@@ -46,6 +46,32 @@ final class FormatTests: XCTestCase {
         XCTAssertNil(codex.conversationTail(partial, startsAtBeginning: false)?.lastQuestion, "skip a clipped first record")
     }
 
+    func testClaudeToolOnlyMessageSupersedesTheQuestionAndSuppliesActivity() {
+        let input = Data("""
+            {"type":"assistant","timestamp":"2026-10-01T10:00:00Z","message":{"content":"Run the migration?"}}
+            {"type":"user","timestamp":"2026-10-01T10:01:00Z","message":{"content":"Yes"}}
+            {"type":"assistant","timestamp":"2026-10-01T10:02:00Z","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"fixture"}}]}}
+            """.utf8)
+        let tail = claude.conversationTail(input, startsAtBeginning: true)
+        XCTAssertNil(tail?.lastQuestion)
+        XCTAssertEqual(tail?.lastActive, TranscriptText.parseDate("2026-10-01T10:02:00Z"))
+    }
+
+    func testTailUsesRenderedMarkdownProseAndIgnoresQuestionsInsideCode() throws {
+        func question(_ text: String) throws -> String? {
+            let record: [String: Any] = ["type": "assistant", "message": ["content": text]]
+            let bytes = try JSONSerialization.data(withJSONObject: record)
+            return claude.conversationTail(bytes, startsAtBeginning: true)?.lastQuestion
+        }
+        XCTAssertEqual(try question("Migration is ready. **Want me to proceed?**  \n"), "Want me to proceed?")
+        XCTAssertEqual(try question("The checks passed.\n\nProceed?  \n"), "Proceed?")
+        XCTAssertNil(try question("Here is an example:\n\n    echo $?"))
+        XCTAssertNil(try question("Want me to proceed?\n\n```sh\necho $?\n```"))
+        XCTAssertNil(try question("Want me to proceed?\n\n~~~"))
+        XCTAssertNil(try question("The exit status is `$?`"))
+        XCTAssertNil(try question("The exit status is `$?`  \n"))
+    }
+
     func testTailCapsAQuestionAt200Characters() {
         let question = "Could you \(String(repeating: "check ", count: 50))this?"
         let input = Data(#"{"type":"assistant","message":{"content":"Earlier sentence. \#(question)"}}"#.utf8)

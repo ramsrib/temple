@@ -134,9 +134,9 @@ public struct ClaudeFormat: TranscriptFormat {
             let role = record["type"] as? String
             guard role == "assistant" || role == "user", record["isSidechain"] as? Bool != true,
                   let message = record["message"] as? [String: Any],
-                  message["model"] as? String != "<synthetic>",
-                  let text = Self.text(from: message["content"], allBlocks: true),
-                  role == "assistant" || Self.isLikelyHumanPrompt(text) else { return nil }
+                  message["model"] as? String != "<synthetic>" else { return nil }
+            let text = Self.text(from: message["content"], allBlocks: true)
+            guard role == "assistant" || Self.isLikelyHumanPrompt(text ?? "") else { return nil }
             return (role == "assistant", text, record["timestamp"] as? String)
         }
     }

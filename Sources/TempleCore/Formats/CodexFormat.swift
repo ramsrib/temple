@@ -257,6 +257,7 @@ public struct CodexFormat: TranscriptFormat {
                 assistant = role == "assistant"
             default: return nil
             }
+            guard assistant || !text.allSatisfy(\.isWhitespace) else { return nil }
             return (assistant, text, record["timestamp"] as? String)
         }
     }

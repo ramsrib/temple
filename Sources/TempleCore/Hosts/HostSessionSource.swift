@@ -46,9 +46,9 @@ public protocol HostSessionSource: Sendable {
     /// identity verified, facts from bounded bytes (at most one wider head)
     /// with the agent's shared inputs. Throws `TranscriptReadError`.
     func read(_ locator: TranscriptLocator, agent: Agent, expecting id: String, facts: Bool) async throws -> TranscriptRead
-    /// Conversation details from a previously verified locator, reading
-    /// only the end. Nil when the host or agent cannot supply them.
-    func transcriptTail(_ locator: TranscriptLocator, agent: Agent) async -> TranscriptTail?
+    /// Conversation details from a bounded tail, only if it still has the
+    /// signature of the read that verified the transcript's identity.
+    func transcriptTail(_ locator: TranscriptLocator, agent: Agent, matching signature: TranscriptSignature) async -> TranscriptTail?
     /// One session by an id a person typed, per agent (`SessionLookup`).
     /// Throws `LocateError.transport` only. The default builds it from
     /// `locate` and `read`.
@@ -250,7 +250,7 @@ public enum DirectoryEvidence: Sendable, Equatable {
 }
 
 public extension HostSessionSource {
-    func transcriptTail(_ locator: TranscriptLocator, agent: Agent) async -> TranscriptTail? { nil }
+    func transcriptTail(_ locator: TranscriptLocator, agent: Agent, matching signature: TranscriptSignature) async -> TranscriptTail? { nil }
     func shutDown() async {}
     /// No host but this Mac can read a process (ADR-043).
     func identifyProcess(_ request: ProcessIdentityRequest) async -> ProcessIdentity { .unsupported }
