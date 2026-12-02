@@ -171,13 +171,22 @@ public struct ClaudeFormat: TranscriptFormat {
             if type == "user" {
                 // Injected context (skill bodies, image notes, peer messages)
                 // and local command echoes, not something said to Claude.
-                if record["isMeta"] as? Bool == true { return .other }
+                // A compaction summary is Claude's own writing, not a turn.
+                if ["isMeta", "isCompactSummary", "isVisibleInTranscriptOnly"].contains(where: { record[$0] as? Bool == true }) {
+                    return .other
+                }
                 if let text = Self.text(from: message["content"])?.drop(while: \.isWhitespace),
                    Self.localCommandTags.contains(where: { text.hasPrefix($0) }) { return .other }
             }
             let timestamp = record["timestamp"] as? String
+            // An API error Claude Code writes in the assistant's place is not
+            // a turn; a reply cut off mid-stream is, but ends on no question.
+            if type == "assistant",
+               record["isApiErrorMessage"] as? Bool == true || message["model"] as? String == "<synthetic>" {
+                return .other
+            }
             guard type == "assistant", record["isSidechain"] as? Bool != true,
-                  message["model"] as? String != "<synthetic>" else { return .turn(timestamp: timestamp, closingText: nil) }
+                  record["isAbortedMidStream"] as? Bool != true else { return .turn(timestamp: timestamp, closingText: nil) }
             // The final content block, and only prose: a tool call, thinking
             // or a block of a kind not known here after the text means it went on.
             let content = message["content"]

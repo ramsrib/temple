@@ -47,7 +47,11 @@ Temple session, background agents, and importing sessions started elsewhere
   `<bash-input>` and the like, after an `isMeta: true` caveat line. These and
   other `isMeta` user lines (skill bodies, image notes, peer messages) are not
   conversation turns: they never set `last_active`, but they do clear a pending
-  `last_question`, because the user did something after it.
+  `last_question`, because the user did something after it. So do the
+  records Claude Code writes on its own: a compaction summary (`isCompactSummary`)
+  and an API error in the assistant's place (`isApiErrorMessage`, model
+  `<synthetic>`). A reply marked `isAbortedMidStream` is a turn but ends on no
+  question.
 - Plus bookkeeping Temple ignores: `attachment` (hook output, file reads,
   reminders; a `queued_command` attachment is a queued prompt instead), `mode`,
   `permission-mode`, `file-history-snapshot`, `last-prompt`, `pr-link`,

@@ -122,6 +122,14 @@ final class FormatTests: XCTestCase {
         XCTAssertNil(claudeTail(queued)?.lastQuestion)
         let unknown = [Self.claudeQuestion, #"{"type":"attachment"}"#]
         XCTAssertNil(claudeTail(unknown)?.lastQuestion)
+        for flagged in [#"{"type":"user","isCompactSummary":true,"isVisibleInTranscriptOnly":true,"timestamp":"2026-12-02T10:00:00Z","message":{"content":"This session is being continued..."}}"#,
+                        #"{"type":"assistant","isApiErrorMessage":true,"timestamp":"2026-12-02T10:00:00Z","message":{"model":"<synthetic>","content":[{"type":"text","text":"API Error: 500"}]}}"#] {
+            XCTAssertEqual(claudeTail([Self.claudeQuestion, flagged])?.lastActive, TranscriptText.parseDate("2026-10-01T10:00:00Z"))
+            XCTAssertNil(claudeTail([Self.claudeQuestion, flagged])?.lastQuestion)
+        }
+        let aborted = #"{"type":"assistant","isAbortedMidStream":true,"timestamp":"2026-12-02T10:00:00Z","message":{"content":"Shall I go on?"}}"#
+        XCTAssertEqual(claudeTail([aborted])?.lastActive, TranscriptText.parseDate("2026-12-02T10:00:00Z"))
+        XCTAssertNil(claudeTail([aborted])?.lastQuestion)
         let typed = [Self.claudeQuestion, #"{"type":"user","timestamp":"2026-12-02T10:00:00Z","message":{"content":"<b>yes</b> run it"}}"#]
         XCTAssertNil(claudeTail(typed)?.lastQuestion, "a prompt starting with other markup is a reply")
         XCTAssertEqual(claudeTail(typed)?.lastActive, TranscriptText.parseDate("2026-12-02T10:00:00Z"))
