@@ -2040,7 +2040,11 @@ CDP attach) separately from tab management, and so should this.
   `history search` is History's own match: title, folder, branch, last
   message, or an id prefix.
 - Text output is a table, `*` marking the tab or project on screen; `--json`
-  is camelCase, dates ISO 8601, and a pending session's `id` is `null`. Exit
+  keys are snake_case (`resume_command`, `updated_at`; camelCase until
+  2026-12, renamed once with no shim, since nothing outside the repo read
+  them), dates ISO 8601, and a pending session's `id` is `null`. One
+  encoder strategy at the command line's output names every key, from the
+  Swift names; the app–CLI socket keeps its own wire names. Exit
   status: 0 done, 1 failed or refused (the message on stderr), 2 usage.
 - Requests and responses both carry the protocol version, read before
   anything else; any other version is refused in either direction, not

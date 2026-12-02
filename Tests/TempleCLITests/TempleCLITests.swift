@@ -192,6 +192,54 @@ final class TempleCLITests: XCTestCase {
         XCTAssertTrue(out.joined().contains("\"id\" : null"), out.joined())
     }
 
+    /// Every `--json` key is snake_case, and these are all of them: a new
+    /// field, or a camelCase one, fails here first.
+    func testEveryJSONOutputHasExactlyItsSnakeCaseKeys() async throws {
+        func keys(_ text: String) throws -> Set<String> {
+            func walk(_ value: Any) -> Set<String> {
+                if let object = value as? [String: Any] {
+                    return object.reduce(into: Set(object.keys)) { $0.formUnion(walk($1.value)) }
+                }
+                if let array = value as? [Any] { return array.reduce(into: []) { $0.formUnion(walk($1)) } }
+                return []
+            }
+            return walk(try JSONSerialization.jsonObject(with: Data(text.utf8)))
+        }
+        let session = ControlSession(id: "abc", host: "box", cli: .claude, project: "/p", title: "t", state: .idle,
+                                     focused: true, resumeCommand: ["claude", "--resume", "abc"], transcript: "/t.jsonl",
+                                     terminalTitle: "terminal", lastActive: Date(timeIntervalSince1970: 0),
+                                     lastQuestion: "Ready?")
+        let sessionKeys: Set = ["id", "host", "cli", "project", "title", "terminal_title", "state", "last_active",
+                                "last_question", "focused", "resume_command", "transcript"]
+        let project = ControlProject(path: "/p", name: "p", sessions: 1, focused: true)
+        let projectKeys: Set = ["path", "name", "sessions", "focused"]
+        let cases: [([String], ControlResponse, Set<String>)] = [
+            (["sessions", "get", "abc"], ControlResponse(session: session), sessionKeys),
+            (["sessions", "open", "abc"], ControlResponse(session: session), sessionKeys),
+            (["sessions", "close", "abc"], ControlResponse(session: session), sessionKeys),
+            (["sessions", "new", directory.path], ControlResponse(session: session), sessionKeys),
+            (["sessions", "ls"], ControlResponse(sessions: [session]), sessionKeys),
+            (["sessions", "search", "t"], ControlResponse(sessions: [session]), sessionKeys),
+            (["projects", "ls"], ControlResponse(projects: [project]), projectKeys),
+            (["projects", "get", "/p"], ControlResponse(sessions: [session], project: project),
+             projectKeys.union(sessionKeys).union(["project", "sessions"])),
+        ]
+        for (arguments, answer, expected) in cases {
+            let exit = await run(arguments + ["--json"], answer: answer)
+            XCTAssertEqual(exit, .ok, "\(arguments)")
+            XCTAssertEqual(try keys(out.last ?? ""), expected, "\(arguments)")
+        }
+        let history = [row("abc", project: "/p", title: "t")]
+        let entryKeys: Set = ["id", "host", "cli", "project", "title", "updated_at", "status"]
+        for (arguments, expected) in [(["history", "ls"], entryKeys), (["history", "search", "t"], entryKeys),
+                                      (["history", "get", "abc"],
+                                       entryKeys.union(["resume_command", "transcript_missing", "folder_missing"]))] {
+            let exit = await run(arguments + ["--json"], history: history)
+            XCTAssertEqual(exit, .ok, "\(arguments)")
+            XCTAssertEqual(try keys(out.last ?? ""), expected, "\(arguments)")
+        }
+    }
+
     func testGetAndOpenPrintTheSameSessionJSON() async throws {
         let lastActive = try Date.ISO8601FormatStyle().parse("2026-11-27T10:00:00Z")
         let session = ControlSession(id: "abc", host: "box", cli: .claude, project: "/p", title: "fix coredns spread",

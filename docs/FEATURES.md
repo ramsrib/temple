@@ -1149,7 +1149,8 @@ it ships in, the same number About shows.
 - `new` and `open` start Temple when no Temple is running (only the app the
   command ships in) and bring it forward. A Temple that runs but does not
   answer, such as an older version, is reported rather than started twice.
-- Every read verb takes `--json`. Exit status is 0 on success, 1 when the
+- Every read verb takes `--json`; its keys are snake_case (`resume_command`,
+  `updated_at`, `transcript_missing`). Exit status is 0 on success, 1 when the
   command failed or Temple refused, 2 for a usage error.
 
 ## Security

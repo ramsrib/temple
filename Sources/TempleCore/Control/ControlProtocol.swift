@@ -106,9 +106,7 @@ public struct ControlSession: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, host, cli, project, title, state, focused, resumeCommand, transcript
-        case terminalTitle = "terminal_title"
-        case lastActive = "last_active"
-        case lastQuestion = "last_question"
+        case terminalTitle, lastActive, lastQuestion
     }
 
     /// A pending session says `"id": null` rather than leaving the key out,

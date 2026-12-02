@@ -283,7 +283,7 @@ final class ControlServiceTests: XCTestCase {
         XCTAssertEqual(fields["state"] as? String, "starting")
         XCTAssertEqual(fields["last_active"] as? String, turnDate)
         XCTAssertEqual(fields["last_question"] as? String, "Want me to run it?")
-        XCTAssertEqual(fields["resumeCommand"] as? [String], ["claude", "--resume", id])
+        XCTAssertEqual(fields["resume_command"] as? [String], ["claude", "--resume", id])
         XCTAssertEqual(fields["transcript"] as? String, file.path)
 
         let fetched = try await runBuiltCLI(["sessions", "get", id])
