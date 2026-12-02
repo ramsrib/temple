@@ -295,10 +295,10 @@ final class SessionScopeTests: XCTestCase {
     }
 
     func testDisplayTitleChainAndSortDate() {
-        func row(name: String? = nil, title: String? = nil, agent: Agent? = nil,
+        func row(name: String? = nil, title: String? = nil, generated: String? = nil, agent: Agent? = nil,
                  active: Date? = nil, opened: Date? = nil, joined: Date? = nil) -> SessionState {
             SessionState(id: "s", pinned: false, archived: false, customName: name, color: nil,
-                         generatedTitle: "Legacy title", lastOpenedAt: opened, joinedVia: nil, joinedAt: joined,
+                         generatedTitle: generated, lastOpenedAt: opened, joinedVia: nil, joinedAt: joined,
                          agent: agent, directory: "/row", title: title, lastActiveAt: active)
         }
         XCTAssertEqual(Session(state: row()).displayTitle, "Untitled Session")
@@ -312,6 +312,9 @@ final class SessionScopeTests: XCTestCase {
         XCTAssertEqual(Session(state: row(title: "claude: other", agent: .claude)).displayTitle, "claude: other")
         XCTAssertEqual(Session(state: row(title: "New Claude session", agent: .claude)).displayTitle, "Untitled Session")
         XCTAssertEqual(Session(state: row(name: "Custom", title: "Title", agent: .claude)).displayTitle, "Custom")
+        XCTAssertEqual(Session(state: row(generated: "Legacy title")).displayTitle, "Legacy title")
+        XCTAssertEqual(Session(state: row(title: "Title", generated: "Legacy title")).displayTitle, "Title")
+        XCTAssertEqual(Session(state: row(name: "Custom", generated: "Legacy title")).displayTitle, "Custom")
         let a = Date(timeIntervalSince1970: 1), b = Date(timeIntervalSince1970: 2), c = Date(timeIntervalSince1970: 3)
         XCTAssertEqual(Session(state: row(active: a, opened: b, joined: c)).sortDate, a)
         XCTAssertEqual(Session(state: row(opened: b, joined: c)).sortDate, b)

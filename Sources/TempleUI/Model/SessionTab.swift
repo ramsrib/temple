@@ -51,6 +51,8 @@ public final class SessionTab: ObservableObject, Identifiable {
     /// Fixed by the session's `cwd`; drives per-project tab-bar scoping (U2).
     @Published public private(set) var projectPath: String
     @Published public var title: String
+    /// The current surface's title received from the terminal, when it set one.
+    var terminalTitle: String?
     @Published public var activity: ActivityState = .idle
 
     /// Was the *command* a suspect when this tab died? Frozen at the moment of
@@ -190,7 +192,7 @@ public final class SessionTab: ObservableObject, Identifiable {
         guard surface == nil, isResume, session.host == host else { return }
         self.agent = agent
         self.projectPath = directory
-        self.title = session.state.customName ?? session.state.title ?? self.title
+        self.title = session.namedTitle ?? self.title
     }
 
     public var isUtility: Bool { kind != .session }
@@ -209,6 +211,7 @@ public final class SessionTab: ObservableObject, Identifiable {
     func dropSurface() {
         guard let old = surface, !hasLiveProcess else { return }
         surface = nil
+        terminalTitle = nil
         spawnedAt = nil
         find.surface = nil
         processAdoption?.cancel(); processAdoption = nil
@@ -235,6 +238,7 @@ public final class SessionTab: ObservableObject, Identifiable {
     var processAdoption: Task<Void, Never>?
 
     func attach(surface: TerminalSurface, at: Date = Date()) {
+        terminalTitle = nil
         self.surface = surface
         self.spawnedAt = at
         find.surface = surface

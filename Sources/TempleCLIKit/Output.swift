@@ -91,6 +91,12 @@ enum Output {
 
     static func date(_ date: Date?) -> String { date.map(dateFormatter.string(from:)) ?? "-" }
 
+    private static func relative(_ date: Date, now: Date) -> String {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.dateTimeStyle = .numeric
+        return formatter.localizedString(for: date, relativeTo: now)
+    }
+
     // MARK: Projects and sessions
 
     static func projects(_ projects: [ControlProject]) -> String {
@@ -111,17 +117,31 @@ enum Output {
     /// A host as the tables print it.
     static func hostName(_ host: String) -> String { HostID(rawValue: host).displayName }
 
-    static func session(_ session: ControlSession) -> String {
+    private static func state(_ session: ControlSession) -> String {
+        session.state.rawValue + (session.focused ? ", on screen" : "")
+    }
+
+    static func session(_ session: ControlSession, now: Date = Date()) -> String {
         fields([
             ("id", session.id ?? "pending (Codex has not written it yet)"),
             ("host", session.host.isEmpty ? nil : session.host),
             ("cli", session.cli.rawValue),
             ("project", session.project),
             ("title", session.title),
-            ("state", session.state.rawValue + (session.focused ? ", on screen" : "")),
+            ("terminal", session.terminalTitle),
+            ("state", state(session)),
+            ("last active", session.lastActive.map { relative($0, now: now) }),
+            ("asks", session.lastQuestion.map { json($0) }),
             ("resume", command(session.resumeCommand)),
             ("transcript", session.transcript),
         ])
+    }
+
+    static func opened(_ session: ControlSession, now: Date = Date()) -> String {
+        var line = "Opened \(session.id ?? "pending") · \(json(session.title)) · \(state(session))"
+        if let lastActive = session.lastActive { line += " · last active \(relative(lastActive, now: now))" }
+        if let question = session.lastQuestion { line += "\nasks:      \(json(question))" }
+        return line
     }
 
     // MARK: History

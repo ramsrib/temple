@@ -1885,6 +1885,14 @@ a development build. It takes no other word or flag.
   It is not "what Return does": Return on an archived row that cannot resume
   restores it without opening a tab, and `open` must never succeed without a
   tab to show for it.
+- **`open` and `get` share the same session details.** The name comes from the
+  durable row even before sidebar presentation. Live JSON carries a different
+  non-placeholder terminal title as `terminal_title`. `last_active` prefers a
+  conversation timestamp over Temple's activity clock, which moves when a tab
+  starts. The owning host can supply the last assistant message's closing
+  question from a bounded transcript tail. After the open action commits,
+  preparation and the optional read have a shared two-second observation
+  window.
 - **Every command is an action the app already has, with the app's guards.**
   `close` on a running agent asks in the app; the command line cannot ask,
   so it refuses and names `--force`. A verb with no app equivalent does not

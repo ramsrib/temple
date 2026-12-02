@@ -182,9 +182,9 @@ public enum ArgumentParser {
 
               ls                 Sessions with an open tab (* marks the one on screen)
               search <term>      Open sessions matching a term, best first
-              get <id>           One open session, with its resume command
+              get <id>           Show details for a session that has a tab
               new [dir]          Start a session in a folder (default: here)
-              open <id>          Resume a session in a tab, or focus its tab
+              open <id>          Focus the tab, or resume the session in a new tab
               close <id>         Close a session's tab
 
             Flags:
@@ -195,6 +195,12 @@ public enum ArgumentParser {
               --host <name>      get, open, close: a session on another machine
                                  (default: this Mac)
               --json             Machine-readable output
+
+            get --json and open --json report the same fields.
+            title is the session name. terminal is a title set by the program.
+            state describes what the tab is doing now.
+            asks is the last assistant message's closing question, if any.
+            You may already have replied to that question.
             """
         case .history:
             return """

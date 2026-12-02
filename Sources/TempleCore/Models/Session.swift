@@ -25,16 +25,19 @@ public struct Session: Identifiable, Hashable, Sendable {
     /// The agent's or the transcript's title, unless it names nothing
     /// (`Agent.isPlaceholderTitle`).
     public var ownTitle: String? {
-        guard let title = state.title else { return nil }
-        if let agent, agent.isPlaceholderTitle(title, directory: directory) { return nil }
-        return title
+        func name(_ title: String?) -> String? {
+            guard let title, !title.allSatisfy(\.isWhitespace),
+                  agent?.isPlaceholderTitle(title, directory: directory) != true else { return nil }
+            return title
+        }
+        return name(state.title) ?? name(state.generatedTitle)
     }
     /// The name a person gave it, else its own title: nil when it has
     /// neither. For callers that say something else about a nameless
     /// session (a notice's "the new Codex session in temple").
     public var namedTitle: String? { state.customName ?? ownTitle }
     public var displayTitle: String {
-        state.customName ?? ownTitle ?? Self.untitled
+        namedTitle ?? Self.untitled
     }
     /// Every title the row knows the session by, the displayed one first:
     /// a rename (or the agent retitling itself) hides the original title

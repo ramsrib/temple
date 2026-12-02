@@ -862,6 +862,25 @@ public final class LocalSessionSource: HostSessionSource, HostSourceDiagnostics,
         }
     }
 
+    public func transcriptTail(_ locator: TranscriptLocator, agent: Agent) async -> TranscriptTail? {
+        guard locator.host == host, let url = locator.localURL, agent != .antigravity,
+              let store = stores.first(where: { $0.agent == agent }) else { return nil }
+        let format = store.format
+        let limit = TranscriptTail.window + 1
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                guard let before = try? store.signature(at: url),
+                      let bytes = StoreIO.readTailData(url, maxBytes: limit),
+                      bytes.count == min(before.size, limit),
+                      (try? store.signature(at: url)) == before else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                continuation.resume(returning: format.conversationTail(bytes, startsAtBeginning: bytes.count == before.size))
+            }
+        }
+    }
+
     /// How often a read retries a file that changed under it before giving up.
     static let readAttempts = 3
 

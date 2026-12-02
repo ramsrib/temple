@@ -129,11 +129,31 @@ public struct ClaudeFormat: TranscriptFormat {
         ))
     }
 
+    public func conversationTail(_ bytes: Data, startsAtBeginning: Bool) -> TranscriptTail? {
+        TranscriptTail.jsonLines(bytes, startsAtBeginning: startsAtBeginning) { record in
+            let role = record["type"] as? String
+            guard role == "assistant" || role == "user", record["isSidechain"] as? Bool != true,
+                  let message = record["message"] as? [String: Any],
+                  message["model"] as? String != "<synthetic>",
+                  let text = Self.text(from: message["content"], allBlocks: true),
+                  role == "assistant" || Self.isLikelyHumanPrompt(text) else { return nil }
+            return (role == "assistant", text, record["timestamp"] as? String)
+        }
+    }
+
     /// Extract text from a Claude message `content`, which is either a string or
     /// an array of `{type:"text", text:"…"}` blocks.
     public static func text(from content: Any?) -> String? {
+        text(from: content, allBlocks: false)
+    }
+
+    private static func text(from content: Any?, allBlocks: Bool) -> String? {
         if let s = content as? String { return s }
         if let arr = content as? [[String: Any]] {
+            if allBlocks {
+                return arr.filter { $0["type"] as? String == "text" }
+                    .compactMap { $0["text"] as? String }.joined(separator: "\n")
+            }
             for item in arr {
                 if let t = item["text"] as? String, !t.isEmpty { return t }
             }

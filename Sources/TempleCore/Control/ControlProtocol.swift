@@ -45,8 +45,7 @@ public struct ControlRequest: Codable, Equatable, Sendable {
     /// A session id (`get`, `open`, `close`).
     public var id: String?
     /// The host the id is on (`get`, `open`, `close`): a name from Settings,
-    /// or `""` for this Mac. Nil: any host, so an id on more than one is
-    /// ambiguous and refused.
+    /// or nil or `""` for this Mac.
     public var host: String?
     /// A folder: the project to list or get, or where `new` starts.
     public var directory: String?
@@ -83,22 +82,30 @@ public struct ControlSession: Codable, Equatable, Sendable {
     public var cli: Agent
     public var project: String
     public var title: String
+    public var terminalTitle: String?
     public var state: State
+    public var lastActive: Date?
+    public var lastQuestion: String?
     /// The tab on screen.
     public var focused: Bool
-    /// The command that resumes it in a terminal (`get` only).
+    /// The command that resumes it in a terminal (`get` and `open`).
     public var resumeCommand: [String]?
     public var transcript: String?
 
     public init(id: String?, host: String = "", cli: Agent, project: String, title: String, state: State, focused: Bool,
-                resumeCommand: [String]? = nil, transcript: String? = nil) {
+                resumeCommand: [String]? = nil, transcript: String? = nil, terminalTitle: String? = nil,
+                lastActive: Date? = nil, lastQuestion: String? = nil) {
         self.id = id; self.host = host; self.cli = cli; self.project = project; self.title = title
         self.state = state; self.focused = focused
         self.resumeCommand = resumeCommand; self.transcript = transcript
+        self.terminalTitle = terminalTitle; self.lastActive = lastActive; self.lastQuestion = lastQuestion
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, host, cli, project, title, state, focused, resumeCommand, transcript
+        case terminalTitle = "terminal_title"
+        case lastActive = "last_active"
+        case lastQuestion = "last_question"
     }
 
     /// A pending session says `"id": null` rather than leaving the key out,
@@ -114,6 +121,9 @@ public struct ControlSession: Codable, Equatable, Sendable {
         try container.encode(focused, forKey: .focused)
         try container.encodeIfPresent(resumeCommand, forKey: .resumeCommand)
         try container.encodeIfPresent(transcript, forKey: .transcript)
+        try container.encodeIfPresent(terminalTitle, forKey: .terminalTitle)
+        try container.encodeIfPresent(lastActive, forKey: .lastActive)
+        try container.encodeIfPresent(lastQuestion, forKey: .lastQuestion)
     }
 }
 

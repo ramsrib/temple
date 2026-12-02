@@ -1624,6 +1624,7 @@ extension OpenSessionsModel: TerminalSurfaceDelegate {
 
     public func surface(_ surface: TerminalSurface, didUpdateTitle title: String) {
         guard !isQuitting, let tab = tab(for: surface) else { return }
+        tab.terminalTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         titleChanged(tab, raw: title, shown: true)
     }
 
@@ -1635,6 +1636,7 @@ extension OpenSessionsModel: TerminalSurfaceDelegate {
     /// on the row.
     public func surface(_ surface: TerminalSurface, didUpdateStandInTitle title: String) {
         guard !isQuitting, let tab = tab(for: surface) else { return }
+        tab.terminalTitle = nil
         titleChanged(tab, raw: title, shown: tab.host.isLocal)
     }
 

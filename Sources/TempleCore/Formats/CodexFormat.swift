@@ -243,13 +243,31 @@ public struct CodexFormat: TranscriptFormat {
         text.hasPrefix("<") || text.hasPrefix(agentsInstructionsPrefix)
     }
 
-    private static func text(from payload: [String: Any]) -> String? {
+    public func conversationTail(_ bytes: Data, startsAtBeginning: Bool) -> TranscriptTail? {
+        TranscriptTail.jsonLines(bytes, startsAtBeginning: startsAtBeginning) { record in
+            guard let item = record["payload"] as? [String: Any],
+                  let text = Self.text(from: item, allBlocks: true) else { return nil }
+            let assistant: Bool
+            switch (record["type"] as? String, item["type"] as? String) {
+            case ("event_msg", "agent_message"): assistant = true
+            case ("event_msg", "user_message"): assistant = false
+            case ("response_item", "message"):
+                let role = item["role"] as? String
+                guard role == "assistant" || (role == "user" && !Self.isInjectedBlock(text)) else { return nil }
+                assistant = role == "assistant"
+            default: return nil
+            }
+            return (assistant, text, record["timestamp"] as? String)
+        }
+    }
+
+    private static func text(from payload: [String: Any], allBlocks: Bool = false) -> String? {
         if let text = payload["text"] as? String { return text }
         if let message = payload["message"] as? String { return message }
         if let content = payload["content"] as? String { return content }
         if let content = payload["content"] as? [[String: Any]] {
-            return content.compactMap { ($0["text"] as? String) ?? ($0["input_text"] as? String) }
-                .first(where: { !$0.isEmpty })
+            let blocks = content.compactMap { ($0["text"] as? String) ?? ($0["input_text"] as? String) }
+            return allBlocks ? blocks.joined(separator: "\n") : blocks.first(where: { !$0.isEmpty })
         }
         return nil
     }

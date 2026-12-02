@@ -1110,7 +1110,22 @@ it ships in, the same number About shows.
 - **`sessions open` is the app's Open**: it focuses the tab, or resumes the
   session in one. Any id History lists works; a session outside Temple joins as
   opened, an archived one is restored. One that cannot resume is refused with
-  the reason.
+  the reason. A successful open prints the session's name, tab state, and how
+  long ago it was active. It waits up to about two seconds after opening for
+  the tab's state and transcript details.
+- **Session titles follow the sidebar.** A custom name takes precedence over
+  the stored title and any older generated title. A live tab can use its
+  terminal title when it has no stored name. When the terminal sets a different
+  title, live JSON includes `terminal_title` and `sessions get` shows
+  `terminal:`. Use the `state` field for the tab's current activity.
+- **`sessions get --json` and `sessions open --json` use the same fields.**
+  `last_active` is an ISO-8601 timestamp from the latest conversation turn
+  in the transcript tail, falling back to recorded activity when unavailable.
+  In text it appears as a relative time such as `5 days ago`. When the last
+  assistant message ends with a question, `last_question` (shown as `asks:`
+  in text) gives the closing sentence, up to 200 characters. The user may have
+  already answered it. Claude and Codex supply this from a bounded transcript
+  tail. Unavailable fields are omitted, including on remote hosts.
 - **`sessions close` is `⌘W`**: it refuses while the agent is working unless
   given `--force`.
 - **An id names this Mac's session**: `get`, `open` and `close` act on this

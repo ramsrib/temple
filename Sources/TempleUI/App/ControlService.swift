@@ -2,9 +2,8 @@ import AppKit
 import TempleCore
 
 /// The running app's side of the `temple` command line (ADR-034). Every
-/// answer is read from the open tabs, and every action goes through the call
-/// the app's own UI makes for it, guards included: the command line adds no
-/// behaviour of its own.
+/// answer describes the open tabs, with details from their rows and
+/// transcripts. Every action goes through the app's own UI calls and guards.
 extension AppModel {
     /// Listens for the command line. The app's alone: `StartupRootView` calls
     /// it, so a model built by a test or a tool never opens a socket, and a
@@ -68,7 +67,7 @@ extension AppModel {
             guard let tab = openSessions.openTab(for: SessionKey(id: id, host: host)) else {
                 return unknownHost(request.host) ?? notOpen(id, host: host)
             }
-            return ControlResponse(session: controlSession(tab, detail: true))
+            return ControlResponse(session: await controlDetail(tab))
         case .sessionsNew:
             return newSession(request, commit: commit)
         case .sessionsOpen:
@@ -152,36 +151,101 @@ extension AppModel {
 
     /// `atRest`: the close decided it at rest before applying that (its
     /// answer says what the close found).
-    func controlSession(_ tab: SessionTab, detail: Bool = false, atRest: Bool = false) -> ControlSession {
+    func controlSession(_ tab: SessionTab, atRest: Bool = false) -> ControlSession {
         let state: ControlSession.State
-        if !tab.hasSurface { state = .restored }
-        else {
-            switch tab.activity {
-            case .running: state = atRest ? .idle : .running
-            case .idle: state = .idle
-            case .needsAttention: state = .attention
-            case .exited: state = .exited
-            }
+        switch (tab.hasSurface, tab.activity) {
+        case (_, .exited): state = .exited
+        case (false, _): state = .restored
+        case (true, .running): state = atRest ? .idle : .running
+        case (true, .idle): state = .idle
+        case (true, .needsAttention): state = .attention
         }
-        let argv = detail ? resumeArgv(for: tab) : []
+        let row = tab.sessionKey.flatMap(controlRow)
+        let title = controlTitle(tab, row: row)
+        let terminalTitle = tab.terminalTitle.flatMap { terminal in
+            terminal.isEmpty || terminal == title || terminal == Session.untitled
+                || tab.agent.isPlaceholderTitle(terminal, directory: tab.projectPath) ? nil : terminal
+        }
         return ControlSession(
             id: tab.sessionID, host: tab.host.rawValue, cli: tab.agent, project: tab.projectPath,
-            title: sessionTabTitle(tab), state: state,
+            title: title, state: state,
             focused: tab.id == openSessions.activeTabID,
-            resumeCommand: detail && !argv.isEmpty ? argv : nil,
-            transcript: detail ? tab.sessionKey.flatMap { transcriptURL(for: $0)?.path } : nil)
+            terminalTitle: terminalTitle)
+    }
+
+    /// Membership and stored facts are available before the engine presents
+    /// a row in the sidebar. Read the overlay first, including pending touches.
+    private func controlRow(_ key: SessionKey) -> Session? {
+        let presented = presentedByID[key]
+        return overlay.rows[key].map { Session(state: $0, resolution: presented?.resolution) } ?? presented
+    }
+
+    private func controlTitle(_ tab: SessionTab, row: Session?) -> String {
+        if let title = row?.namedTitle { return title }
+        return tab.agent.isPlaceholderTitle(tab.title, directory: tab.projectPath) ? Session.untitled : tab.title
+    }
+
+    /// Open and get report the same detail. A slow host may leave a tab in
+    /// preparation, or fail to return a transcript. Neither delays the reply
+    /// past the short observation window.
+    private func controlDetail(_ tab: SessionTab, waitForLaunch: Bool = false,
+                               verifiedLocator: TranscriptLocator? = nil) async -> ControlSession {
+        let deadline = ContinuousClock.now + .seconds(2)
+        var tail: TranscriptTail?
+        let key = tab.sessionKey
+        let row = key.flatMap(controlRow)
+        let verified = (row?.transcript ?? verifiedLocator ?? tab.transcriptHint).flatMap {
+            $0.host == key?.host ? $0 : nil
+        }
+        var transcript = verified
+        var reading = false
+        var read: Task<Void, Never>?
+        if tab.agent != .antigravity, let key,
+           let source = hostRegistry.entry(for: key.host)?.source {
+            let hint = row?.state.transcriptPath.map { TranscriptLocator(host: key.host, path: $0) }
+            let agent = tab.agent
+            if let locator = verified ?? hint {
+                reading = true
+                read = Task {
+                    defer { reading = false }
+                    if verified == nil {
+                        // A stored pointer is a hint until its identity has been checked.
+                        guard let check = try? await source.read(locator, agent: agent, expecting: key.id, facts: false),
+                              check.identity == .verified else { return }
+                    }
+                    guard !Task.isCancelled else { return }
+                    transcript = locator
+                    tail = await source.transcriptTail(locator, agent: agent)
+                }
+            }
+        }
+        defer { read?.cancel() }
+        while reading || (waitForLaunch && tab.remote?.phase == .opening && openSessions.activeTabID == tab.id) {
+            guard ContinuousClock.now < deadline else { break }
+            do { try await Task.sleep(for: .milliseconds(25)) } catch { break }
+        }
+        var session = controlSession(tab)
+        let argv = resumeArgv(for: tab)
+        session.resumeCommand = argv.isEmpty ? nil : argv
+        let current = key.flatMap(controlRow)
+        session.transcript = (transcript ?? current?.transcript)?.localURL?.path
+        session.lastActive = tail?.lastActive ?? current?.state.lastActiveAt
+        session.lastQuestion = tail?.lastQuestion
+        return session
     }
 
     /// ⌘K's ranking (`SessionRowSearch`) over the open sessions Temple has
-    /// rows for, then any tab without one (a Codex session still pending, an
-    /// outside session not joined yet) whose title has the term.
+    /// rows for, then any nameless session whose fallback tab title matches.
     private func searchOpenTabs(_ term: String) -> [SessionTab] {
         let tabs = orderedSessionTabs()
-        let rows = tabs.compactMap { $0.sessionKey.flatMap { presentedByID[$0] } }
+        let rows = tabs.compactMap { $0.sessionKey.flatMap(controlRow) }
         var ranked = SessionRowSearch.rank(rows, query: term).compactMap { openSessions.openTab(for: $0.id) }
+        let rankedIDs = Set(ranked.map(\.id))
         let needle = term.lowercased()
         ranked += tabs.filter { tab in
-            (tab.sessionKey.flatMap { presentedByID[$0] } == nil) && sessionTabTitle(tab).lowercased().contains(needle)
+            let row = tab.sessionKey.flatMap(controlRow)
+            return row?.namedTitle == nil && !rankedIDs.contains(tab.id)
+                && controlTitle(tab, row: row).lowercased().contains(needle)
         }
         return ranked
     }
@@ -249,7 +313,7 @@ extension AppModel {
             // As the sidebar's click: a tab on a host whose client ended
             // reconnects, not only comes forward.
             openSessions.focusOrReconnect(tab)
-            return opened(key)
+            return await opened(key)
         }
         guard let lookup = await HistoryReader.lookup(id, hosts: hostRegistry, members: sessions) else {
             return Self.expired  // cancelled: the deadline has answered already
@@ -266,7 +330,7 @@ extension AppModel {
         if let tab = openSessions.openTab(for: key) {
             guard commit.commit() else { return Self.expired }
             openSessions.focusOrReconnect(tab)
-            return opened(key)
+            return await opened(key)
         }
         let openTabs = Set(openSessions.tabs.compactMap(\.sessionKey))
         let rows = HistoryReader.rows(facts, members: members(id), archivedProjects: overlay.archivedProjectKeys,
@@ -290,7 +354,7 @@ extension AppModel {
         } else if let catalog = row.catalog {
             openSessions.openSession(catalog)
         }
-        return opened(key)
+        return await opened(key, verifiedLocator: row.catalog?.locator)
     }
 
     /// Open on a named host Temple has no row for this id on: that host is
@@ -332,7 +396,7 @@ extension AppModel {
                                                 title: agent.newSessionTitle, launchDirectory: directory)) else {
             return .failure(.refused, "Temple did not open it.")
         }
-        return opened(SessionKey(id: id, host: host))
+        return await opened(SessionKey(id: id, host: host), verifiedLocator: locator)
     }
 
     /// Temple's sessions with this id, by host.
@@ -345,12 +409,12 @@ extension AppModel {
     }
 
     /// Success only for what is on screen now: the session's tab, focused.
-    private func opened(_ key: SessionKey?) -> ControlResponse {
-        guard let key, let tab = openSessions.activeTab, tab.sessionKey == key else {
+    private func opened(_ key: SessionKey, verifiedLocator: TranscriptLocator? = nil) async -> ControlResponse {
+        guard let tab = openSessions.activeTab, tab.sessionKey == key else {
             return .failure(.refused, "Temple did not open it.")
         }
         bringForward()
-        return ControlResponse(session: controlSession(tab))
+        return ControlResponse(session: await controlDetail(tab, waitForLaunch: true, verifiedLocator: verifiedLocator))
     }
 
     static let quitting = ControlResponse.failure(.refused, "Temple is quitting.")

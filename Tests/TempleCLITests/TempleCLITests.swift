@@ -192,6 +192,35 @@ final class TempleCLITests: XCTestCase {
         XCTAssertTrue(out.joined().contains("\"id\" : null"), out.joined())
     }
 
+    func testGetAndOpenPrintTheSameSessionJSON() async throws {
+        let lastActive = try Date.ISO8601FormatStyle().parse("2026-11-27T10:00:00Z")
+        let session = ControlSession(id: "abc", host: "box", cli: .claude, project: "/p", title: "fix coredns spread",
+                                     state: .idle, focused: true, resumeCommand: ["claude", "--resume", "abc"],
+                                     terminalTitle: "need user response", lastActive: lastActive,
+                                     lastQuestion: "Want me to run it?")
+        let answer = ControlResponse(session: session)
+        let open = await run(["sessions", "open", "abc", "--host", "box", "--json"], answer: answer)
+        let get = await run(["sessions", "get", "abc", "--host", "box", "--json"], answer: answer)
+        XCTAssertEqual(open, .ok)
+        XCTAssertEqual(get, .ok)
+        XCTAssertEqual(sent.map(\.host), ["box", "box"])
+        XCTAssertEqual(out.count, 2)
+        XCTAssertEqual(out.first, out.last)
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(out[0].utf8)) as? [String: Any])
+        XCTAssertEqual(fields["title"] as? String, "fix coredns spread")
+        XCTAssertEqual(fields["terminal_title"] as? String, "need user response")
+        XCTAssertEqual(fields["last_active"] as? String, "2026-11-27T10:00:00Z")
+        XCTAssertEqual(fields["last_question"] as? String, "Want me to run it?")
+
+        let now = lastActive.addingTimeInterval(5 * 86_400)
+        XCTAssertEqual(Output.opened(session, now: now), """
+            Opened abc · "fix coredns spread" · idle, on screen · last active 5 days ago
+            asks:      "Want me to run it?"
+            """)
+        XCTAssertTrue(Output.session(session, now: now).contains("terminal:    need user response"))
+        XCTAssertTrue(Output.session(session, now: now).contains("last active: 5 days ago"))
+    }
+
     func testTheTableMarksTheSessionOnScreen() async {
         let sessions = [
             ControlSession(id: "a", cli: .claude, project: "/p/one", title: "first", state: .idle, focused: false),
@@ -207,13 +236,22 @@ final class TempleCLITests: XCTestCase {
 
     // MARK: History
 
-    private func row(_ id: String, agent: Agent = .claude, project: String?, title: String,
-                     host: HostID = .local) -> HistoryRow {
+    private func row(_ id: String, agent: Agent = .claude, project: String?, title: String?,
+                     generatedTitle: String? = nil, host: HostID = .local) -> HistoryRow {
         HistoryRow(member: Session(state: SessionState(
-            id: id, pinned: false, archived: false, customName: nil, color: nil, generatedTitle: nil,
+            id: id, pinned: false, archived: false, customName: nil, color: nil, generatedTitle: generatedTitle,
             lastOpenedAt: nil, joinedVia: .imported, joinedAt: nil, agent: agent, host: host,
             directory: project, directorySource: project == nil ? nil : .tab, title: title,
             lastActiveAt: Date(timeIntervalSince1970: 1_700_000_000))))
+    }
+
+    func testEveryHistoryVerbUsesTheOlderStoredNameWhenTitleIsMissing() async {
+        let history = [row("abc", project: "/p", title: nil, generatedTitle: "Old stored name")]
+        for arguments in [["ls"], ["search", "stored name"], ["get", "abc"]] {
+            let exit = await run(["history"] + arguments + ["--json"], history: history)
+            XCTAssertEqual(exit, .ok)
+            XCTAssertTrue(out.last?.contains("\"title\" : \"Old stored name\"") == true, out.last ?? "")
+        }
     }
 
     func testHistoryFiltersAndSearches() async throws {

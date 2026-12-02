@@ -22,6 +22,38 @@ final class FormatTests: XCTestCase {
     }
     private func locator(_ path: String) -> TranscriptLocator { TranscriptLocator(host: HostID(rawValue: "box"), path: path) }
 
+    func testClaudeTailUsesLastAssistantSentenceAndConversationTimestamp() throws {
+        let input = Data("""
+            partial line
+            {"type":"assistant","timestamp":"2026-10-01T10:00:00Z","message":{"content":[{"type":"text","text":"I checked the rollout."},{"type":"text","text":"The command is ready. Want me to run it?"}]}}
+            {"type":"user","timestamp":"2026-10-02T10:00:00Z","message":{"content":"I'll run it myself."}}
+            {"type":"assistant","isSidechain":true,"timestamp":"2026-10-03T10:00:00Z","message":{"content":"Unrelated question?"}}
+            {"type":"system","timestamp":"2026-10-06T10:00:00Z"}
+            """.utf8)
+        let tail = try XCTUnwrap(claude.conversationTail(input, startsAtBeginning: false))
+        XCTAssertEqual(tail.lastQuestion, "Want me to run it?")
+        XCTAssertEqual(tail.lastActive, TranscriptText.parseDate("2026-10-02T10:00:00Z"))
+    }
+
+    func testCodexTailUsesLastAssistantTextInBothRolloutShapes() {
+        let event = #"{"type":"event_msg","payload":{"type":"agent_message","message":"What about this? Want me to run it?"}}"#
+        let reply = #"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"This is ready."},{"type":"output_text","text":"I can run it later."}]}}"#
+        let tool = #"{"type":"response_item","payload":{"type":"function_call_output","output":"Proceed?"}}"#
+        let partial = Data([event, tool].joined(separator: "\n").utf8)
+        let whole = Data([event, reply, tool].joined(separator: "\n").utf8)
+        XCTAssertEqual(codex.conversationTail(partial, startsAtBeginning: true)?.lastQuestion, "Want me to run it?")
+        XCTAssertNil(codex.conversationTail(whole, startsAtBeginning: true)?.lastQuestion)
+        XCTAssertNil(codex.conversationTail(partial, startsAtBeginning: false)?.lastQuestion, "skip a clipped first record")
+    }
+
+    func testTailCapsAQuestionAt200Characters() {
+        let question = "Could you \(String(repeating: "check ", count: 50))this?"
+        let input = Data(#"{"type":"assistant","message":{"content":"Earlier sentence. \#(question)"}}"#.utf8)
+        let extracted = claude.conversationTail(input, startsAtBeginning: true)?.lastQuestion
+        XCTAssertEqual(extracted?.count, 200)
+        XCTAssertTrue(extracted?.hasPrefix("Could you check ") == true)
+    }
+
     // MARK: Names and selection
 
     func testCodexNamesCarryTheThreadAndTheRevertSelectionKey() {

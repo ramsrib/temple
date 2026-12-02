@@ -317,7 +317,7 @@ enum StoreIO {
         let start = end > UInt64(maxBytes) ? end - UInt64(maxBytes) : 0
         do {
             try fh.seek(toOffset: start)
-            return try fh.readToEnd() ?? Data()
+            return try fh.read(upToCount: Int(end - start)) ?? Data()
         } catch {
             return nil
         }
