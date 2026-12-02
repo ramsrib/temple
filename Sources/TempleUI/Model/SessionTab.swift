@@ -192,7 +192,7 @@ public final class SessionTab: ObservableObject, Identifiable {
         guard surface == nil, isResume, session.host == host else { return }
         self.agent = agent
         self.projectPath = directory
-        self.title = session.namedTitle ?? self.title
+        self.title = session.state.customName ?? session.state.title ?? self.title
     }
 
     public var isUtility: Bool { kind != .session }

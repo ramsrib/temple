@@ -25,19 +25,28 @@ public struct Session: Identifiable, Hashable, Sendable {
     /// The agent's or the transcript's title, unless it names nothing
     /// (`Agent.isPlaceholderTitle`).
     public var ownTitle: String? {
-        func name(_ title: String?) -> String? {
-            guard let title, !title.allSatisfy(\.isWhitespace),
-                  agent?.isPlaceholderTitle(title, directory: directory) != true else { return nil }
-            return title
-        }
-        return name(state.title) ?? name(state.generatedTitle)
+        guard let title = state.title else { return nil }
+        if let agent, agent.isPlaceholderTitle(title, directory: directory) { return nil }
+        return title
     }
     /// The name a person gave it, else its own title: nil when it has
     /// neither. For callers that say something else about a nameless
     /// session (a notice's "the new Codex session in temple").
     public var namedTitle: String? { state.customName ?? ownTitle }
     public var displayTitle: String {
-        namedTitle ?? Self.untitled
+        state.customName ?? ownTitle ?? Self.untitled
+    }
+    /// The command line's name for it (ADR-034): `namedTitle` (a blank title
+    /// names nothing), else the `generated_title` an older build wrote after
+    /// v10 copied that column to `title`. Only the command line reads it; the
+    /// app's surfaces keep `displayTitle`.
+    public var commandLineTitle: String? {
+        func name(_ title: String?) -> String? {
+            guard let title, !title.allSatisfy(\.isWhitespace),
+                  agent?.isPlaceholderTitle(title, directory: directory) != true else { return nil }
+            return title
+        }
+        return state.customName ?? name(state.title) ?? name(state.generatedTitle)
     }
     /// Every title the row knows the session by, the displayed one first:
     /// a rename (or the agent retitling itself) hides the original title

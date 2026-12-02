@@ -24,7 +24,7 @@ public struct HistoryEntry: Codable, Equatable, Sendable {
         host = row.host.rawValue
         cli = row.agent
         project = row.project?.path
-        title = row.title
+        title = row.member?.commandLineTitle ?? row.title
         updatedAt = row.updatedAt == .distantPast ? nil : row.updatedAt
         status = row.standingName
         if detail {
@@ -91,10 +91,12 @@ enum Output {
 
     static func date(_ date: Date?) -> String { date.map(dateFormatter.string(from:)) ?? "-" }
 
-    private static func relative(_ date: Date, now: Date) -> String {
+    /// "5 days ago", "now". A time from a clock ahead of this Mac's reads
+    /// as now, never "in 2 seconds".
+    static func relative(_ date: Date, now: Date) -> String {
         let formatter = RelativeDateTimeFormatter()
-        formatter.dateTimeStyle = .numeric
-        return formatter.localizedString(for: date, relativeTo: now)
+        formatter.dateTimeStyle = .named
+        return formatter.localizedString(for: min(date, now), relativeTo: now)
     }
 
     // MARK: Projects and sessions
@@ -140,7 +142,7 @@ enum Output {
     static func opened(_ session: ControlSession, now: Date = Date()) -> String {
         var line = "Opened \(session.id ?? "pending") · \(json(session.title)) · \(state(session))"
         if let lastActive = session.lastActive { line += " · last active \(relative(lastActive, now: now))" }
-        if let question = session.lastQuestion { line += "\nasks:      \(json(question))" }
+        if let question = session.lastQuestion { line += "\n" + fields([("asks", json(question))]) }
         return line
     }
 

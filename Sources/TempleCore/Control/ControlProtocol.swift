@@ -72,6 +72,9 @@ public struct ControlSession: Codable, Equatable, Sendable {
         case running, idle, attention, exited
         /// A tab restored at launch whose agent has not started yet.
         case restored
+        /// Its agent was started and has been given nothing since: booting,
+        /// or resumed and waiting, before Temple has settled it to idle.
+        case starting
     }
 
     /// The CLI's own session id; nil while a new Codex session has none yet

@@ -118,7 +118,7 @@ final class ControlServiceTests: XCTestCase {
         XCTAssertNotNil(app.openSessions.openTab(forSessionID: quietID))
         let forced = await ask(app, ControlRequest(.sessionsClose, id: quietID, force: true))
         XCTAssertNil(forced.error)
-        XCTAssertEqual(forced.session?.state, .running, "it says what it closed")
+        XCTAssertEqual(forced.session?.state, .starting, "it says what it closed: booted, given nothing")
     }
 
     func testGetGivesTheResumeCommand() async throws {
@@ -250,27 +250,37 @@ final class ControlServiceTests: XCTestCase {
         let source = LocalSessionSource(stores: [ClaudeSessionStore(root: store)], monitorChanges: false)
         let hosts = HostRegistry(entries: [.init(source: source, launcher: LocalHostLauncher(folderEvidence: { _ in .exists }))])
         let app = model(db, hosts: hosts)
-        app.overlay.titleFlushDelay = 60
         let server = try ControlServer.start(at: ControlSocket.url(in: root)) { request, commit in
             await app.handleControl(request, commit: commit)
         }.get()
         defer { server.stop() }
 
+        // Resumed and given nothing to do: starting, not "running".
         let first = try await runBuiltCLI(["sessions", "open", id])
-        XCTAssertTrue(first.hasPrefix("Opened \(id) · \"fix coredns spread\" · "), first)
-        XCTAssertTrue(first.contains("\nasks:      \"Want me to run it?\""), first)
+        XCTAssertTrue(first.hasPrefix("Opened \(id) · \"fix coredns spread\" · starting, on screen · last active "), first)
+        XCTAssertTrue(first.contains("\nasks: \"Want me to run it?\""), first)
         let tab = try XCTUnwrap(app.openSessions.openTab(for: key))
+        XCTAssertEqual(tab.activity, .running, "the app's own reading is unchanged")
         let surface = try XCTUnwrap(tab.surface as? FakeTerminalSurface)
-        surface.simulateTitle("need user response")
-        tab.activity = .idle
 
+        // A title the terminal is given becomes the stored title once kept,
+        // as the sidebar shows it: the command line reports that name.
+        surface.simulateTitle("need user response")
+        app.overlay.flushPendingTitles()
+        let kept = await ask(app, ControlRequest(.sessionsGet, id: id))
+        XCTAssertEqual(kept.session?.title, "need user response")
+        XCTAssertNil(kept.session?.terminalTitle)
+        XCTAssertEqual(kept.session?.state, .starting)
+
+        // A renamed session keeps its name, and the terminal's title is apart.
+        try db.setCustomName("fix coredns spread", sessionID: id, host: .local)
         let opened = try await runBuiltCLI(["sessions", "open", id, "--json"])
         let got = try await runBuiltCLI(["sessions", "get", id, "--json"])
         XCTAssertEqual(opened, got)
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(got.utf8)) as? [String: Any])
         XCTAssertEqual(fields["title"] as? String, "fix coredns spread")
         XCTAssertEqual(fields["terminal_title"] as? String, "need user response")
-        XCTAssertEqual(fields["state"] as? String, "idle")
+        XCTAssertEqual(fields["state"] as? String, "starting")
         XCTAssertEqual(fields["last_active"] as? String, turnDate)
         XCTAssertEqual(fields["last_question"] as? String, "Want me to run it?")
         XCTAssertEqual(fields["resumeCommand"] as? [String], ["claude", "--resume", id])
@@ -278,7 +288,8 @@ final class ControlServiceTests: XCTestCase {
 
         let fetched = try await runBuiltCLI(["sessions", "get", id])
         XCTAssertTrue(fetched.contains("terminal:    need user response"), fetched)
-        XCTAssertTrue(fetched.contains("state:       idle, on screen"), fetched)
+        XCTAssertTrue(fetched.contains("state:       starting, on screen"), fetched)
+        XCTAssertTrue(fetched.contains("asks:        \"Want me to run it?\""), fetched)
         // The CLI's process can have a different locale from XCTest.
         let activityLabel = "last active:"
         let activityLine = try XCTUnwrap(fetched.split(separator: "\n").first { $0.hasPrefix(activityLabel) })
@@ -290,11 +301,45 @@ final class ControlServiceTests: XCTestCase {
         XCTAssertEqual(listed.sessions?.first?.title, "fix coredns spread")
         XCTAssertEqual(searched.sessions?.first?.title, "fix coredns spread")
 
-        try db.setCustomName("My deployment session", sessionID: id, host: .local)
         surface.simulateTitle("claude: project")
-        let renamed = await ask(app, ControlRequest(.sessionsGet, id: id))
-        XCTAssertEqual(renamed.session?.title, "My deployment session")
-        XCTAssertNil(renamed.session?.terminalTitle)
+        let placeholder = await ask(app, ControlRequest(.sessionsGet, id: id))
+        XCTAssertEqual(placeholder.session?.title, "fix coredns spread")
+        XCTAssertNil(placeholder.session?.terminalTitle)
+
+        // Input since the spawn is work given: running again.
+        surface.simulateSubmitInput()
+        let working = await ask(app, ControlRequest(.sessionsGet, id: id))
+        XCTAssertEqual(working.session?.state, .running)
+    }
+
+    func testActivityFromTheSpawnAloneIsNotReportedAsTheConversations() async throws {
+        let host = HostID(rawValue: "box")
+        let id = "no-transcript"
+        let before = Date(timeIntervalSince1970: 1_790_000_000)
+        let hosts = HostRegistry(entries: Fixture.hostsWithoutFolderEvidence().entries + [
+            .init(source: FakeHostSource(host: host), launcher: FakeRemoteHost(host.rawValue)),
+        ])
+        let db = try TempleDB.inMemory()
+        Fixture.join([Fixture.row(id, project: "/p", title: "Old session", updated: before.timeIntervalSince1970,
+                                  host: host)], to: db)
+        let app = model(db, hosts: hosts)
+        let key = SessionKey(id: id, host: host)
+
+        // No transcript to read, and the open's spawn moved Temple's clock:
+        // neither open nor get calls that the conversation's activity.
+        let opened = await ask(app, ControlRequest(.sessionsOpen, id: id, host: host.rawValue))
+        XCTAssertNotNil(opened.session)
+        XCTAssertNil(opened.session?.lastActive)
+        XCTAssertGreaterThan(try XCTUnwrap(app.overlay.rows[key]?.lastActiveAt), before)
+        let got = await ask(app, ControlRequest(.sessionsGet, id: id, host: host.rawValue))
+        XCTAssertEqual(got.session, opened.session)
+
+        // Work given since: the clock is the session's activity again.
+        let surface = try XCTUnwrap(app.openSessions.openTab(for: key)?.surface as? FakeTerminalSurface)
+        surface.simulateSubmitInput()
+        let working = await ask(app, ControlRequest(.sessionsGet, id: id, host: host.rawValue))
+        XCTAssertEqual(working.session?.state, .running)
+        XCTAssertEqual(working.session?.lastActive, app.overlay.rows[key]?.lastActiveAt)
     }
 
     func testOpenWaitsForTheNamedHostsTabState() async throws {
@@ -311,7 +356,7 @@ final class ControlServiceTests: XCTestCase {
         let app = model(db, hosts: hosts)
 
         let opened = await ask(app, ControlRequest(.sessionsOpen, id: id, host: host.rawValue))
-        XCTAssertEqual(opened.session?.state, .running)
+        XCTAssertEqual(opened.session?.state, .starting)
         XCTAssertEqual(opened.session?.title, "Host copy")
         XCTAssertEqual(opened.session?.host, host.rawValue)
         XCTAssertNil(opened.session?.lastQuestion, "a host that cannot supply a tail still opens")

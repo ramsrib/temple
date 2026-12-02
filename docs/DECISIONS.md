@@ -1886,15 +1886,23 @@ a development build. It takes no other word or flag.
   restores it without opening a tab, and `open` must never succeed without a
   tab to show for it.
 - **`open` and `get` share the same session details.** The name comes from the
-  durable row even before sidebar presentation. Live JSON carries a different
-  non-placeholder terminal title as `terminal_title`. `last_active` prefers a
-  conversation timestamp over Temple's activity clock, which moves when a tab
-  starts. Antigravity supplies the timestamp from its conversation summary.
-  For Claude and Codex, the owning host can supply the last assistant
-  message's closing question from a bounded transcript tail whose file
-  signature matches the identity check. After the open action commits,
-  preparation and the optional read have a shared two-second observation
-  window.
+  durable row even before sidebar presentation, resolved for the command line
+  only (`Session.commandLineTitle`: the app's own names are unchanged). The
+  stored title follows the agent's terminal title, so `terminal_title` shows
+  only a current title that differs from the name, a rename's above all.
+  `last_active` prefers a conversation timestamp, capped at the file's
+  modification time, over Temple's activity clock, which moves when a tab
+  starts: without a transcript time it is left out while the tab's agent
+  has been given nothing since its spawn, whose touch is not conversation.
+  Antigravity supplies the timestamp from its conversation summary. For
+  Claude and Codex, the owning host can supply the closing question of the
+  conversation's last turn, when that turn is the assistant's, from a bounded
+  transcript tail whose file signature matches the identity check. A running
+  tab whose agent has been given nothing since its spawn started it reports
+  `starting` (`givenNothingSinceSpawn`), not `idle`: a local close still
+  refuses it as working (`isAtRestNow` is for hosts), and the command line
+  must not call idle what its own close calls working. Reporting only. After the open action commits, preparation and the optional
+  read have a shared two-second observation window.
 - **Every command is an action the app already has, with the app's guards.**
   `close` on a running agent asks in the app; the command line cannot ask,
   so it refuses and names `--force`. A verb with no app equivalent does not

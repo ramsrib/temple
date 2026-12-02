@@ -214,12 +214,14 @@ final class TempleCLITests: XCTestCase {
 
         let now = lastActive.addingTimeInterval(5 * 86_400)
         let formatter = RelativeDateTimeFormatter()
-        formatter.dateTimeStyle = .numeric
+        formatter.dateTimeStyle = .named
         let relative = formatter.localizedString(for: lastActive, relativeTo: now)
         XCTAssertEqual(Output.opened(session, now: now), """
             Opened abc · "fix coredns spread" · idle, on screen · last active \(relative)
-            asks:      "Want me to run it?"
+            asks: "Want me to run it?"
             """)
+        // A stamp from a clock ahead of this Mac's is now, not the future.
+        XCTAssertEqual(Output.relative(now.addingTimeInterval(2), now: now), formatter.localizedString(for: now, relativeTo: now))
         XCTAssertTrue(Output.session(session, now: now).contains("terminal:    need user response"))
         XCTAssertTrue(Output.session(session, now: now).contains("last active: \(relative)"))
     }

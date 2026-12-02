@@ -196,11 +196,21 @@ public enum ArgumentParser {
                                  (default: this Mac)
               --json             Machine-readable output
 
-            get --json and open --json report the same fields.
-            title is the session name. terminal is a title set by the program.
-            state describes what the tab is doing now.
-            asks is the last assistant message's closing question, if any.
-            You may already have replied to that question.
+            What get and open report (--json key in brackets):
+              title [title]      The session's name, as the sidebar shows it: the
+                                 name you gave it, else the last title its agent set
+              terminal [terminal_title]
+                                 The tab's terminal title, when it differs from the
+                                 name (as for a session you renamed)
+              state [state]      What the tab is doing now: running, idle,
+                                 starting (just started, given nothing yet),
+                                 attention (it wants you), restored (not
+                                 started yet) or exited
+              last active [last_active]
+                                 When the conversation last moved
+              asks [last_question]
+                                 The question the agent's last message ended on,
+                                 while nobody has answered it yet
             """
         case .history:
             return """

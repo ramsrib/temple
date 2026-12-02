@@ -152,13 +152,14 @@ extension AppModel {
     }
 
     /// `atRest`: the close decided it at rest before applying that (its
-    /// answer says what the close found).
+    /// answer says what the close found). An agent given nothing since its
+    /// spawn started it is `starting`, not "running" while it boots.
     func controlSession(_ tab: SessionTab, atRest: Bool = false) -> ControlSession {
         let state: ControlSession.State
         switch (tab.hasSurface, tab.activity) {
         case (_, .exited): state = .exited
         case (false, _): state = .restored
-        case (true, .running): state = atRest ? .idle : .running
+        case (true, .running): state = atRest ? .idle : openSessions.givenNothingSinceSpawn(tab) ? .starting : .running
         case (true, .idle): state = .idle
         case (true, .needsAttention): state = .attention
         }
@@ -183,13 +184,18 @@ extension AppModel {
     }
 
     private func controlTitle(_ tab: SessionTab, row: Session?) -> String {
-        if let title = row?.namedTitle { return title }
+        if let title = row?.commandLineTitle { return title }
         return tab.agent.isPlaceholderTitle(tab.title, directory: tab.projectPath) ? Session.untitled : tab.title
     }
 
     /// Open and get report the same detail. A slow host may leave a tab in
     /// preparation, or fail to return a transcript. Neither delays the reply
     /// past the short observation window.
+    ///
+    /// Without a time from the transcript, `lastActive` is Temple's activity
+    /// clock, unless the tab's agent has been given nothing since its spawn:
+    /// that spawn (an open's included) moved the clock, and it says nothing
+    /// about the conversation, so the field is left out.
     private func controlDetail(_ tab: SessionTab, key: SessionKey, waitForLaunch: Bool = false,
                                locatedTranscript: TranscriptLocator? = nil) async -> ControlSession? {
         let deadline = ContinuousClock.now + .seconds(2)
@@ -217,7 +223,8 @@ extension AppModel {
                     lastActive = check.summary?.lastEntryAt
                 } else {
                     let tail = await source.transcriptTail(candidate, agent: agent, matching: check.signature)
-                    lastActive = tail?.lastActive
+                    // A stamp from a clock ahead of the file's is no later than the file.
+                    lastActive = tail?.lastActive.map { min($0, check.signature.modifiedAt) }
                     lastQuestion = tail?.lastQuestion
                 }
             }
@@ -233,7 +240,8 @@ extension AppModel {
         let argv = resumeArgv(for: tab)
         session.resumeCommand = argv.isEmpty ? nil : argv
         if let transcript, transcript.host.isLocal { session.transcript = transcript.path }
-        session.lastActive = lastActive ?? controlRow(key)?.state.lastActiveAt
+        session.lastActive = lastActive
+            ?? (openSessions.givenNothingSinceSpawn(tab) ? nil : controlRow(key)?.state.lastActiveAt)
         session.lastQuestion = lastQuestion
         return session
     }
@@ -248,7 +256,7 @@ extension AppModel {
         let needle = term.lowercased()
         ranked += tabs.filter { tab in
             let row = tab.sessionKey.flatMap(controlRow)
-            return row?.namedTitle == nil && !rankedIDs.contains(tab.id)
+            return row?.commandLineTitle == nil && !rankedIDs.contains(tab.id)
                 && controlTitle(tab, row: row).lowercased().contains(needle)
         }
         return ranked
