@@ -203,7 +203,9 @@ enum RemoteTranscripts {
       else printf 'unreadable\tthe file cannot be examined\n'; exit 0; fi
     }
     stamp
-    head -c "$hb" -- "$f" > "$t" 2>/dev/null || { printf 'unreadable\tthe file cannot be read\n'; exit 0; }
+    if [ "$hb" -gt 0 ]; then
+      head -c "$hb" -- "$f" > "$t" 2>/dev/null || { printf 'unreadable\tthe file cannot be read\n'; exit 0; }
+    fi
     frame head "transcript bytes"
     tb=0
     if [ "$facts" = 2 ]; then tb=$w
