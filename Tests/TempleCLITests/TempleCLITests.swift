@@ -246,13 +246,13 @@ final class TempleCLITests: XCTestCase {
 
     /// Enum values in `--json` are snake_case too, and these are all of them.
     func testEveryJSONEnumValueIsSnakeCase() async throws {
-        let states: [ControlSession.State] = [.running, .idle, .starting, .attention, .restored, .exited]
+        let states: [ControlSession.State] = [.running, .idle, .starting, .attention, .restored, .exited, .unknown]
         let sessions = states.map { ControlSession(id: $0.rawValue, cli: .claude, project: "/p", title: "t", state: $0,
                                                    focused: false) }
         _ = await run(["sessions", "ls", "--json"], answer: ControlResponse(sessions: sessions))
         let listed = try XCTUnwrap(JSONSerialization.jsonObject(with: Data((out.last ?? "").utf8)) as? [[String: Any]])
         XCTAssertEqual(listed.compactMap { $0["state"] as? String },
-                       ["running", "idle", "starting", "attention", "restored", "exited"])
+                       ["running", "idle", "starting", "attention", "restored", "exited", "unknown"])
         XCTAssertEqual(Agent.allCases.map { Output.json($0) }, ["\"claude\"", "\"codex\"", "\"antigravity\""])
         let statuses: [HistoryEntry.Status] = [.inTemple, .archived, .outside, .conflict]
         XCTAssertEqual(statuses.map { Output.json($0) }, ["\"in_temple\"", "\"archived\"", "\"outside\"", "\"conflict\""])

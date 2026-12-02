@@ -202,6 +202,45 @@ final class ControlSocketTests: XCTestCase {
         }
     }
 
+    /// Protocol 3: version 2 could not decode `starting`, so a command that
+    /// speaks 2 is refused, not handed a reply it fails on.
+    func testProtocolThreeRefusesAVersionTwoCommand() throws {
+        XCTAssertEqual(ControlProtocol.version, 3)
+        let server = try serve { _ in XCTFail("a version-2 request must not reach the handler"); return ControlResponse() }
+        defer { server.stop() }
+        var request = ControlRequest(.sessionsList)
+        request.version = 2
+        let response = try ControlClient.send(request, socket: socket, timeout: 5)
+        XCTAssertEqual(response.error?.code, .invalid)
+        XCTAssertTrue(response.error?.message.contains("speaks protocol 2 and Temple speaks 3") == true,
+                      response.error?.message ?? "")
+    }
+
+    /// One session in a state this build does not know must not fail the
+    /// whole reply: it reads as `unknown`, and the rest is intact.
+    func testAnUnknownStateDecodesAsUnknown() throws {
+        let reply = Data("""
+            {"version":\(ControlProtocol.version),"sessions":[
+              {"id":"a","host":"","cli":"claude","project":"/p","title":"t","state":"pondering","focused":false},
+              {"id":"b","host":"","cli":"claude","project":"/p","title":"u","state":"idle","focused":true}]}
+            """.utf8)
+        let response = try JSONDecoder().decode(ControlResponse.self, from: reply)
+        XCTAssertEqual(response.sessions?.map(\.state), [.unknown, .idle])
+    }
+
+    /// The socket's names are fixed in `ControlSession.CodingKeys`, apart
+    /// from the snake_case the command line prints.
+    func testTheSocketKeepsItsOwnWireNames() throws {
+        let session = ControlSession(id: "a", cli: .claude, project: "/p", title: "t", state: .starting, focused: true,
+                                     resumeCommand: ["claude"], transcript: "/t", terminalTitle: "x",
+                                     lastActive: Date(timeIntervalSince1970: 0), lastQuestion: "q?")
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(session)) as? [String: Any])
+        XCTAssertEqual(Set(object.keys), ["id", "host", "cli", "project", "title", "state", "focused", "resumeCommand",
+                                          "transcript", "terminalTitle", "lastActive", "lastQuestion"])
+        XCTAssertEqual(object["state"] as? String, "starting")
+        XCTAssertEqual(try JSONDecoder().decode(ControlSession.self, from: JSONEncoder().encode(session)), session)
+    }
+
     func testAnotherProtocolIsRefusedNotGuessedAt() throws {
         let server = try serve { _ in XCTFail("another version must not reach the handler"); return ControlResponse() }
         defer { server.stop() }

@@ -8,7 +8,10 @@ public enum ControlProtocol {
     /// Bumped only for a change an older peer would misread. A newer request
     /// is refused rather than half understood. 2: a session is its id on a
     /// host (ADR-041): requests may name the host, and sessions say theirs.
-    public static let version = 2
+    /// 3: a session's state can be `starting`, which a version-2 command
+    /// cannot decode, and sessions carry `terminalTitle`, `lastActive` and
+    /// `lastQuestion`.
+    public static let version = 3
     /// The socket file's name in the state directory.
     public static let socketName = "control.sock"
     /// A request or a response larger than this is not one of ours.
@@ -75,6 +78,13 @@ public struct ControlSession: Codable, Equatable, Sendable {
         /// Its agent was started and has been given nothing since: booting,
         /// or resumed and waiting, before Temple has settled it to idle.
         case starting
+        /// A state this build does not know, from a newer Temple: one
+        /// session's unknown state must not fail a whole reply.
+        case unknown
+
+        public init(from decoder: any Decoder) throws {
+            self = State(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+        }
     }
 
     /// The CLI's own session id; nil while a new Codex session has none yet
@@ -104,9 +114,13 @@ public struct ControlSession: Codable, Equatable, Sendable {
         self.terminalTitle = terminalTitle; self.lastActive = lastActive; self.lastQuestion = lastQuestion
     }
 
+    /// The socket's wire names, spelled out so that renaming a property
+    /// never changes the protocol. The command line's `--json` derives its
+    /// snake_case names from these (`Output.json`).
     private enum CodingKeys: String, CodingKey {
-        case id, host, cli, project, title, state, focused, resumeCommand, transcript
-        case terminalTitle, lastActive, lastQuestion
+        case id = "id", host = "host", cli = "cli", project = "project", title = "title", state = "state"
+        case focused = "focused", resumeCommand = "resumeCommand", transcript = "transcript"
+        case terminalTitle = "terminalTitle", lastActive = "lastActive", lastQuestion = "lastQuestion"
     }
 
     /// A pending session says `"id": null` rather than leaving the key out,
