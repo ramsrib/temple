@@ -243,12 +243,20 @@ public struct CodexFormat: TranscriptFormat {
         text.hasPrefix("<") || text.hasPrefix(agentsInstructionsPrefix)
     }
 
+    /// Codex's tool calls, which end a turn's prose as Claude's `tool_use` does.
+    static let toolCallItems: Set<String> = ["function_call", "custom_tool_call", "local_shell_call", "web_search_call"]
+
     public func conversationTail(_ bytes: Data, startsAtBeginning: Bool) -> TranscriptTail? {
         TranscriptTail.jsonLines(bytes, startsAtBeginning: startsAtBeginning) { record in
-            guard let item = record["payload"] as? [String: Any],
-                  let text = Self.text(from: item, allBlocks: true) else { return nil }
+            guard let item = record["payload"] as? [String: Any] else { return nil }
+            let timestamp = record["timestamp"] as? String
+            let kind = (record["type"] as? String, item["type"] as? String)
+            if kind.0 == "response_item", let type = kind.1, Self.toolCallItems.contains(type) {
+                return (true, nil, timestamp)
+            }
+            guard let text = Self.text(from: item, allBlocks: true) else { return nil }
             let assistant: Bool
-            switch (record["type"] as? String, item["type"] as? String) {
+            switch kind {
             case ("event_msg", "agent_message"): assistant = true
             case ("event_msg", "user_message"): assistant = false
             case ("response_item", "message"):
@@ -258,7 +266,7 @@ public struct CodexFormat: TranscriptFormat {
             default: return nil
             }
             guard assistant || !text.allSatisfy(\.isWhitespace) else { return nil }
-            return (assistant, text, record["timestamp"] as? String)
+            return (assistant, text, timestamp)
         }
     }
 

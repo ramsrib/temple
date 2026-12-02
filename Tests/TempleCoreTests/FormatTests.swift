@@ -23,16 +23,38 @@ final class FormatTests: XCTestCase {
     private func locator(_ path: String) -> TranscriptLocator { TranscriptLocator(host: HostID(rawValue: "box"), path: path) }
 
     func testClaudeTailUsesLastAssistantSentenceAndConversationTimestamp() throws {
-        let input = Data("""
+        let question = """
             partial line
+            {"type":"user","timestamp":"2026-09-30T10:00:00Z","message":{"content":"Check the rollout."}}
             {"type":"assistant","timestamp":"2026-10-01T10:00:00Z","message":{"content":[{"type":"text","text":"I checked the rollout."},{"type":"text","text":"The command is ready. Want me to run it?"}]}}
-            {"type":"user","timestamp":"2026-10-02T10:00:00Z","message":{"content":"I'll run it myself."}}
             {"type":"assistant","isSidechain":true,"timestamp":"2026-10-03T10:00:00Z","message":{"content":"Unrelated question?"}}
+            {"type":"user","timestamp":"2026-10-04T10:00:00Z","message":{"content":[{"type":"tool_result","content":"Is this a question?"}]}}
             {"type":"system","timestamp":"2026-10-06T10:00:00Z"}
-            """.utf8)
-        let tail = try XCTUnwrap(claude.conversationTail(input, startsAtBeginning: false))
+            """
+        let tail = try XCTUnwrap(claude.conversationTail(Data(question.utf8), startsAtBeginning: false))
         XCTAssertEqual(tail.lastQuestion, "Want me to run it?")
-        XCTAssertEqual(tail.lastActive, TranscriptText.parseDate("2026-10-02T10:00:00Z"))
+        XCTAssertEqual(tail.lastActive, TranscriptText.parseDate("2026-10-01T10:00:00Z"))
+
+        // Once someone has answered, the session is no longer asking.
+        let answered = question + "\n" + #"{"type":"user","timestamp":"2026-10-07T10:00:00Z","message":{"content":"I'll run it myself."}}"#
+        let replied = try XCTUnwrap(claude.conversationTail(Data(answered.utf8), startsAtBeginning: false))
+        XCTAssertNil(replied.lastQuestion)
+        XCTAssertEqual(replied.lastActive, TranscriptText.parseDate("2026-10-07T10:00:00Z"))
+    }
+
+    func testCodexReplyOrToolCallAfterAQuestionLeavesNoQuestion() {
+        let asked = #"{"type":"event_msg","timestamp":"2026-10-01T10:00:00Z","payload":{"type":"agent_message","message":"Should I run the migration?"}}"#
+        let answer = #"{"type":"event_msg","timestamp":"2026-10-01T10:01:00Z","payload":{"type":"user_message","message":"yes"}}"#
+        let call = #"{"type":"response_item","timestamp":"2026-10-01T10:02:00Z","payload":{"type":"function_call","name":"shell","arguments":"{}","call_id":"c1"}}"#
+        let output = #"{"type":"response_item","timestamp":"2026-10-01T10:03:00Z","payload":{"type":"function_call_output","call_id":"c1","output":"done?"}}"#
+        func tail(_ lines: [String]) -> TranscriptTail? {
+            codex.conversationTail(Data(lines.joined(separator: "\n").utf8), startsAtBeginning: true)
+        }
+        XCTAssertEqual(tail([asked])?.lastQuestion, "Should I run the migration?")
+        XCTAssertNil(tail([asked, answer])?.lastQuestion)
+        XCTAssertNil(tail([asked, answer, call, output])?.lastQuestion)
+        XCTAssertNil(tail([asked, call])?.lastQuestion, "a tool call after the question supersedes it")
+        XCTAssertEqual(tail([asked, answer, call, output])?.lastActive, TranscriptText.parseDate("2026-10-01T10:02:00Z"))
     }
 
     func testCodexTailUsesLastAssistantTextInBothRolloutShapes() {

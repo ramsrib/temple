@@ -2,7 +2,8 @@ import Foundation
 import NaturalLanguage
 
 /// Conversation details from the end of a transcript. Startup and bookkeeping
-/// records are not conversation activity.
+/// records are not conversation activity. `lastQuestion` is set only when the
+/// last turn is the assistant's and ends on a question.
 public struct TranscriptTail: Sendable, Equatable {
     public static let window = 256 * 1024
     public let lastActive: Date?
@@ -17,15 +18,17 @@ public struct TranscriptTail: Sendable, Equatable {
         let lines = bytes.split(separator: 0x0a, omittingEmptySubsequences: false)
         let complete = startsAtBeginning ? lines[...] : lines.dropFirst()
         var lastActive: Date?
-        var lastAssistant: String?
+        var latest: Message?
         for line in complete.reversed() where !line.isEmpty {
             guard let record = TranscriptText.jsonObject(line), let turn = message(record) else { continue }
-            if lastActive == nil { lastActive = TranscriptText.parseDate(turn.timestamp) }
-            // A tool-only assistant message still supersedes older prose.
-            if lastAssistant == nil && turn.assistant { lastAssistant = turn.text ?? "" }
-            if lastActive != nil && lastAssistant != nil { break }
+            if latest == nil { latest = turn }
+            lastActive = TranscriptText.parseDate(turn.timestamp)
+            if lastActive != nil { break }
         }
-        return Self(lastActive: lastActive, lastQuestion: lastAssistant.flatMap(question))
+        // Only the conversation's last turn can be asking. A reply, or a
+        // tool call after the question, means it is no longer waiting.
+        let question = latest.flatMap { $0.assistant ? $0.text.flatMap(question) : nil }
+        return Self(lastActive: lastActive, lastQuestion: question)
     }
 
     private static func question(in text: String) -> String? {
