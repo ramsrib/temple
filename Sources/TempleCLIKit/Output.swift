@@ -12,8 +12,8 @@ public struct HistoryEntry: Codable, Equatable, Sendable {
     public var project: String?
     public var title: String
     public var updatedAt: Date?
-    /// History's status column: in-temple, archived, outside or conflict.
-    public var status: String
+    /// Where it stands, as History's status column says it.
+    public var status: Status
     public var resumeCommand: [String]?
     public var transcript: String?
     public var transcriptMissing: Bool?
@@ -26,13 +26,33 @@ public struct HistoryEntry: Codable, Equatable, Sendable {
         project = row.project?.path
         title = row.member?.commandLineTitle ?? row.title
         updatedAt = row.updatedAt == .distantPast ? nil : row.updatedAt
-        status = row.standingName
+        status = Status(row.standing)
         if detail {
             resumeCommand = row.resumeArgv.isEmpty ? nil : row.resumeArgv
             transcript = row.localURL?.path
             transcriptMissing = row.transcriptMissing
             folderMissing = row.folderMissing
         }
+    }
+}
+
+public extension HistoryEntry {
+    /// JSON says the snake_case raw value; the table keeps History's
+    /// own wording (`label`).
+    enum Status: String, Codable, Sendable {
+        case inTemple = "in_temple", archived, outside, conflict
+
+        init(_ standing: HistoryStanding) {
+            switch standing {
+            case .inTemple: self = .inTemple
+            case .archived: self = .archived
+            case .outside: self = .outside
+            case .conflict: self = .conflict
+            }
+        }
+
+        /// The status column's word: "in-temple" for `inTemple`.
+        var label: String { self == .inTemple ? "in-temple" : rawValue }
     }
 }
 
@@ -157,7 +177,7 @@ enum Output {
         let hosts = entries.contains { !$0.host.isEmpty }
         return table(["ID"] + (hosts ? ["HOST"] : []) + ["CLI", "UPDATED", "STATUS", "PROJECT", "TITLE"], entries.map { entry in
             (marker: false, cells: [entry.id] + (hosts ? [hostName(entry.host)] : [])
-                + [entry.cli?.rawValue ?? "-", date(entry.updatedAt), entry.status, projectName(entry.project), entry.title])
+                + [entry.cli?.rawValue ?? "-", date(entry.updatedAt), entry.status.label, projectName(entry.project), entry.title])
         }, markers: false)
     }
 
@@ -172,7 +192,7 @@ enum Output {
             ("project", entry.project),
             ("title", entry.title),
             ("updated", date(entry.updatedAt)),
-            ("status", entry.status + (conditions.isEmpty ? "" : " (\(conditions.joined(separator: ", ")))")),
+            ("status", entry.status.label + (conditions.isEmpty ? "" : " (\(conditions.joined(separator: ", ")))")),
             ("resume", command(entry.resumeCommand)),
             ("transcript", entry.transcript),
         ])
