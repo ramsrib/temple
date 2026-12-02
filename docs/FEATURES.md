@@ -512,6 +512,17 @@ it. What follows appears for an enabled host only.
   reboot the missing tmux server leaves Temple unable to tell: the tab
   stays disconnected with Reconnect and Resume anyway, never resumed on
   its own.
+- **A new tab gets the host's environment as it is now.** Each new tab on a
+  host starts with what your login shell there exports at that moment, not
+  what Temple's tmux server on the host started with, so a variable you
+  change on the host (a new `CLAUDE_CODE_OAUTH_TOKEN` after the old one was
+  revoked, say) reaches the next tab you open. A tab already running keeps
+  the environment it started with, as any program does. To give it the new
+  one, close it with **Stop**, not Detach, and open the session again: it
+  resumes from its transcript, and anything it was running in the
+  background ends. Claude Code's `/restart` doesn't help, because it
+  relaunches with the old environment. If the login shell takes more than
+  about five seconds to answer, the tab gets the environment ssh gives it.
 - **Working and waiting.** An agent on a host is working while it is busy
   with a task and waiting otherwise; only a working one is ever asked about.
 - **Closing a tab** means what it means locally: closing a tab whose agent

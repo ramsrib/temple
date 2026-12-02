@@ -578,6 +578,16 @@ the tab's as it is at that moment. A login shell that does not answer
 within the budget, or exports a set `sh` cannot read back, leaves the tab
 with ssh's environment; a `fallback` plan does not ask again.
 
+This reaches new tabs only. A running pane's environment is its process's
+own copy, and nothing outside the process (tmux, Temple, a `/login` in
+another session) can change it. Claude Code's `/restart` doesn't help
+either: it relaunches as `claude --resume <id>` with a copy of its own
+`process.env` (read in 2.1.333, where the command is behind a feature
+flag), so a revoked token comes back with it. A tab started with a stale
+variable has to be stopped and resumed (Stop, then open the session
+again), which ends whatever it runs in the background. A one-step Restart
+on a host session is task 339281ee.
+
 `new-session` without `-A`: a fresh handle has no session on the host, and
 if one is there anyway (a handle reused by mistake), "duplicate session" is
 a loud `failed tmux`, not a silent attach to something Temple did not start.

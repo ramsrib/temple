@@ -2091,7 +2091,7 @@ needing a grant. Two reasons against, from review:
 ---
 
 ## ADR-036 — Sessions on another machine, through the user's own ssh
-**Date:** 2026-10-16 · **Status:** Accepted; amends ADR-010, ADR-029 and ADR-034; revised 2026-10-18 (close a wrong link as any tab, with no undo; Discard never stops; Remove asks; the launch notice after a quit); shipped in v0.6.0; revised 2026-10-26 after the remote audit (a restored chip's close asks; an archived active tab restores inert; the command line's open reconnects; notices take turns; ⌘T keeps the tmux rule; a failed connection is reattached on Temple's own). Detail, review history and the as-built notes: [designs/remote-ssh.md](./designs/remote-ssh.md)
+**Date:** 2026-10-16 · **Status:** Accepted; amends ADR-010, ADR-029 and ADR-034; revised 2026-10-18 (close a wrong link as any tab, with no undo; Discard never stops; Remove asks; the launch notice after a quit); shipped in v0.6.0; revised 2026-10-26 after the remote audit (a restored chip's close asks; an archived active tab restores inert; the command line's open reconnects; notices take turns; ⌘T keeps the tmux rule; a failed connection is reattached on Temple's own); revised 2026-12-01 (a new tab takes the host's environment as it is now). Detail, review history and the as-built notes: [designs/remote-ssh.md](./designs/remote-ssh.md)
 
 The owner's goal, verbatim: "I have a remote machine that runs Claude and
 Codex. I want to connect to it and run from that machine." What matters is
@@ -2134,6 +2134,20 @@ rows ("Removing remote", below).
   environment is cached in memory per connection and never persisted;
   what a pane actually ran with (its config root, its Codex home) is run
   evidence and is persisted with the run.
+- **A new tab takes the host's environment as it is now** (revised
+  2026-12-01). tmux gives a pane its server's global environment, a copy
+  of whatever the server started with, possibly weeks earlier; a revoked
+  `CLAUDE_CODE_OAUTH_TOKEN` exported by a host's `.zshenv` reached every
+  new tab that way. So each creation asks the login shell for all its
+  exports (the same bounded query), applies them to the tmux client
+  (keeping the launch's PATH), sets `update-environment '*'` and unsets
+  every global name in the queue before `new-session`: a new pane has
+  exactly the creating client's environment. A login shell that does not
+  answer in time leaves the tab with ssh's environment. Rejected:
+  restarting Temple's tmux server (it would end every running session),
+  and refreshing a list of known names (it misses the next variable). A
+  running pane keeps its environment; nothing outside a process can
+  change it, so a tab started with a stale value is stopped and resumed.
 - **The keep-alive is a hidden tmux server of Temple's own, `tmux -L
   temple`.** tmux 3.2 or newer; configured in the same command queue that
   creates the session, with `-f /dev/null`: no status line, no prefix,
