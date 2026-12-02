@@ -869,9 +869,8 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     /// host. No input reached the terminal, no title brought it back from
     /// rest, and the spawn was no reattach to a run already going. A resumed
     /// agent boots into running and holds it until the settle timer; the
-    /// command line calls it `starting`, and does not take the spawn's touch
-    /// of the activity clock for conversation. Reporting only: the close and
-    /// quit gates keep their own rules.
+    /// command line calls it `starting`. Reporting only: the close and quit
+    /// gates keep their own rules.
     public func givenNothingSinceSpawn(_ tab: SessionTab) -> Bool {
         tab.kind == .session && tab.hasSurface
             && !activeSinceSpawn.contains(tab.id) && !inputSinceSpawn.contains(tab.id)

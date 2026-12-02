@@ -243,40 +243,64 @@ public struct CodexFormat: TranscriptFormat {
         text.hasPrefix("<") || text.hasPrefix(agentsInstructionsPrefix)
     }
 
-    /// Codex's tool calls, which end a turn's prose as Claude's `tool_use` does.
-    static let toolCallItems: Set<String> = ["function_call", "custom_tool_call", "local_shell_call", "web_search_call"]
+    /// Records Codex writes around turns: none of them is conversation. A
+    /// kind not listed here is `.other` (`TranscriptTail`).
+    static let bookkeepingRecords: Set<String> = ["session_meta", "turn_context", "token_usage_record", "world_state"]
+    static let bookkeepingEvents: Set<String> = [
+        "token_count", "task_started", "task_complete", "item_started", "item_completed",
+        "thread_settings_applied", "agent_reasoning", "agent_reasoning_section_break",
+    ]
+    static let bookkeepingItems: Set<String> = ["additional_tools", "configuration_update"]
+    /// Tool calls and their results: turns, with no closing prose.
+    static let toolItems: Set<String> = [
+        "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output",
+        "local_shell_call", "local_shell_call_output", "web_search_call",
+    ]
 
     public func conversationTail(_ bytes: Data, startsAtBeginning: Bool) -> TranscriptTail? {
         TranscriptTail.jsonLines(bytes, startsAtBeginning: startsAtBeginning) { record in
-            guard let item = record["payload"] as? [String: Any] else { return nil }
+            guard let type = record["type"] as? String else { return .other }
+            if Self.bookkeepingRecords.contains(type) { return .bookkeeping }
+            guard let item = record["payload"] as? [String: Any], let kind = item["type"] as? String else { return .other }
             let timestamp = record["timestamp"] as? String
-            let kind = (record["type"] as? String, item["type"] as? String)
-            if kind.0 == "response_item", let type = kind.1, Self.toolCallItems.contains(type) {
-                return (true, nil, timestamp)
-            }
-            guard let text = Self.text(from: item, allBlocks: true) else { return nil }
-            let assistant: Bool
-            switch kind {
-            case ("event_msg", "agent_message"): assistant = true
-            case ("event_msg", "user_message"): assistant = false
+            switch (type, kind) {
+            case ("event_msg", _) where Self.bookkeepingEvents.contains(kind): return .bookkeeping
+            case ("response_item", _) where Self.bookkeepingItems.contains(kind): return .bookkeeping
+            case ("event_msg", "agent_message"):
+                return .turn(timestamp: timestamp, closingText: item["message"] as? String)
+            case ("event_msg", "user_message"):
+                return .turn(timestamp: timestamp, closingText: nil)
+            case ("response_item", _) where Self.toolItems.contains(kind):
+                return .turn(timestamp: timestamp, closingText: nil)
             case ("response_item", "message"):
-                let role = item["role"] as? String
-                guard role == "assistant" || (role == "user" && !Self.isInjectedBlock(text)) else { return nil }
-                assistant = role == "assistant"
-            default: return nil
+                switch item["role"] as? String {
+                case "assistant":
+                    // The final content block, and only prose.
+                    guard let last = (item["content"] as? [[String: Any]])?.last,
+                          last["type"] as? String == "output_text", let text = last["text"] as? String
+                    else { return .turn(timestamp: timestamp, closingText: nil) }
+                    return .turn(timestamp: timestamp, closingText: text)
+                case "user":
+                    // Context Codex injects is no one's turn, and may be
+                    // written as a session starts.
+                    return Self.isInjectedBlock(Self.text(from: item) ?? "") ? .other
+                        : .turn(timestamp: timestamp, closingText: nil)
+                default:
+                    return .other
+                }
+            default:
+                return .other
             }
-            guard assistant || !text.allSatisfy(\.isWhitespace) else { return nil }
-            return (assistant, text, timestamp)
         }
     }
 
-    private static func text(from payload: [String: Any], allBlocks: Bool = false) -> String? {
+    private static func text(from payload: [String: Any]) -> String? {
         if let text = payload["text"] as? String { return text }
         if let message = payload["message"] as? String { return message }
         if let content = payload["content"] as? String { return content }
         if let content = payload["content"] as? [[String: Any]] {
-            let blocks = content.compactMap { ($0["text"] as? String) ?? ($0["input_text"] as? String) }
-            return allBlocks ? blocks.joined(separator: "\n") : blocks.first(where: { !$0.isEmpty })
+            return content.compactMap { ($0["text"] as? String) ?? ($0["input_text"] as? String) }
+                .first(where: { !$0.isEmpty })
         }
         return nil
     }

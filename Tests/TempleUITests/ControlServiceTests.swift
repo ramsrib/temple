@@ -312,7 +312,7 @@ final class ControlServiceTests: XCTestCase {
         XCTAssertEqual(working.session?.state, .running)
     }
 
-    func testActivityFromTheSpawnAloneIsNotReportedAsTheConversations() async throws {
+    func testLastActiveNeverComesFromTemplesActivityClock() async throws {
         let host = HostID(rawValue: "box")
         let id = "no-transcript"
         let before = Date(timeIntervalSince1970: 1_790_000_000)
@@ -326,7 +326,7 @@ final class ControlServiceTests: XCTestCase {
         let key = SessionKey(id: id, host: host)
 
         // No transcript to read, and the open's spawn moved Temple's clock:
-        // neither open nor get calls that the conversation's activity.
+        // neither open nor get reports a time.
         let opened = await ask(app, ControlRequest(.sessionsOpen, id: id, host: host.rawValue))
         XCTAssertNotNil(opened.session)
         XCTAssertNil(opened.session?.lastActive)
@@ -334,12 +334,17 @@ final class ControlServiceTests: XCTestCase {
         let got = await ask(app, ControlRequest(.sessionsGet, id: id, host: host.rawValue))
         XCTAssertEqual(got.session, opened.session)
 
-        // Work given since: the clock is the session's activity again.
+        // Input of any kind since, a lone key or a submitted prompt, moves
+        // Temple's clock and the state, never `last_active`: only a
+        // transcript says when the conversation moved.
         let surface = try XCTUnwrap(app.openSessions.openTab(for: key)?.surface as? FakeTerminalSurface)
+        surface.simulateInput()
+        let typed = await ask(app, ControlRequest(.sessionsGet, id: id, host: host.rawValue))
+        XCTAssertNil(typed.session?.lastActive)
         surface.simulateSubmitInput()
         let working = await ask(app, ControlRequest(.sessionsGet, id: id, host: host.rawValue))
         XCTAssertEqual(working.session?.state, .running)
-        XCTAssertEqual(working.session?.lastActive, app.overlay.rows[key]?.lastActiveAt)
+        XCTAssertNil(working.session?.lastActive)
     }
 
     func testOpenWaitsForTheNamedHostsTabState() async throws {

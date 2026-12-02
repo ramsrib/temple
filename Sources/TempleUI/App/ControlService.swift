@@ -192,10 +192,9 @@ extension AppModel {
     /// preparation, or fail to return a transcript. Neither delays the reply
     /// past the short observation window.
     ///
-    /// Without a time from the transcript, `lastActive` is Temple's activity
-    /// clock, unless the tab's agent has been given nothing since its spawn:
-    /// that spawn (an open's included) moved the clock, and it says nothing
-    /// about the conversation, so the field is left out.
+    /// `lastActive` and `lastQuestion` come from the verified transcript
+    /// alone, and are left out whenever it cannot say: never from Temple's
+    /// activity clock, which a spawn (an open's included) moves.
     private func controlDetail(_ tab: SessionTab, key: SessionKey, waitForLaunch: Bool = false,
                                locatedTranscript: TranscriptLocator? = nil) async -> ControlSession? {
         let deadline = ContinuousClock.now + .seconds(2)
@@ -219,11 +218,11 @@ extension AppModel {
                                                          facts: agent == .antigravity),
                       check.identity == .verified, !Task.isCancelled else { return }
                 transcript = candidate
+                // A stamp from a clock ahead of the file's is no later than the file.
                 if agent == .antigravity {
-                    lastActive = check.summary?.lastEntryAt
+                    lastActive = check.summary?.lastEntryAt.map { min($0, check.signature.modifiedAt) }
                 } else {
                     let tail = await source.transcriptTail(candidate, agent: agent, matching: check.signature)
-                    // A stamp from a clock ahead of the file's is no later than the file.
                     lastActive = tail?.lastActive.map { min($0, check.signature.modifiedAt) }
                     lastQuestion = tail?.lastQuestion
                 }
@@ -241,7 +240,6 @@ extension AppModel {
         session.resumeCommand = argv.isEmpty ? nil : argv
         if let transcript, transcript.host.isLocal { session.transcript = transcript.path }
         session.lastActive = lastActive
-            ?? (openSessions.givenNothingSinceSpawn(tab) ? nil : controlRow(key)?.state.lastActiveAt)
         session.lastQuestion = lastQuestion
         return session
     }

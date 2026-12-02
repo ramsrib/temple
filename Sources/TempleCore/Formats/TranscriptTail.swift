@@ -1,34 +1,52 @@
 import Foundation
 import NaturalLanguage
 
-/// Conversation details from the end of a transcript. Startup and bookkeeping
-/// records are not conversation activity. `lastQuestion` is set only when the
-/// last turn is the assistant's and ends on a question.
+/// Conversation details from the end of a transcript, read so that every
+/// doubt leaves a field out rather than guessing (ADR-034).
+///
+/// A format sorts each record into three kinds. Bookkeeping it knows the
+/// agent writes around turns (hook summaries, token counts, mode switches)
+/// is passed over. A turn is a user or assistant message, a tool call or a
+/// tool result. Anything else, a record type this build does not know and a
+/// line that does not parse included, is `.other`.
+///
+/// `lastQuestion` comes only from the last record that is not bookkeeping,
+/// and only when that is an assistant message whose final content block is
+/// prose ending on a question. `lastActive` is the time of the last turn,
+/// never of bookkeeping or `.other` (which an agent may write as it starts),
+/// and is left out when that turn's time does not parse.
 public struct TranscriptTail: Sendable, Equatable {
     public static let window = 256 * 1024
     public let lastActive: Date?
     public let lastQuestion: String?
 
-    typealias Message = (assistant: Bool, text: String?, timestamp: String?)
+    enum Record {
+        case bookkeeping
+        /// `closingText`: an assistant message's final content block, when
+        /// that is prose; nil for every other turn.
+        case turn(timestamp: String?, closingText: String?)
+        case other
+    }
 
     static func jsonLines(_ bytes: Data, startsAtBeginning: Bool,
-                          message: ([String: Any]) -> Message?) -> Self {
+                          classify: ([String: Any]) -> Record) -> Self {
         // A window can begin inside a record. The host reads one extra byte
         // so a complete record at the window's boundary can still be used.
         let lines = bytes.split(separator: 0x0a, omittingEmptySubsequences: false)
         let complete = startsAtBeginning ? lines[...] : lines.dropFirst()
-        var lastActive: Date?
-        var latest: Message?
+        var sawOther = false
         for line in complete.reversed() where !line.isEmpty {
-            guard let record = TranscriptText.jsonObject(line), let turn = message(record) else { continue }
-            if latest == nil { latest = turn }
-            lastActive = TranscriptText.parseDate(turn.timestamp)
-            if lastActive != nil { break }
+            switch TranscriptText.jsonObject(line).map(classify) ?? .other {
+            case .bookkeeping:
+                continue
+            case .other:
+                sawOther = true
+            case .turn(let timestamp, let closingText):
+                return Self(lastActive: TranscriptText.parseDate(timestamp),
+                            lastQuestion: sawOther ? nil : closingText.flatMap(question))
+            }
         }
-        // Only the conversation's last turn can be asking. A reply, or a
-        // tool call after the question, means it is no longer waiting.
-        let question = latest.flatMap { $0.assistant ? $0.text.flatMap(question) : nil }
-        return Self(lastActive: lastActive, lastQuestion: question)
+        return Self(lastActive: nil, lastQuestion: nil)
     }
 
     private static func question(in text: String) -> String? {

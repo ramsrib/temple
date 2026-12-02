@@ -1890,14 +1890,20 @@ a development build. It takes no other word or flag.
   only (`Session.commandLineTitle`: the app's own names are unchanged). The
   stored title follows the agent's terminal title, so `terminal_title` shows
   only a current title that differs from the name, a rename's above all.
-  `last_active` prefers a conversation timestamp, capped at the file's
-  modification time, over Temple's activity clock, which moves when a tab
-  starts: without a transcript time it is left out while the tab's agent
-  has been given nothing since its spawn, whose touch is not conversation.
-  Antigravity supplies the timestamp from its conversation summary. For
-  Claude and Codex, the owning host can supply the closing question of the
-  conversation's last turn, when that turn is the assistant's, from a bounded
-  transcript tail whose file signature matches the identity check. A running
+  `last_active` and `last_question` come from the verified transcript alone
+  and fail closed (`TranscriptTail`): each format sorts records into known
+  bookkeeping (passed over), turns, and everything else. The question is
+  the closing prose of the last record that is not bookkeeping, only when
+  that is an assistant message whose final content block is text; the
+  time is the last turn's, capped at the file's modification time. Any
+  doubt leaves a field out. Temple's activity clock is never used: a spawn
+  moves it, and three review rounds each found another way a fallback to
+  it, or a skipped record, said something false. Antigravity supplies the
+  time from its conversation summary. The tail is read from a bounded window
+  whose file signature matches the identity check. Control protocol 3:
+  sessions carry these fields and the `starting` state, which a version-2
+  command cannot decode; a state this build does not know decodes as
+  `unknown` rather than failing a reply. A running
   tab whose agent has been given nothing since its spawn started it reports
   `starting` (`givenNothingSinceSpawn`), not `idle`: a local close still
   refuses it as working (`isAtRestNow` is for hosts), and the command line

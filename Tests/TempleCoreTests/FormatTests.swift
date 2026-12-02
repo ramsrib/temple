@@ -22,50 +22,81 @@ final class FormatTests: XCTestCase {
     }
     private func locator(_ path: String) -> TranscriptLocator { TranscriptLocator(host: HostID(rawValue: "box"), path: path) }
 
-    func testClaudeTailUsesLastAssistantSentenceAndConversationTimestamp() throws {
-        let question = """
-            partial line
-            {"type":"user","timestamp":"2026-09-30T10:00:00Z","message":{"content":"Check the rollout."}}
-            {"type":"assistant","timestamp":"2026-10-01T10:00:00Z","message":{"content":[{"type":"text","text":"I checked the rollout."},{"type":"text","text":"The command is ready. Want me to run it?"}]}}
-            {"type":"assistant","isSidechain":true,"timestamp":"2026-10-03T10:00:00Z","message":{"content":"Unrelated question?"}}
-            {"type":"user","timestamp":"2026-10-04T10:00:00Z","message":{"content":[{"type":"tool_result","content":"Is this a question?"}]}}
-            {"type":"system","timestamp":"2026-10-06T10:00:00Z"}
-            """
-        let tail = try XCTUnwrap(claude.conversationTail(Data(question.utf8), startsAtBeginning: false))
+    private func claudeTail(_ lines: [String]) -> TranscriptTail? {
+        claude.conversationTail(Data(lines.joined(separator: "\n").utf8), startsAtBeginning: true)
+    }
+    private func codexTail(_ lines: [String]) -> TranscriptTail? {
+        codex.conversationTail(Data(lines.joined(separator: "\n").utf8), startsAtBeginning: true)
+    }
+    private static let claudeQuestion = #"{"type":"assistant","timestamp":"2026-10-01T10:00:00Z","message":{"content":[{"type":"thinking","thinking":"x"},{"type":"text","text":"I checked the rollout."},{"type":"text","text":"The command is ready. Want me to run it?"}]}}"#
+
+    /// As Claude Code ends a turn: hook summaries, durations and mode
+    /// records after the answer are bookkeeping.
+    func testClaudeTailKeepsAQuestionOnlyBookkeepingFollows() throws {
+        let lines = [
+            #"{"type":"user","timestamp":"2026-09-30T10:00:00Z","message":{"content":"Check the rollout."}}"#,
+            Self.claudeQuestion,
+            #"{"type":"system","subtype":"stop_hook_summary","timestamp":"2026-10-01T10:00:01Z"}"#,
+            #"{"type":"system","subtype":"turn_duration","timestamp":"2026-10-01T10:00:02Z"}"#,
+            #"{"type":"system","subtype":"away_summary","timestamp":"2026-10-03T10:00:00Z"}"#,
+            #"{"type":"mode","timestamp":"2026-10-06T10:00:00Z"}"#,
+            #"{"type":"permission-mode","permissionMode":"default"}"#,
+            #"{"type":"session-owner"}"#,
+        ]
+        let tail = try XCTUnwrap(claudeTail(lines))
         XCTAssertEqual(tail.lastQuestion, "Want me to run it?")
-        XCTAssertEqual(tail.lastActive, TranscriptText.parseDate("2026-10-01T10:00:00Z"))
-
-        // Once someone has answered, the session is no longer asking.
-        let answered = question + "\n" + #"{"type":"user","timestamp":"2026-10-07T10:00:00Z","message":{"content":"I'll run it myself."}}"#
-        let replied = try XCTUnwrap(claude.conversationTail(Data(answered.utf8), startsAtBeginning: false))
-        XCTAssertNil(replied.lastQuestion)
-        XCTAssertEqual(replied.lastActive, TranscriptText.parseDate("2026-10-07T10:00:00Z"))
+        XCTAssertEqual(tail.lastActive, TranscriptText.parseDate("2026-10-01T10:00:00Z"), "a turn's time, never bookkeeping's")
+        // A window that starts inside a record drops that record.
+        let clipped = Data(("partial line\n" + lines.joined(separator: "\n")).utf8)
+        XCTAssertEqual(claude.conversationTail(clipped, startsAtBeginning: false)?.lastQuestion, "Want me to run it?")
     }
 
-    func testCodexReplyOrToolCallAfterAQuestionLeavesNoQuestion() {
-        let asked = #"{"type":"event_msg","timestamp":"2026-10-01T10:00:00Z","payload":{"type":"agent_message","message":"Should I run the migration?"}}"#
-        let answer = #"{"type":"event_msg","timestamp":"2026-10-01T10:01:00Z","payload":{"type":"user_message","message":"yes"}}"#
-        let call = #"{"type":"response_item","timestamp":"2026-10-01T10:02:00Z","payload":{"type":"function_call","name":"shell","arguments":"{}","call_id":"c1"}}"#
-        let output = #"{"type":"response_item","timestamp":"2026-10-01T10:03:00Z","payload":{"type":"function_call_output","call_id":"c1","output":"done?"}}"#
-        func tail(_ lines: [String]) -> TranscriptTail? {
-            codex.conversationTail(Data(lines.joined(separator: "\n").utf8), startsAtBeginning: true)
+    /// Anything after the question that is not known bookkeeping means the
+    /// session is not asking any more, whatever it is.
+    func testClaudeAnythingButBookkeepingAfterTheQuestionLeavesItOut() {
+        let after: [(String, String)] = [
+            ("a reply", #"{"type":"user","timestamp":"2026-10-07T10:00:00Z","message":{"content":"I'll run it myself."}}"#),
+            ("an image-only reply", #"{"type":"user","timestamp":"2026-10-07T10:00:00Z","message":{"content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}]}}"#),
+            ("a tool result", #"{"type":"user","timestamp":"2026-10-07T10:00:00Z","message":{"content":[{"type":"tool_result","content":"Is it?"}]}}"#),
+            ("a slash command", #"{"type":"user","isMeta":true,"timestamp":"2026-10-07T10:00:00Z","message":{"content":"<command-name>/cost</command-name>"}}"#),
+            ("a sidechain message", #"{"type":"assistant","isSidechain":true,"timestamp":"2026-10-07T10:00:00Z","message":{"content":"Unrelated question?"}}"#),
+            ("an attachment", #"{"type":"attachment","attachment":{"type":"queued_command"},"timestamp":"2026-10-07T10:00:00Z"}"#),
+            ("a queued message", #"{"type":"queue-operation","operation":"enqueue","timestamp":"2026-10-07T10:00:00Z"}"#),
+            ("a local command", #"{"type":"system","subtype":"local_command","timestamp":"2026-10-07T10:00:00Z"}"#),
+            ("a record type this build doesn't know", #"{"type":"brand-new-kind","timestamp":"2026-10-07T10:00:00Z"}"#),
+            ("a line that doesn't parse", #"{"type":"assistant","message":{"content":"Shall I"#),
+        ]
+        for (what, line) in after {
+            XCTAssertNil(claudeTail([Self.claudeQuestion, line])?.lastQuestion, what)
         }
-        XCTAssertEqual(tail([asked])?.lastQuestion, "Should I run the migration?")
-        XCTAssertNil(tail([asked, answer])?.lastQuestion)
-        XCTAssertNil(tail([asked, answer, call, output])?.lastQuestion)
-        XCTAssertNil(tail([asked, call])?.lastQuestion, "a tool call after the question supersedes it")
-        XCTAssertEqual(tail([asked, answer, call, output])?.lastActive, TranscriptText.parseDate("2026-10-01T10:02:00Z"))
     }
 
-    func testCodexTailUsesLastAssistantTextInBothRolloutShapes() {
-        let event = #"{"type":"event_msg","payload":{"type":"agent_message","message":"What about this? Want me to run it?"}}"#
-        let reply = #"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"This is ready."},{"type":"output_text","text":"I can run it later."}]}}"#
-        let tool = #"{"type":"response_item","payload":{"type":"function_call_output","output":"Proceed?"}}"#
-        let partial = Data([event, tool].joined(separator: "\n").utf8)
-        let whole = Data([event, reply, tool].joined(separator: "\n").utf8)
-        XCTAssertEqual(codex.conversationTail(partial, startsAtBeginning: true)?.lastQuestion, "Want me to run it?")
-        XCTAssertNil(codex.conversationTail(whole, startsAtBeginning: true)?.lastQuestion)
-        XCTAssertNil(codex.conversationTail(partial, startsAtBeginning: false)?.lastQuestion, "skip a clipped first record")
+    /// The question has to be the message's final content block.
+    func testClaudeQuestionMustBeTheFinalContentBlock() {
+        func message(_ blocks: String) -> String {
+            #"{"type":"assistant","timestamp":"2026-10-01T10:00:00Z","message":{"content":["# + blocks + "]}}"
+        }
+        let text = #"{"type":"text","text":"Run the migration?"}"#
+        XCTAssertEqual(claudeTail([message(text)])?.lastQuestion, "Run the migration?")
+        XCTAssertNil(claudeTail([message(text + #",{"type":"tool_use","name":"Bash","input":{}}"#)])?.lastQuestion)
+        XCTAssertNil(claudeTail([message(text + #",{"type":"server_tool_use","name":"web_search"}"#)])?.lastQuestion)
+        XCTAssertNil(claudeTail([message(text + #",{"type":"mystery"}"#)])?.lastQuestion)
+        let synthetic = #"{"type":"assistant","timestamp":"2026-10-01T10:00:00Z","message":{"model":"<synthetic>","content":"Retry?"}}"#
+        XCTAssertNil(claudeTail([synthetic])?.lastQuestion)
+    }
+
+    /// Activity is the last turn's own time. Nothing written after it moves
+    /// it (an agent starting writes records), and a time that does not parse
+    /// leaves it out rather than reach back to an older turn.
+    func testClaudeActivityIsTheLastTurnsTimeOrNothing() {
+        let resumed = [Self.claudeQuestion,
+                       #"{"type":"attachment","attachment":{"type":"hook_success"},"timestamp":"2026-12-02T10:00:00Z"}"#,
+                       #"{"type":"system","subtype":"informational","timestamp":"2026-12-02T10:00:01Z"}"#]
+        XCTAssertEqual(claudeTail(resumed)?.lastActive, TranscriptText.parseDate("2026-10-01T10:00:00Z"))
+        XCTAssertNil(claudeTail(resumed)?.lastQuestion, "an attachment is not known bookkeeping")
+        let unstamped = [Self.claudeQuestion, #"{"type":"user","message":{"content":"ok"}}"#]
+        XCTAssertNil(claudeTail(unstamped)?.lastActive)
+        XCTAssertNil(claudeTail([#"{"type":"mode"}"#])?.lastActive)
     }
 
     func testClaudeToolOnlyMessageSupersedesTheQuestionAndSuppliesActivity() {
@@ -77,6 +108,49 @@ final class FormatTests: XCTestCase {
         let tail = claude.conversationTail(input, startsAtBeginning: true)
         XCTAssertNil(tail?.lastQuestion)
         XCTAssertEqual(tail?.lastActive, TranscriptText.parseDate("2026-10-01T10:02:00Z"))
+    }
+
+    /// As Codex ends a turn today: the answer, then usage, token counts and
+    /// the task's completion, all bookkeeping.
+    func testCodexTailKeepsAQuestionOnlyBookkeepingFollows() {
+        let answer = #"{"timestamp":"2026-10-01T10:00:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Tests pass. Should I push?"}],"phase":"final_answer"}}"#
+        let lines = [
+            #"{"timestamp":"2026-10-01T09:59:00Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"Reasoning"}}}"#,
+            #"{"timestamp":"2026-10-01T09:59:01Z","type":"response_item","payload":{"type":"reasoning","summary":[]}}"#,
+            #"{"timestamp":"2026-10-01T09:59:59Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage"}}}"#,
+            answer,
+            #"{"timestamp":"2026-10-01T10:00:01Z","type":"token_usage_record","payload":{"usage":{}}}"#,
+            #"{"timestamp":"2026-10-01T10:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{}}}"#,
+            #"{"timestamp":"2026-10-01T10:00:03Z","type":"event_msg","payload":{"type":"task_complete","last_agent_message":"Should I push?"}}"#,
+        ]
+        XCTAssertEqual(codexTail(lines)?.lastQuestion, "Should I push?")
+        XCTAssertEqual(codexTail(lines)?.lastActive, TranscriptText.parseDate("2026-10-01T10:00:00Z"))
+        let event = #"{"timestamp":"2026-10-01T10:00:00Z","type":"event_msg","payload":{"type":"agent_message","message":"What about this? Want me to run it?"}}"#
+        XCTAssertEqual(codexTail([event])?.lastQuestion, "Want me to run it?", "the older event shape")
+        let prose = #"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Ready?"},{"type":"output_text","text":"I can run it later."}]}}"#
+        XCTAssertNil(codexTail([event, prose])?.lastQuestion, "a later answer without a question")
+    }
+
+    func testCodexAnythingButBookkeepingAfterTheQuestionLeavesItOut() {
+        let asked = #"{"type":"event_msg","timestamp":"2026-10-01T10:00:00Z","payload":{"type":"agent_message","message":"Should I run the migration?"}}"#
+        let after: [(String, String)] = [
+            ("a reply", #"{"type":"event_msg","timestamp":"2026-10-01T10:01:00Z","payload":{"type":"user_message","message":"yes"}}"#),
+            ("a function call", #"{"type":"response_item","timestamp":"2026-10-01T10:02:00Z","payload":{"type":"function_call","name":"shell","arguments":"{}","call_id":"c1"}}"#),
+            ("a tool result", #"{"type":"response_item","timestamp":"2026-10-01T10:03:00Z","payload":{"type":"custom_tool_call_output","call_id":"c1","output":"done?"}}"#),
+            ("reasoning", #"{"type":"response_item","timestamp":"2026-10-01T10:03:00Z","payload":{"type":"reasoning","summary":[]}}"#),
+            ("injected context", #"{"type":"response_item","timestamp":"2026-10-01T10:03:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>x</environment_context>"}]}}"#),
+            ("another agent's message", #"{"type":"response_item","timestamp":"2026-10-01T10:03:00Z","payload":{"type":"agent_message","author":"/root/tests","content":[]}}"#),
+            ("an aborted turn", #"{"type":"event_msg","timestamp":"2026-10-01T10:03:00Z","payload":{"type":"turn_aborted"}}"#),
+            ("a record type this build doesn't know", #"{"type":"brand_new_kind","timestamp":"2026-10-01T10:03:00Z","payload":{}}"#),
+        ]
+        for (what, line) in after {
+            XCTAssertNil(codexTail([asked, line])?.lastQuestion, what)
+        }
+        let call = after[1].1, output = after[2].1
+        XCTAssertEqual(codexTail([asked, after[0].1, call, output])?.lastActive,
+                       TranscriptText.parseDate("2026-10-01T10:03:00Z"), "a tool result is a turn")
+        XCTAssertEqual(codexTail([asked, after[4].1])?.lastActive, TranscriptText.parseDate("2026-10-01T10:00:00Z"),
+                       "injected context is no one's turn")
     }
 
     func testTailUsesRenderedMarkdownProseAndIgnoresQuestionsInsideCode() throws {

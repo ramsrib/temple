@@ -1125,16 +1125,20 @@ it ships in, the same number About shows.
   session, or in the moment before a new title is kept. A title never says
   what the session is doing; `state` does.
 - **`sessions get --json` and `sessions open --json` use the same fields.**
-  `last_active` is an ISO-8601 timestamp from the latest conversation turn
-  in the transcript tail (never later than the file's modification time) or
-  Antigravity's conversation summary. Without one it is Temple's own
-  activity time, except for a tab whose agent has been given nothing since
-  it started: starting it moved that clock (an open does), so `last_active`
-  is left out rather than say "now".
+  `last_active` is an ISO-8601 timestamp of the last conversation turn in
+  the transcript (a message, a tool call or a tool result; never the
+  bookkeeping an agent writes as it starts), or from Antigravity's
+  conversation summary, never later than the file's modification time. It
+  comes from the transcript alone: when that cannot be read or verified,
+  or the turn's time does not parse, the field is left out. Temple's own
+  activity clock, which opening a session moves, is never used.
   In text it appears as a relative time such as `5 days ago`. When the
-  conversation's last turn is an assistant message ending with a question,
+  transcript's last record that is not bookkeeping is an assistant message
+  whose final content block is prose ending with a question,
   `last_question` (shown as `asks:` in text) gives the closing sentence, up
-  to 200 characters; a reply or a tool call after it leaves it out. Claude
+  to 200 characters. Anything else after it (a reply of any kind, a tool
+  call or result, a record Temple does not know, a line that does not
+  parse) leaves it out. Claude
   and Codex supply this from a bounded transcript tail. `transcript` is the
   path of a transcript Temple has just verified as this session's, and is
   left out when that check fails or does not finish in time. Unavailable

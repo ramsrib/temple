@@ -129,31 +129,47 @@ public struct ClaudeFormat: TranscriptFormat {
         ))
     }
 
+    /// Records Claude Code writes around turns, by `type`: none of them is
+    /// conversation. A type not listed is `.other` (`TranscriptTail`).
+    static let bookkeepingRecords: Set<String> = [
+        "summary", "file-history-snapshot", "file-history-delta", "last-prompt", "mode", "permission-mode",
+        "session-owner", "atis-latch", "cost-state", "pr-link", "api-request", "api-request-blob",
+        "api-request-shape", "agent-name", "ai-title", "custom-title", "artifact-autoreact-ledger",
+        "artifact-comment-monitor", "bridge-session", "frame-link", "tools-used",
+    ]
+    /// `system` records that are bookkeeping, by `subtype`. Any other (a
+    /// local command, a compaction) is `.other`.
+    static let bookkeepingSystemRecords: Set<String> = [
+        "stop_hook_summary", "turn_duration", "away_summary", "informational", "bridge_status",
+    ]
+
     public func conversationTail(_ bytes: Data, startsAtBeginning: Bool) -> TranscriptTail? {
         TranscriptTail.jsonLines(bytes, startsAtBeginning: startsAtBeginning) { record in
-            let role = record["type"] as? String
-            guard role == "assistant" || role == "user", record["isSidechain"] as? Bool != true,
-                  let message = record["message"] as? [String: Any],
-                  message["model"] as? String != "<synthetic>" else { return nil }
-            let text = Self.text(from: message["content"], allBlocks: true)
-            guard role == "assistant" || Self.isLikelyHumanPrompt(text ?? "") else { return nil }
-            return (role == "assistant", text, record["timestamp"] as? String)
+            guard let type = record["type"] as? String else { return .other }
+            if Self.bookkeepingRecords.contains(type) { return .bookkeeping }
+            if type == "system", let subtype = record["subtype"] as? String,
+               Self.bookkeepingSystemRecords.contains(subtype) { return .bookkeeping }
+            guard type == "user" || type == "assistant", let message = record["message"] as? [String: Any] else {
+                return .other
+            }
+            let timestamp = record["timestamp"] as? String
+            guard type == "assistant", record["isSidechain"] as? Bool != true,
+                  message["model"] as? String != "<synthetic>" else { return .turn(timestamp: timestamp, closingText: nil) }
+            // The final content block, and only prose: a tool call, thinking
+            // or a block of a kind not known here after the text means it went on.
+            let content = message["content"]
+            if let text = content as? String { return .turn(timestamp: timestamp, closingText: text) }
+            guard let last = (content as? [[String: Any]])?.last, last["type"] as? String == "text",
+                  let text = last["text"] as? String else { return .turn(timestamp: timestamp, closingText: nil) }
+            return .turn(timestamp: timestamp, closingText: text)
         }
     }
 
     /// Extract text from a Claude message `content`, which is either a string or
     /// an array of `{type:"text", text:"…"}` blocks.
     public static func text(from content: Any?) -> String? {
-        text(from: content, allBlocks: false)
-    }
-
-    private static func text(from content: Any?, allBlocks: Bool) -> String? {
         if let s = content as? String { return s }
         if let arr = content as? [[String: Any]] {
-            if allBlocks {
-                return arr.filter { $0["type"] as? String == "text" }
-                    .compactMap { $0["text"] as? String }.joined(separator: "\n")
-            }
             for item in arr {
                 if let t = item["text"] as? String, !t.isEmpty { return t }
             }
