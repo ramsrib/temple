@@ -143,14 +143,37 @@ public struct ClaudeFormat: TranscriptFormat {
         "stop_hook_summary", "turn_duration", "away_summary", "informational", "bridge_status",
     ]
 
+    /// User records Claude Code writes for a local slash command (`/cost`,
+    /// `/model`) or a `!` shell command, by their opening tag: the command
+    /// echo and its output. They are not a turn (no activity: a command that
+    /// moves the conversation, like a skill, is followed by one that is), but
+    /// the user acted, so like `.other` they leave any question out.
+    static let localCommandTags = [
+        "<command-name>", "<command-message>", "<command-args>", "<local-command-stdout>",
+        "<local-command-stderr>", "<local-command-caveat>", "<bash-input>", "<bash-stdout>", "<bash-stderr>",
+    ]
+
     public func conversationTail(_ bytes: Data, startsAtBeginning: Bool) -> TranscriptTail? {
         TranscriptTail.jsonLines(bytes, startsAtBeginning: startsAtBeginning) { record in
             guard let type = record["type"] as? String else { return .other }
             if Self.bookkeepingRecords.contains(type) { return .bookkeeping }
             if type == "system", let subtype = record["subtype"] as? String,
                Self.bookkeepingSystemRecords.contains(subtype) { return .bookkeeping }
+            // Attachments are context the harness injects (hook output, file
+            // reads, reminders), except a prompt the user queued mid-turn.
+            if type == "attachment" {
+                let kind = (record["attachment"] as? [String: Any])?["type"] as? String
+                return kind == nil || kind == "queued_command" ? .other : .bookkeeping
+            }
             guard type == "user" || type == "assistant", let message = record["message"] as? [String: Any] else {
                 return .other
+            }
+            if type == "user" {
+                // Injected context (skill bodies, image notes, peer messages)
+                // and local command echoes, not something said to Claude.
+                if record["isMeta"] as? Bool == true { return .other }
+                if let text = Self.text(from: message["content"])?.drop(while: \.isWhitespace),
+                   Self.localCommandTags.contains(where: { text.hasPrefix($0) }) { return .other }
             }
             let timestamp = record["timestamp"] as? String
             guard type == "assistant", record["isSidechain"] as? Bool != true,

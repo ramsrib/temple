@@ -42,7 +42,14 @@ Temple session, background agents, and importing sessions started elsewhere
 - `{"type":"custom-title","customTitle":"…","sessionId":"…"}` — a `/rename` or
   `--name`; rare.
 - `{"type":"agent-name","agentName":"…"}` — the name agent view shows.
-- Plus bookkeeping Temple ignores: `attachment` (hook output), `mode`,
+- Local commands (`/cost`, `/model`) and `!` shell commands write user lines
+  whose content opens with `<command-name>`, `<local-command-stdout>`,
+  `<bash-input>` and the like, after an `isMeta: true` caveat line. These and
+  other `isMeta` user lines (skill bodies, image notes, peer messages) are not
+  conversation turns: they never set `last_active`, but they do clear a pending
+  `last_question`, because the user did something after it.
+- Plus bookkeeping Temple ignores: `attachment` (hook output, file reads,
+  reminders; a `queued_command` attachment is a queued prompt instead), `mode`,
   `permission-mode`, `file-history-snapshot`, `last-prompt`, `pr-link`,
   `system`, `cost-state`, …
 

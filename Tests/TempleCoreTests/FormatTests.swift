@@ -93,10 +93,38 @@ final class FormatTests: XCTestCase {
                        #"{"type":"attachment","attachment":{"type":"hook_success"},"timestamp":"2026-12-02T10:00:00Z"}"#,
                        #"{"type":"system","subtype":"informational","timestamp":"2026-12-02T10:00:01Z"}"#]
         XCTAssertEqual(claudeTail(resumed)?.lastActive, TranscriptText.parseDate("2026-10-01T10:00:00Z"))
-        XCTAssertNil(claudeTail(resumed)?.lastQuestion, "an attachment is not known bookkeeping")
+        XCTAssertEqual(claudeTail(resumed)?.lastQuestion, "Want me to run it?", "hook output is bookkeeping")
         let unstamped = [Self.claudeQuestion, #"{"type":"user","message":{"content":"ok"}}"#]
         XCTAssertNil(claudeTail(unstamped)?.lastActive)
         XCTAssertNil(claudeTail([#"{"type":"mode"}"#])?.lastActive)
+    }
+
+    /// A local command (`/cost`), a `!` shell command and injected context are
+    /// not activity, though (as the user acting) they leave the question out.
+    /// Harness attachments are bookkeeping; a prompt queued mid-turn, or an
+    /// attachment of no known kind, is not.
+    func testClaudeLocalCommandsAreNotActivityAndAttachmentsAreBookkeeping() {
+        let cost = [Self.claudeQuestion,
+                    #"{"type":"user","isMeta":true,"timestamp":"2026-12-02T10:00:00Z","message":{"content":"<local-command-caveat>Caveat: ...</local-command-caveat>"}}"#,
+                    #"{"type":"user","timestamp":"2026-12-02T10:00:00Z","message":{"content":"<command-name>/cost</command-name>\n<command-message>cost</command-message>\n<command-args></command-args>"}}"#,
+                    #"{"type":"user","timestamp":"2026-12-02T10:00:01Z","message":{"content":"<local-command-stdout>Total cost: $0.10</local-command-stdout>"}}"#,
+                    #"{"type":"user","timestamp":"2026-12-02T10:00:02Z","message":{"content":[{"type":"text","text":"<bash-input>ls</bash-input>"}]}}"#,
+                    #"{"type":"user","isMeta":true,"timestamp":"2026-12-02T10:00:03Z","message":{"content":[{"type":"text","text":"Base directory for this skill: /x"}]}}"#,
+                    #"{"type":"attachment","attachment":{"type":"edited_text_file"},"timestamp":"2026-12-02T10:00:04Z"}"#]
+        XCTAssertEqual(claudeTail(cost)?.lastActive, TranscriptText.parseDate("2026-10-01T10:00:00Z"))
+        XCTAssertNil(claudeTail(cost)?.lastQuestion)
+        let attached = [Self.claudeQuestion,
+                        #"{"type":"attachment","attachment":{"type":"edited_text_file"},"timestamp":"2026-12-02T10:00:04Z"}"#,
+                        #"{"type":"attachment","attachment":{"type":"total_tokens_reminder"},"timestamp":"2026-12-02T10:00:05Z"}"#]
+        XCTAssertEqual(claudeTail(attached)?.lastQuestion, "Want me to run it?")
+        XCTAssertEqual(claudeTail(attached)?.lastActive, TranscriptText.parseDate("2026-10-01T10:00:00Z"))
+        let queued = [Self.claudeQuestion, #"{"type":"attachment","attachment":{"type":"queued_command","prompt":"go"}}"#]
+        XCTAssertNil(claudeTail(queued)?.lastQuestion)
+        let unknown = [Self.claudeQuestion, #"{"type":"attachment"}"#]
+        XCTAssertNil(claudeTail(unknown)?.lastQuestion)
+        let typed = [Self.claudeQuestion, #"{"type":"user","timestamp":"2026-12-02T10:00:00Z","message":{"content":"<b>yes</b> run it"}}"#]
+        XCTAssertNil(claudeTail(typed)?.lastQuestion, "a prompt starting with other markup is a reply")
+        XCTAssertEqual(claudeTail(typed)?.lastActive, TranscriptText.parseDate("2026-12-02T10:00:00Z"))
     }
 
     func testClaudeToolOnlyMessageSupersedesTheQuestionAndSuppliesActivity() {
