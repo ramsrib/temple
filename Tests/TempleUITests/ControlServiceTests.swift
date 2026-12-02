@@ -258,11 +258,7 @@ final class ControlServiceTests: XCTestCase {
 
         let first = try await runBuiltCLI(["sessions", "open", id])
         XCTAssertTrue(first.hasPrefix("Opened \(id) · \"fix coredns spread\" · "), first)
-        let formatter = RelativeDateTimeFormatter()
-        formatter.dateTimeStyle = .numeric
-        let turn = try Date.ISO8601FormatStyle().parse(turnDate)
-        let relative = formatter.localizedString(for: turn, relativeTo: Date())
-        XCTAssertTrue(first.contains("last active \(relative)\nasks:      \"Want me to run it?\""), first)
+        XCTAssertTrue(first.contains("\nasks:      \"Want me to run it?\""), first)
         let tab = try XCTUnwrap(app.openSessions.openTab(for: key))
         let surface = try XCTUnwrap(tab.surface as? FakeTerminalSurface)
         surface.simulateTitle("need user response")
@@ -283,6 +279,12 @@ final class ControlServiceTests: XCTestCase {
         let fetched = try await runBuiltCLI(["sessions", "get", id])
         XCTAssertTrue(fetched.contains("terminal:    need user response"), fetched)
         XCTAssertTrue(fetched.contains("state:       idle, on screen"), fetched)
+        // The CLI's process can have a different locale from XCTest.
+        let activityLabel = "last active:"
+        let activityLine = try XCTUnwrap(fetched.split(separator: "\n").first { $0.hasPrefix(activityLabel) })
+        let relative = activityLine.dropFirst(activityLabel.count).trimmingCharacters(in: .whitespaces)
+        XCTAssertFalse(relative.isEmpty)
+        XCTAssertTrue(first.contains(" · last active \(relative)\n"), first)
         let listed = await ask(app, ControlRequest(.sessionsList))
         let searched = await ask(app, ControlRequest(.sessionsSearch, term: "coredns"))
         XCTAssertEqual(listed.sessions?.first?.title, "fix coredns spread")
