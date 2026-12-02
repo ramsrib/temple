@@ -144,8 +144,7 @@ final class CoreWiringTests: XCTestCase {
             database: database, settings: SettingsStore(defaults: Fixture.uniqueDefaults()),
             overlay: SessionOverlayStore(db: database))
         model.start()
-        try await waitFor { !model.isLoading }
-        XCTAssertEqual(model.openSessions.sessionKnown(.local("pruned")), false)
+        try await waitFor { model.openSessions.sessionKnown(.local("pruned")) == false }
         XCTAssertNil(model.openSessions.sessionKnown(.local("awaiting")))
         model.openSession(id: "awaiting")
         XCTAssertTrue(model.openSessions.tabs.isEmpty)
