@@ -199,18 +199,17 @@ public enum ArgumentParser {
             What get and open report (--json key in brackets):
               title [title]      The session's name, as its tab shows it: the name
                                  you gave it, else the last title its agent set
-              state [state]      What the tab is doing now: running, idle,
-                                 starting (just started and given nothing yet,
-                                 though its agent may be doing its own work),
-                                 attention (it wants you), restored (not
-                                 started yet) or exited. open reports the state
-                                 it found the tab in, before focusing it cleared
-                                 attention
-              last active [last_active]
-                                 When the conversation last moved
-              asks [last_question]
-                                 The question the agent's last message ended on,
-                                 while nobody has answered it yet
+              state [state]      Whether the session's process has launched, is
+                                 running or has exited: restored, running or
+                                 exited
+              exit status [exit_status]
+                                 The status its process exited with, when known
+              last message [last_message_at]
+                                 The time of the transcript's last message, as
+                                 recorded
+              notification [last_notification]
+                                 The agent's last notification, as sent: title,
+                                 body and when it came (at)
             """
         case .history:
             return """

@@ -175,9 +175,7 @@ enum RemoteTranscripts {
     /// `stat<TAB>…` line, the first `head` bytes (`head<TAB><n>`, the
     /// bytes, `\nend`), when `facts` is 1 and the file is longer than
     /// `tailFrom` the last `min(tailFrom, size - tailFrom)` bytes (`tail`,
-    /// framed the same way). When `facts` is 2 the head is empty and the
-    /// tail is the last `tailFrom` bytes, including for short files.
-    /// When `home` is set every line of the agent's
+    /// framed the same way), when `home` is set every line of the agent's
     /// shared inputs there that contains `id` (`shared<TAB><name><TAB><n>`,
     /// framed; `shared<TAB><name><TAB>absent` for a file that isn't
     /// there), the closing stat, then `done`. Or `missing`, or
@@ -203,15 +201,10 @@ enum RemoteTranscripts {
       else printf 'unreadable\tthe file cannot be examined\n'; exit 0; fi
     }
     stamp
-    if [ "$hb" -gt 0 ]; then
-      head -c "$hb" -- "$f" > "$t" 2>/dev/null || { printf 'unreadable\tthe file cannot be read\n'; exit 0; }
-    fi
+    head -c "$hb" -- "$f" > "$t" 2>/dev/null || { printf 'unreadable\tthe file cannot be read\n'; exit 0; }
     frame head "transcript bytes"
-    tb=0
-    if [ "$facts" = 2 ]; then tb=$w
-    elif [ "$facts" = 1 ] && [ "$size" -gt "$w" ]; then tb=$((size - w)); fi
-    if [ "$tb" -gt 0 ]; then
-      [ "$tb" -gt "$w" ] && tb=$w
+    if [ "$facts" = 1 ] && [ "$size" -gt "$w" ]; then
+      tb=$((size - w)); [ "$tb" -gt "$w" ] && tb=$w
       tail -c "$tb" -- "$f" > "$t" 2>/dev/null || { printf 'unreadable\tthe file cannot be read\n'; exit 0; }
       frame tail "transcript bytes"
     fi

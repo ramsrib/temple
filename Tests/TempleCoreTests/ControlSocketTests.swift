@@ -29,7 +29,7 @@ final class ControlSocketTests: XCTestCase {
     func testARequestGetsItsAnswer() throws {
         let server = try serve { request in
             ControlResponse(session: ControlSession(id: request.id, cli: .codex, project: "/p", title: request.term ?? "",
-                                                    state: .idle, focused: true))
+                                                    state: .running, focused: true))
         }
         defer { server.stop() }
         let response = try ControlClient.send(ControlRequest(.sessionsGet, id: "abc", term: "hello"), socket: socket, timeout: 5)
@@ -202,17 +202,17 @@ final class ControlSocketTests: XCTestCase {
         }
     }
 
-    /// Protocol 3: version 2 could not decode `starting`, so a command that
-    /// speaks 2 is refused, not handed a reply it fails on.
-    func testProtocolThreeRefusesAVersionTwoCommand() throws {
-        XCTAssertEqual(ControlProtocol.version, 3)
-        let server = try serve { _ in XCTFail("a version-2 request must not reach the handler"); return ControlResponse() }
+    /// Protocol 4: the state values changed, so a command that speaks 3 is
+    /// refused, not handed a reply it fails on.
+    func testProtocolFourRefusesAVersionThreeCommand() throws {
+        XCTAssertEqual(ControlProtocol.version, 4)
+        let server = try serve { _ in XCTFail("a version-3 request must not reach the handler"); return ControlResponse() }
         defer { server.stop() }
         var request = ControlRequest(.sessionsList)
-        request.version = 2
+        request.version = 3
         let response = try ControlClient.send(request, socket: socket, timeout: 5)
         XCTAssertEqual(response.error?.code, .invalid)
-        XCTAssertTrue(response.error?.message.contains("speaks protocol 2 and Temple speaks 3") == true,
+        XCTAssertTrue(response.error?.message.contains("speaks protocol 3 and Temple speaks 4") == true,
                       response.error?.message ?? "")
     }
 

@@ -98,11 +98,6 @@ public struct RemoteSessionSource: HostSessionSource {
         return try await access.read(locator, agent: agent, expecting: id, facts: facts)
     }
 
-    public func transcriptTail(_ locator: TranscriptLocator, agent: Agent) async -> TranscriptTail? {
-        guard locator.host == host, agent != .antigravity else { return nil }
-        return await access?.transcriptTail(locator, agent: agent)
-    }
-
     /// The listing's own answer per store decides "not found": only a
     /// store root that was there and listed to the end can say it. Remote
     /// `complete` stays empty for the engine; this asks the listing itself.
@@ -759,16 +754,8 @@ actor RemoteTranscriptAccess {
         return answer
     }
 
-    func transcriptTail(_ locator: TranscriptLocator, agent: Agent) async -> TranscriptTail? {
-        let limit = TranscriptTail.window + 1
-        guard case .bytes(let read)? = try? await readOnce(locator.path, headBytes: 0, window: limit,
-                                                           facts: false, home: "", id: "", tailOnly: true),
-              let tail = read.tail else { return nil }
-        return TranscriptFormats.format(for: agent).conversationTail(tail, startsAtBeginning: tail.count < limit)
-    }
-
     private func readOnce(_ path: String, headBytes: Int, window: Int, facts: Bool, home: String,
-                          id: String, tailOnly: Bool = false) async throws -> RemoteTranscripts.ReadAnswer {
+                          id: String) async throws -> RemoteTranscripts.ReadAnswer {
         try await admitted(bypass: false, cancelled: TranscriptReadError.transport("the read was cancelled")) {
             TranscriptReadError.transport($0)
         }
@@ -780,10 +767,9 @@ actor RemoteTranscriptAccess {
         }
         counters.update { $0.reads += 1 }
         let output: RemoteOutput
-        let mode = tailOnly ? "2" : (facts ? "1" : "0")
         do {
             output = try await context.exec.run(script: RemoteTranscripts.readScript,
-                                                args: [path, String(headBytes), String(window), mode, home, id,
+                                                args: [path, String(headBytes), String(window), facts ? "1" : "0", home, id,
                                                        String(responseBudget)],
                                                 deadline: RemoteTranscripts.readDeadline)
         } catch {

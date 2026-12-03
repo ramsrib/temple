@@ -42,12 +42,11 @@ Temple session, background agents, and importing sessions started elsewhere
 - `{"type":"custom-title","customTitle":"…","sessionId":"…"}` — a `/rename` or
   `--name`; rare.
 - `{"type":"agent-name","agentName":"…"}` — the name agent view shows.
-- For `last_active` and `last_question`, only `user` and `assistant` lines
-  that are neither `isMeta` nor `isSidechain` are turns; every other line is
-  skipped.
 - Plus bookkeeping Temple ignores: `attachment` (hook output), `mode`,
   `permission-mode`, `file-history-snapshot`, `last-prompt`, `pr-link`,
   `system`, `cost-state`, …
+- The command line's `last_message_at` is the `timestamp` of the last `user`
+  or `assistant` line, as written.
 
 **What TempleCore extracts (from the file head only):**
 - `id` = filename stem
@@ -154,7 +153,9 @@ on one machine (Oct 2026) no filename id differed from its `payload.id`;
   "originator":"codex-tui","source":"cli","thread_source":"user",
   "history_mode":"paginated","cli_version":"0.156.1","model_provider":"openai", ...}}
 ```
-Subsequent lines are turn/event records.
+Subsequent lines are turn/event records. The command line's
+`last_message_at` is the `timestamp` of the last `response_item` whose
+payload `type` is `message`, as written.
 
 - **`id` is the thread's own id** and matches the file name. **`session_id` is
   the root thread's**: equal to `id` for a thread a person started, but a

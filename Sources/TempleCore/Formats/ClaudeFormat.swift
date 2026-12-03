@@ -117,6 +117,10 @@ public struct ClaudeFormat: TranscriptFormat {
             firstPrompt: firstPrompt.map { TranscriptText.cleanTitle($0) },
             createdAt: createdAt,
             lastEntryAt: TranscriptText.lastEntryDate(stamps, modifiedAt: modifiedAt),
+            lastMessageAt: TranscriptText.lastMessageStamp(bytes) {
+                let type = $0["type"] as? String
+                return type == "user" || type == "assistant"
+            },
             gitBranch: branch,
             model: model,
             messageCount: count > 0 ? count : nil,
@@ -127,25 +131,6 @@ public struct ClaudeFormat: TranscriptFormat {
             legacyTitleHint: legacyTitle.map { TranscriptText.cleanTitle($0) },
             selectionKey: name?.selectionKey
         ))
-    }
-
-    /// A turn is a `user` or `assistant` record that is neither `isMeta`
-    /// (injected context) nor `isSidechain` (a subagent's); every other
-    /// record is skipped.
-    public func conversationTail(_ bytes: Data, startsAtBeginning: Bool) -> TranscriptTail? {
-        TranscriptTail.jsonLines(bytes, startsAtBeginning: startsAtBeginning) { record in
-            guard let type = record["type"] as? String, type == "user" || type == "assistant",
-                  record["isMeta"] as? Bool != true, record["isSidechain"] as? Bool != true,
-                  let message = record["message"] as? [String: Any] else { return .skip }
-            let timestamp = record["timestamp"] as? String
-            guard type == "assistant" else { return .turn(timestamp: timestamp, closingText: nil) }
-            // The final content block, and only prose: a tool call or
-            // thinking after the text means it went on.
-            let content = message["content"]
-            if let text = content as? String { return .turn(timestamp: timestamp, closingText: text) }
-            let last = (content as? [[String: Any]])?.last
-            return .turn(timestamp: timestamp, closingText: last?["type"] as? String == "text" ? last?["text"] as? String : nil)
-        }
     }
 
     /// Extract text from a Claude message `content`, which is either a string or

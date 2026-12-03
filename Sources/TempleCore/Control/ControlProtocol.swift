@@ -8,9 +8,12 @@ public enum ControlProtocol {
     /// Bumped only for a change an older peer would misread. A newer request
     /// is refused rather than half understood. 2: a session is its id on a
     /// host (ADR-041): requests may name the host, and sessions say theirs.
-    /// 3: a session's state can be `starting`, which a version-2 command
-    /// cannot decode, and sessions carry `lastActive` and `lastQuestion`.
-    public static let version = 3
+    /// 3: a session's state could be `starting`, which a version-2 command
+    /// cannot decode. 4: a session's state is a process fact only
+    /// (`restored`, `running`, `exited`), so `idle`, `attention` and
+    /// `starting` are gone; sessions can carry `exitStatus`,
+    /// `lastMessageAt` and `lastNotification`.
+    public static let version = 4
     /// The socket file's name in the state directory.
     public static let socketName = "control.sock"
     /// A request or a response larger than this is not one of ours.
@@ -72,13 +75,22 @@ public struct ControlRequest: Codable, Equatable, Sendable {
 
 /// A session with a tab, as the app shows it now.
 public struct ControlSession: Codable, Equatable, Sendable {
+    /// What Temple knows of the tab's process, nothing read into it.
     public enum State: String, Codable, Sendable {
-        case running, idle, attention, exited
-        /// A tab restored at launch whose agent has not started yet.
+        /// The tab exists, and its process has not been launched.
         case restored
-        /// Its agent was started and has been given nothing since: booting,
-        /// or resumed and waiting, before Temple has settled it to idle.
-        case starting
+        /// Its process is alive.
+        case running
+        /// Its process has ended and the tab is still open.
+        case exited
+    }
+
+    /// The agent's last desktop notification, as it sent it.
+    public struct Notification: Codable, Equatable, Sendable {
+        public var title: String
+        public var body: String
+        public var at: Date
+        public init(title: String, body: String, at: Date) { self.title = title; self.body = body; self.at = at }
     }
 
     /// The CLI's own session id; nil while a new Codex session has none yet
@@ -90,8 +102,12 @@ public struct ControlSession: Codable, Equatable, Sendable {
     public var project: String
     public var title: String
     public var state: State
-    public var lastActive: Date?
-    public var lastQuestion: String?
+    /// The status an exited process reported, when Temple has one.
+    public var exitStatus: Int?
+    /// The `timestamp` on the transcript's last message record, as written.
+    public var lastMessageAt: String?
+    /// The agent's last desktop notification since the tab launched.
+    public var lastNotification: Notification?
     /// The tab on screen.
     public var focused: Bool
     /// The command that resumes it in a terminal (`get` and `open`).
@@ -99,18 +115,19 @@ public struct ControlSession: Codable, Equatable, Sendable {
     public var transcript: String?
 
     public init(id: String?, host: String = "", cli: Agent, project: String, title: String, state: State, focused: Bool,
-                resumeCommand: [String]? = nil, transcript: String? = nil,
-                lastActive: Date? = nil, lastQuestion: String? = nil) {
+                resumeCommand: [String]? = nil, transcript: String? = nil, exitStatus: Int? = nil,
+                lastMessageAt: String? = nil, lastNotification: Notification? = nil) {
         self.id = id; self.host = host; self.cli = cli; self.project = project; self.title = title
         self.state = state; self.focused = focused
         self.resumeCommand = resumeCommand; self.transcript = transcript
-        self.lastActive = lastActive; self.lastQuestion = lastQuestion
+        self.exitStatus = exitStatus; self.lastMessageAt = lastMessageAt; self.lastNotification = lastNotification
     }
 
     /// The command line's `--json` derives its snake_case names from these
     /// (`Output.json`).
     private enum CodingKeys: String, CodingKey {
-        case id, host, cli, project, title, state, focused, resumeCommand, transcript, lastActive, lastQuestion
+        case id, host, cli, project, title, state, focused, resumeCommand, transcript, exitStatus, lastMessageAt
+        case lastNotification
     }
 
     /// A pending session says `"id": null` rather than leaving the key out,
@@ -123,11 +140,12 @@ public struct ControlSession: Codable, Equatable, Sendable {
         try container.encode(project, forKey: .project)
         try container.encode(title, forKey: .title)
         try container.encode(state, forKey: .state)
+        try container.encodeIfPresent(exitStatus, forKey: .exitStatus)
         try container.encode(focused, forKey: .focused)
         try container.encodeIfPresent(resumeCommand, forKey: .resumeCommand)
         try container.encodeIfPresent(transcript, forKey: .transcript)
-        try container.encodeIfPresent(lastActive, forKey: .lastActive)
-        try container.encodeIfPresent(lastQuestion, forKey: .lastQuestion)
+        try container.encodeIfPresent(lastMessageAt, forKey: .lastMessageAt)
+        try container.encodeIfPresent(lastNotification, forKey: .lastNotification)
     }
 }
 

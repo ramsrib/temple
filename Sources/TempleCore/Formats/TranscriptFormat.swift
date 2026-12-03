@@ -127,8 +127,6 @@ public protocol TranscriptFormat: Sendable {
     /// Facts from bounded bytes. Nil fields are facts the bytes do not state.
     func facts(_ bytes: TranscriptBytes, name: TranscriptName?, locator: TranscriptLocator,
                modifiedAt: Date, shared: SharedFacts) -> TranscriptFacts
-    /// Details from a bounded EOF window, independent of the catalog's facts.
-    func conversationTail(_ bytes: Data, startsAtBeginning: Bool) -> TranscriptTail?
     /// Inputs outside the transcripts, by path relative to the agent's root.
     var sharedInputs: [String] { get }
     /// Shared facts from those inputs' bytes; a missing input is absent.
@@ -150,7 +148,6 @@ public protocol TranscriptFormat: Sendable {
 }
 
 public extension TranscriptFormat {
-    func conversationTail(_ bytes: Data, startsAtBeginning: Bool) -> TranscriptTail? { nil }
     func select(_ names: [(path: String, name: TranscriptName)]) -> String? { nil }
     var sharedInputs: [String] { [] }
     func sharedFacts(_ inputs: [String: Data]) -> SharedFacts { .empty }
@@ -226,6 +223,25 @@ enum TranscriptText {
     static func parseDate(_ s: String?) -> Date? {
         guard let s else { return nil }
         return (try? isoWithFraction.parse(s)) ?? (try? isoPlain.parse(s))
+    }
+
+    /// The `timestamp` of the last record `isMessage` accepts, exactly as
+    /// written; nil when that record has none, or one that does not parse.
+    /// A tail that does not join the head starts inside a record, so its
+    /// first line is passed over, and no message before the tail is used:
+    /// the bytes never read could hold a later one.
+    static func lastMessageStamp(_ bytes: TranscriptBytes, isMessage: ([String: Any]) -> Bool) -> String? {
+        var lines = lineData(bytes.head)
+        if let tail = bytes.tail {
+            lines = bytes.head.count + tail.count >= bytes.fileSize ? lineData(bytes.head + tail)
+                : Array(lineData(tail).dropFirst())
+        }
+        for line in lines.reversed() {
+            guard let record = jsonObject(line), isMessage(record) else { continue }
+            let stamp = record["timestamp"] as? String
+            return parseDate(stamp) == nil ? nil : stamp
+        }
+        return nil
     }
 
     /// A transcript's last entry time: its last stamp that parses (one this

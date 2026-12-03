@@ -22,88 +22,54 @@ final class FormatTests: XCTestCase {
     }
     private func locator(_ path: String) -> TranscriptLocator { TranscriptLocator(host: HostID(rawValue: "box"), path: path) }
 
-    private func claudeTail(_ lines: [String]) -> TranscriptTail? {
-        claude.conversationTail(Data(lines.joined(separator: "\n").utf8), startsAtBeginning: true)
-    }
-    private func codexTail(_ lines: [String]) -> TranscriptTail? {
-        codex.conversationTail(Data(lines.joined(separator: "\n").utf8), startsAtBeginning: true)
-    }
-    private static let claudeQuestion = #"{"type":"assistant","timestamp":"2026-10-01T10:00:00Z","message":{"content":[{"type":"thinking","thinking":"x"},{"type":"text","text":"I checked the rollout."},{"type":"text","text":"The command is ready. Want me to run it?"}]}}"#
+    // MARK: Last message
 
-    /// Only `user` and `assistant` records that are neither `isMeta` nor
-    /// `isSidechain` are turns; whatever else follows is skipped.
-    func testClaudeTailSkipsEverythingButTurns() throws {
-        let lines = [
-            #"{"type":"user","timestamp":"2026-09-30T10:00:00Z","message":{"content":"Check the rollout."}}"#,
-            Self.claudeQuestion,
-            #"{"type":"system","subtype":"stop_hook_summary","timestamp":"2026-10-01T10:00:01Z"}"#,
-            #"{"type":"attachment","attachment":{"type":"hook_success"},"timestamp":"2026-12-02T10:00:00Z"}"#,
-            #"{"type":"user","isMeta":true,"timestamp":"2026-12-02T10:00:01Z","message":{"content":"Base directory for this skill"}}"#,
-            #"{"type":"assistant","isSidechain":true,"timestamp":"2026-12-02T10:00:02Z","message":{"content":"Unrelated?"}}"#,
-            #"{"type":"brand-new-kind","timestamp":"2026-12-02T10:00:03Z"}"#,
-            #"{"type":"assistant","message":{"content":"Shall I"#,
-        ]
-        let tail = try XCTUnwrap(claudeTail(lines))
-        XCTAssertEqual(tail.lastQuestion, "The command is ready. Want me to run it?")
-        XCTAssertEqual(tail.lastActive, TranscriptText.parseDate("2026-10-01T10:00:00Z"), "a turn's time, never a skipped record's")
-        // A window that starts inside a record drops that record.
-        let clipped = Data(("partial line\n" + lines.joined(separator: "\n")).utf8)
-        XCTAssertEqual(claude.conversationTail(clipped, startsAtBeginning: false)?.lastQuestion, tail.lastQuestion)
+    private func claudeStamp(_ bytes: TranscriptBytes) throws -> String? {
+        try summary(claude.facts(bytes, name: nil, locator: locator("/p/-w/s.jsonl"), modifiedAt: Date(),
+                                 shared: .empty)).lastMessageAt
     }
 
-    /// A later turn ends the question: a reply, a tool result, or the
-    /// assistant going on past its prose. Its time is the activity, and a
-    /// time that does not parse leaves it out.
-    func testClaudeALaterTurnEndsTheQuestion() {
-        let after = [
-            #"{"type":"user","timestamp":"2026-10-07T10:00:00Z","message":{"content":"I'll run it myself."}}"#,
-            #"{"type":"user","timestamp":"2026-10-07T10:00:00Z","message":{"content":[{"type":"tool_result","content":"Is it?"}]}}"#,
-            #"{"type":"assistant","timestamp":"2026-10-07T10:00:00Z","message":{"content":[{"type":"text","text":"Run it?"},{"type":"tool_use","name":"Bash","input":{}}]}}"#,
-        ]
-        for line in after {
-            XCTAssertNil(claudeTail([Self.claudeQuestion, line])?.lastQuestion, line)
-            XCTAssertEqual(claudeTail([Self.claudeQuestion, line])?.lastActive, TranscriptText.parseDate("2026-10-07T10:00:00Z"))
-        }
-        XCTAssertNil(claudeTail([Self.claudeQuestion, #"{"type":"user","message":{"content":"ok"}}"#])?.lastActive)
-        XCTAssertNil(claudeTail([#"{"type":"mode"}"#])?.lastActive)
-    }
-
-    /// Messages and tool calls are Codex's turns; token counts, task events
-    /// and injected context are skipped.
-    func testCodexTailCountsMessagesAndToolCalls() {
-        let answer = #"{"timestamp":"2026-10-01T10:00:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Tests pass. Should I push?"}],"phase":"final_answer"}}"#
-        let lines = [
-            #"{"timestamp":"2026-10-01T09:59:01Z","type":"response_item","payload":{"type":"reasoning","summary":[]}}"#,
-            answer,
-            #"{"timestamp":"2026-10-01T10:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{}}}"#,
-            #"{"timestamp":"2026-10-01T10:00:03Z","type":"event_msg","payload":{"type":"task_complete","last_agent_message":"Should I push?"}}"#,
-            #"{"timestamp":"2026-10-01T10:03:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>x</environment_context>"}]}}"#,
-        ]
-        XCTAssertEqual(codexTail(lines)?.lastQuestion, "Tests pass. Should I push?")
-        XCTAssertEqual(codexTail(lines)?.lastActive, TranscriptText.parseDate("2026-10-01T10:00:00Z"))
-        let event = #"{"timestamp":"2026-10-01T10:00:00Z","type":"event_msg","payload":{"type":"agent_message","message":"Want me to run it?"}}"#
-        XCTAssertEqual(codexTail([event])?.lastQuestion, "Want me to run it?", "the older event shape")
-        for line in [
-            #"{"type":"event_msg","timestamp":"2026-10-01T10:01:00Z","payload":{"type":"user_message","message":"yes"}}"#,
-            #"{"type":"response_item","timestamp":"2026-10-01T10:01:00Z","payload":{"type":"function_call","name":"shell","arguments":"{}","call_id":"c1"}}"#,
-            #"{"type":"response_item","timestamp":"2026-10-01T10:01:00Z","payload":{"type":"custom_tool_call_output","call_id":"c1","output":"done?"}}"#,
-        ] {
-            XCTAssertNil(codexTail([event, line])?.lastQuestion, line)
-            XCTAssertEqual(codexTail([event, line])?.lastActive, TranscriptText.parseDate("2026-10-01T10:01:00Z"))
+    /// Claude: the last `user` or `assistant` record, whatever it holds,
+    /// and its `timestamp` exactly as written. Later records of other types
+    /// are not messages; a last message without a time that parses has none.
+    func testClaudeLastMessageIsTheLastUserOrAssistantRecordsStamp() throws {
+        let message = #"{"type":"assistant","timestamp":"2026-10-01T10:00:00.123+02:00","message":{"content":"Done."}}"#
+        let meta = #"{"type":"user","isMeta":true,"timestamp":"2026-10-01T10:00:05.000Z","message":{"content":"x"}}"#
+        let after = [#"{"type":"system","timestamp":"2026-10-01T11:00:00Z"}"#, #"{"type":"last-prompt"}"#]
+        XCTAssertEqual(try claudeStamp(bytes(([message] + after).joined(separator: "\n"))), "2026-10-01T10:00:00.123+02:00")
+        XCTAssertEqual(try claudeStamp(bytes([message, meta].joined(separator: "\n"))), "2026-10-01T10:00:05.000Z")
+        for last in [#"{"type":"user","message":{"content":"ok"}}"#,
+                     #"{"type":"user","timestamp":"yesterday","message":{"content":"ok"}}"#] {
+            XCTAssertNil(try claudeStamp(bytes([message, last].joined(separator: "\n"))), last)
         }
     }
 
-    /// The closing prose has to end on `?`, outside a code fence; the
-    /// question is its last paragraph, capped at 200 characters.
-    func testAQuestionIsTheLastParagraphEndingOnAQuestionMark() {
-        XCTAssertEqual(TranscriptTail.question(in: "The checks passed.\n\nProceed?  \n"), "Proceed?")
-        XCTAssertEqual(TranscriptTail.question(in: "Ready. Want me\nto proceed?"), "Ready. Want me to proceed?")
-        XCTAssertNil(TranscriptTail.question(in: "Want me to proceed?\n\n```sh\necho $?\n```"))
-        XCTAssertNil(TranscriptTail.question(in: "Here it is:\n\n```sh\necho $?"))
-        XCTAssertNil(TranscriptTail.question(in: "Done."))
-        let long = TranscriptTail.question(in: "Could you \(String(repeating: "check ", count: 50))this?")
-        XCTAssertEqual(long?.count, 201)
-        XCTAssertEqual(long?.hasSuffix("…"), true)
+    /// A tail that does not join the head begins inside a record: neither
+    /// that fragment nor anything before the tail is used. A tail that does
+    /// join it is read as one with the head.
+    func testLastMessageNeverReachesPastTheBytesThatWereNotRead() throws {
+        let message = #"{"type":"user","timestamp":"2026-10-01T10:00:00Z","message":{"content":"hi"}}"#
+        let head = Data((message + "\n" + #"{"type":"assistant","timestamp":"2026-10-01T10:05:00Z","#).utf8)
+        let rest = Data((#""message":{"content":"yes"}}"# + "\n" + #"{"type":"system"}"#).utf8)
+        let joined = TranscriptBytes(head: head, tail: rest, fileSize: head.count + rest.count, window: head.count)
+        XCTAssertEqual(try claudeStamp(joined), "2026-10-01T10:05:00Z")
+        let gap = TranscriptBytes(head: head, tail: rest, fileSize: head.count + rest.count + 10, window: head.count)
+        XCTAssertNil(try claudeStamp(gap))
+    }
+
+    /// Codex: the last `response_item` of type `message`; events and tool
+    /// calls after it are not messages.
+    func testCodexLastMessageIsTheLastMessageResponseItem() throws {
+        let text = [
+            #"{"timestamp":"2026-10-01T09:00:00Z","type":"session_meta","payload":{"id":"\#(thread)","cwd":"/w"}}"#,
+            #"{"timestamp":"2026-10-01T09:00:01Z","type":"event_msg","payload":{"type":"user_message","message":"go"}}"#,
+            #"{"timestamp":"2026-10-01T10:00:00.250Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done."}]}}"#,
+            #"{"timestamp":"2026-10-01T10:00:01Z","type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{}"}}"#,
+            #"{"timestamp":"2026-10-01T10:00:02Z","type":"event_msg","payload":{"type":"agent_message","message":"Done."}}"#,
+        ].joined(separator: "\n")
+        let found = try summary(codex.facts(bytes(text), name: nil, locator: locator("/r/rollout.jsonl"), modifiedAt: Date(),
+                                            shared: .empty))
+        XCTAssertEqual(found.lastMessageAt, "2026-10-01T10:00:00.250Z")
     }
 
     // MARK: Names and selection
