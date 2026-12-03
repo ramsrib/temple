@@ -18,9 +18,11 @@ public enum ControlProtocol {
 
     /// The answer when the command and the app speak different versions:
     /// neither side guesses at the other's shape. Each side passes its own
-    /// version in its own role.
+    /// version in its own role. A newer command usually means Temple was
+    /// replaced on disk while the old copy kept running.
     static func mismatch(command: Int, temple: Int) -> ControlResponse {
-        let advice = command > temple ? "Update Temple." : "Use the temple command that ships with this Temple."
+        let advice = command > temple ? "Quit and reopen Temple (or update it)."
+            : "Use the temple command that ships with this Temple."
         return .failure(.invalid, "This temple command speaks protocol \(command) and Temple speaks \(temple). \(advice)")
     }
 }

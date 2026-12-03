@@ -197,12 +197,15 @@ public enum ArgumentParser {
               --json             Machine-readable output
 
             What get and open report (--json key in brackets):
-              title [title]      The session's name, as the sidebar shows it: the
-                                 name you gave it, else the last title its agent set
+              title [title]      The session's name, as its tab shows it: the name
+                                 you gave it, else the last title its agent set
               state [state]      What the tab is doing now: running, idle,
-                                 starting (just started, given nothing yet),
+                                 starting (just started and given nothing yet,
+                                 though its agent may be doing its own work),
                                  attention (it wants you), restored (not
-                                 started yet) or exited
+                                 started yet) or exited. open reports the state
+                                 it found the tab in, before focusing it cleared
+                                 attention
               last active [last_active]
                                  When the conversation last moved
               asks [last_question]

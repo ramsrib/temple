@@ -61,6 +61,19 @@ final class ControlServiceTests: XCTestCase {
         XCTAssertEqual(none.error?.code, .notFound)
     }
 
+    /// Focusing a tab clears its attention, so `open` says the state it
+    /// found: an agent opening a blocked tab learns that it is blocked.
+    func testOpenReportsTheAttentionItsFocusClears() async throws {
+        let app = model(try TempleDB.inMemory())
+        let waiting = app.openSessions.newSession(agent: .claude, project: Fixture.key("/p"))
+        _ = app.openSessions.newSession(agent: .claude, project: Fixture.key("/p"))
+        waiting.activity = .needsAttention
+        let opened = await ask(app, ControlRequest(.sessionsOpen, id: waiting.sessionID))
+        XCTAssertEqual(opened.session?.state, .attention)
+        XCTAssertEqual(opened.session?.focused, true)
+        XCTAssertEqual(waiting.activity, .idle, "the click's own behaviour is unchanged")
+    }
+
     func testARestoredChipSaysSo() async throws {
         let db = try TempleDB.inMemory()
         let first = model(db)

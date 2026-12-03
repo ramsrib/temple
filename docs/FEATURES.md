@@ -1114,35 +1114,26 @@ it ships in, the same number About shows.
   long ago it was active. It waits up to about two seconds after opening for
   the tab's state and transcript details. A session the open just resumed
   reads `starting` until it is given work or Temple settles it to `idle`,
-  not `running` while its agent boots.
-- **Session titles are the sidebar's names.** A name you gave the session
-  wins; otherwise it is the last title its agent set in the terminal, which
-  Temple keeps as the session's title about a second after the agent sets
-  it (and a title another program writes to the terminal counts the same).
-  An older build's generated title fills in when nothing else names it.
-  `terminal_title` (`terminal:` in `sessions get`) appears only when the
-  tab's current terminal title differs from that name: for a renamed
-  session, or in the moment before a new title is kept. A title never says
-  what the session is doing; `state` does.
+  not `running` while its agent boots (or does work of its own before any
+  input). For a tab that was already open, the reply's state is the one
+  open found it in: focusing a tab clears `attention`, and the reply still
+  says it was waiting on you.
 - **`sessions get --json` and `sessions open --json` use the same fields.**
   `last_active` is an ISO-8601 timestamp of the last conversation turn in
-  the transcript (a message, a tool call or a tool result; never the
-  bookkeeping an agent writes as it starts), or from Antigravity's
-  conversation summary, never later than the file's modification time. It
-  comes from the transcript alone: when that cannot be read or verified,
-  or the turn's time does not parse, the field is left out. Temple's own
-  activity clock, which opening a session moves, is never used.
-  In text it appears as a relative time such as `5 days ago`. When the
-  transcript's last record that is not bookkeeping is an assistant message
-  whose final content block is prose ending with a question,
-  `last_question` (shown as `asks:` in text) gives the closing sentence, up
-  to 200 characters. Anything else after it (a reply of any kind, a tool
-  call or result, a record Temple does not know, a line that does not
-  parse) leaves it out. Claude
-  and Codex supply this from a bounded transcript tail. `transcript` is the
-  path of a transcript Temple has just verified as this session's, and is
-  left out when that check fails or does not finish in time. Unavailable
-  fields are omitted, including on remote hosts.
+  the transcript (a user or assistant message, a tool call or a tool
+  result; never the bookkeeping an agent writes as it starts), or from
+  Antigravity's conversation summary, never later than the file's
+  modification time. It comes from the transcript alone: when that cannot
+  be read or verified, or the turn's time does not parse, the field is left
+  out. Temple's own activity clock, which opening a session moves, is never
+  used. In text it appears as a relative time such as `5 days ago`. When
+  that last turn is an assistant message whose final content block is prose
+  ending with `?` (outside a code fence), `last_question` (shown as `asks:`
+  in text) gives its last paragraph, up to 200 characters. Claude and Codex
+  supply this from a bounded transcript tail. `transcript` is the path of a
+  transcript Temple has just verified as this session's, and is left out
+  when that check fails or does not finish in time. Unavailable fields are
+  omitted, including on remote hosts.
 - **`sessions close` is `⌘W`**: it refuses while the agent is working unless
   given `--force`.
 - **An id names this Mac's session**: `get`, `open` and `close` act on this

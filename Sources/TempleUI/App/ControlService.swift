@@ -309,9 +309,11 @@ extension AppModel {
         if let tab = openSessions.openTab(for: key) {
             guard commit.commit() else { return Self.expired }
             // As the sidebar's click: a tab on a host whose client ended
-            // reconnects, not only comes forward.
+            // reconnects, not only comes forward. Focusing clears
+            // `attention`, so the reply says the state it found.
+            let found = controlSession(tab).state
             openSessions.focusOrReconnect(tab)
-            return await opened(key)
+            return await opened(key, found: found)
         }
         guard let lookup = await HistoryReader.lookup(id, hosts: hostRegistry, members: sessions) else {
             return Self.expired  // cancelled: the deadline has answered already
@@ -327,8 +329,9 @@ extension AppModel {
         if openSessions.isQuitting { return Self.quitting }
         if let tab = openSessions.openTab(for: key) {
             guard commit.commit() else { return Self.expired }
+            let found = controlSession(tab).state
             openSessions.focusOrReconnect(tab)
-            return await opened(key)
+            return await opened(key, found: found)
         }
         let openTabs = Set(openSessions.tabs.compactMap(\.sessionKey))
         let rows = HistoryReader.rows(facts, members: members(id), archivedProjects: overlay.archivedProjectKeys,
@@ -407,16 +410,19 @@ extension AppModel {
     }
 
     /// The tab has to survive the observation window. Focus can move while
-    /// we wait, but a reconnect can remove the tab altogether.
-    private func opened(_ key: SessionKey, locatedTranscript: TranscriptLocator? = nil) async -> ControlResponse {
+    /// we wait, but a reconnect can remove the tab altogether. `found`: the
+    /// state of a tab that was already open, before the open focused it.
+    private func opened(_ key: SessionKey, found: ControlSession.State? = nil,
+                        locatedTranscript: TranscriptLocator? = nil) async -> ControlResponse {
         guard let tab = openSessions.activeTab, tab.sessionKey == key else {
             return .failure(.refused, "Temple did not open it.")
         }
         bringForward()
-        guard let session = await controlDetail(tab, key: key, waitForLaunch: true,
+        guard var session = await controlDetail(tab, key: key, waitForLaunch: true,
                                                 locatedTranscript: locatedTranscript) else {
             return notOpen(key.id, host: key.host, closedDuringOpen: true)
         }
+        if let found { session.state = found }
         return ControlResponse(session: session)
     }
 

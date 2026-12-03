@@ -1885,30 +1885,30 @@ a development build. It takes no other word or flag.
   It is not "what Return does": Return on an archived row that cannot resume
   restores it without opening a tab, and `open` must never succeed without a
   tab to show for it.
-- **`open` and `get` share the same session details.** The name comes from the
-  durable row even before sidebar presentation, resolved for the command line
-  only (`Session.commandLineTitle`: the app's own names are unchanged). The
-  stored title follows the agent's terminal title, so `terminal_title` shows
-  only a current title that differs from the name, a rename's above all.
-  `last_active` and `last_question` come from the verified transcript alone
-  and fail closed (`TranscriptTail`): each format sorts records into known
-  bookkeeping (passed over), turns, and everything else. The question is
-  the closing prose of the last record that is not bookkeeping, only when
-  that is an assistant message whose final content block is text; the
-  time is the last turn's, capped at the file's modification time. Any
-  doubt leaves a field out. Temple's activity clock is never used: a spawn
-  moves it, and three review rounds each found another way a fallback to
-  it, or a skipped record, said something false. Antigravity supplies the
-  time from its conversation summary. The tail is read from a bounded window
-  whose file signature matches the identity check. Control protocol 3:
+- **`open` and `get` share the same session details.** `last_active` and
+  `last_question` come from the verified transcript alone (`TranscriptTail`):
+  both from the last turn, a `user`/`assistant` message (Claude: not
+  `isMeta`, not `isSidechain`) or tool call, with every other record
+  skipped. Listing turns rather than the bookkeeping around them keeps the
+  rule short and survives record types the agents add; checked against 400
+  real transcripts, it disagreed with a longer rule once on a question
+  (where the longer rule was wrong) and gave a later `last_active` 22 times.
+  The time is capped at the file's modification time; any doubt leaves a
+  field out. Temple's activity clock is never used: a spawn moves it.
+  Antigravity supplies the time from its conversation summary. The tail is
+  read after the identity check, without requiring the file's signature to
+  match it: a running session is written between the two reads, and that
+  would empty both fields exactly when they matter. Control protocol 3:
   sessions carry these fields and the `starting` state, which a version-2
-  command cannot decode; a state this build does not know decodes as
-  `unknown` rather than failing a reply. A running
-  tab whose agent has been given nothing since its spawn started it reports
-  `starting` (`givenNothingSinceSpawn`), not `idle`: a local close still
-  refuses it as working (`isAtRestNow` is for hosts), and the command line
-  must not call idle what its own close calls working. Reporting only. After the open action commits, preparation and the optional
-  read have a shared two-second observation window.
+  command cannot decode (the socket refuses any other version, so no
+  unknown state can arrive). A running tab whose agent has been given
+  nothing since its spawn started it reports `starting`
+  (`givenNothingSinceSpawn`), not `idle`: a local close still refuses it as
+  working (`isAtRestNow` is for hosts), and the command line must not call
+  idle what its own close calls working. `open` reports the state it found
+  an already open tab in, since its focus clears `attention`. After the open
+  action commits, preparation and the optional read have a shared
+  two-second observation window.
 - **Every command is an action the app already has, with the app's guards.**
   `close` on a running agent asks in the app; the command line cannot ask,
   so it refuses and names `--force`. A verb with no app equivalent does not
