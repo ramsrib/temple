@@ -136,10 +136,11 @@ final class CatalogCacheTests: XCTestCase {
             id: "id", agent: .claude, locator: TranscriptLocator(localURL: URL(fileURLWithPath: "/p/id.jsonl")),
             modifiedAt: Date(timeIntervalSinceReferenceDate: 812_345_678.123_456_7), cwd: "/cwd", firstPrompt: "first",
             historyPrompt: nil, createdAt: Date(timeIntervalSinceReferenceDate: 812_000_000.987_654_3),
-            lastEntryAt: Date(timeIntervalSinceReferenceDate: 812_345_600.765_432_1), gitBranch: "b",
+            lastEntryAt: Date(timeIntervalSinceReferenceDate: 812_345_600.765_432_1),
+            lastMessageAt: "2026-10-01T10:00:00.5Z", gitBranch: "b",
             model: "m", messageCount: 7, lastMessagePreview: "preview", originator: "o", recordedTitle: "recorded",
             sharedTitle: nil, directoryHint: "/hint", laterPromptHint: "later", legacyTitleHint: "legacy", selectionKey: "key")
-        XCTAssertEqual(Mirror(reflecting: summary).children.count, 20,
+        XCTAssertEqual(Mirror(reflecting: summary).children.count, 21,
                        "TranscriptSummary changed: keep the new field in CatalogDiskCache and bump its schemaVersion")
         let disk = CatalogDiskCache(directory: stateDir)
         let stamp = CatalogStamp(size: 10, modifiedNanos: 1, changedNanos: 2, inode: UInt64.max)

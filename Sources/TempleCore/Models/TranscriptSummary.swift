@@ -18,8 +18,7 @@ public struct TranscriptSummary: Hashable, Sendable {
     /// this, not `modifiedAt`, is when the session last did something.
     public let lastEntryAt: Date?
     /// The `timestamp` written on the last message record (Claude: `user`
-    /// or `assistant`; Codex: a `message` response item), as written. Only
-    /// a fresh read has it: the catalog's disk cache does not keep it.
+    /// or `assistant`; Codex: a `message` response item), as written.
     public let lastMessageAt: String?
     public let gitBranch: String?
     public let model: String?
