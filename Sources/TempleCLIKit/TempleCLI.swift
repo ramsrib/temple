@@ -207,8 +207,9 @@ private struct Runner {
             guard let session = response.session else { return }
             if invocation.json { console.out(Output.json(session)) }
             else if invocation.verb == .get { console.out(Output.session(session)) }
+            else if invocation.verb == .open { console.out(Output.opened(session)) }
             else {
-                let verb = invocation.verb == .new ? "Started" : invocation.verb == .open ? "Opened" : "Closed"
+                let verb = invocation.verb == .new ? "Started" : "Closed"
                 console.out("\(verb) \(session.id ?? "a pending \(session.cli.displayName) session") (\(session.title))")
             }
         }

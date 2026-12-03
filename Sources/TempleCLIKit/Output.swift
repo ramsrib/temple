@@ -12,8 +12,8 @@ public struct HistoryEntry: Codable, Equatable, Sendable {
     public var project: String?
     public var title: String
     public var updatedAt: Date?
-    /// History's status column: in-temple, archived, outside or conflict.
-    public var status: String
+    /// Where it stands, as History's status column says it.
+    public var status: Status
     public var resumeCommand: [String]?
     public var transcript: String?
     public var transcriptMissing: Bool?
@@ -26,7 +26,7 @@ public struct HistoryEntry: Codable, Equatable, Sendable {
         project = row.project?.path
         title = row.title
         updatedAt = row.updatedAt == .distantPast ? nil : row.updatedAt
-        status = row.standingName
+        status = Status(row.standing)
         if detail {
             resumeCommand = row.resumeArgv.isEmpty ? nil : row.resumeArgv
             transcript = row.localURL?.path
@@ -36,9 +36,34 @@ public struct HistoryEntry: Codable, Equatable, Sendable {
     }
 }
 
+public extension HistoryEntry {
+    /// JSON says the snake_case raw value; the table keeps History's
+    /// own wording (`label`).
+    enum Status: String, Codable, Sendable {
+        case inTemple = "in_temple", archived, outside, conflict
+
+        init(_ standing: HistoryStanding) {
+            switch standing {
+            case .inTemple: self = .inTemple
+            case .archived: self = .archived
+            case .outside: self = .outside
+            case .conflict: self = .conflict
+            }
+        }
+
+        /// The status column's word: "in-temple" for `inTemple`.
+        var label: String { self == .inTemple ? "in-temple" : rawValue }
+    }
+}
+
 enum Output {
+    /// The command line's JSON names are snake_case, every one of them: this
+    /// strategy is the one place they are made, from the Swift names. No
+    /// output is a dictionary keyed by data (a path, a host), which it would
+    /// rewrite too. The control socket between app and CLI keeps its own.
     static func json<T: Encodable>(_ value: T) -> String {
         let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(value) else { return "null" }
@@ -91,6 +116,14 @@ enum Output {
 
     static func date(_ date: Date?) -> String { date.map(dateFormatter.string(from:)) ?? "-" }
 
+    /// "5 days ago", "now". A time from a clock ahead of this Mac's reads
+    /// as now, never "in 2 seconds".
+    static func relative(_ date: Date, now: Date) -> String {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.dateTimeStyle = .named
+        return formatter.localizedString(for: min(date, now), relativeTo: now)
+    }
+
     // MARK: Projects and sessions
 
     static func projects(_ projects: [ControlProject]) -> String {
@@ -111,17 +144,30 @@ enum Output {
     /// A host as the tables print it.
     static func hostName(_ host: String) -> String { HostID(rawValue: host).displayName }
 
-    static func session(_ session: ControlSession) -> String {
+    private static func state(_ session: ControlSession) -> String {
+        session.state.rawValue + (session.focused ? ", on screen" : "")
+    }
+
+    static func session(_ session: ControlSession, now: Date = Date()) -> String {
         fields([
             ("id", session.id ?? "pending (Codex has not written it yet)"),
             ("host", session.host.isEmpty ? nil : session.host),
             ("cli", session.cli.rawValue),
             ("project", session.project),
             ("title", session.title),
-            ("state", session.state.rawValue + (session.focused ? ", on screen" : "")),
+            ("state", state(session)),
+            ("last active", session.lastActive.map { relative($0, now: now) }),
+            ("asks", session.lastQuestion.map { json($0) }),
             ("resume", command(session.resumeCommand)),
             ("transcript", session.transcript),
         ])
+    }
+
+    static func opened(_ session: ControlSession, now: Date = Date()) -> String {
+        var line = "Opened \(session.id ?? "pending") · \(json(session.title)) · \(state(session))"
+        if let lastActive = session.lastActive { line += " · last active \(relative(lastActive, now: now))" }
+        if let question = session.lastQuestion { line += "\n" + fields([("asks", json(question))]) }
+        return line
     }
 
     // MARK: History
@@ -130,7 +176,7 @@ enum Output {
         let hosts = entries.contains { !$0.host.isEmpty }
         return table(["ID"] + (hosts ? ["HOST"] : []) + ["CLI", "UPDATED", "STATUS", "PROJECT", "TITLE"], entries.map { entry in
             (marker: false, cells: [entry.id] + (hosts ? [hostName(entry.host)] : [])
-                + [entry.cli?.rawValue ?? "-", date(entry.updatedAt), entry.status, projectName(entry.project), entry.title])
+                + [entry.cli?.rawValue ?? "-", date(entry.updatedAt), entry.status.label, projectName(entry.project), entry.title])
         }, markers: false)
     }
 
@@ -145,7 +191,7 @@ enum Output {
             ("project", entry.project),
             ("title", entry.title),
             ("updated", date(entry.updatedAt)),
-            ("status", entry.status + (conditions.isEmpty ? "" : " (\(conditions.joined(separator: ", ")))")),
+            ("status", entry.status.label + (conditions.isEmpty ? "" : " (\(conditions.joined(separator: ", ")))")),
             ("resume", command(entry.resumeCommand)),
             ("transcript", entry.transcript),
         ])

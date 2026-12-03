@@ -94,15 +94,4 @@ extension HistoryRow {
     public func matches(search term: String) -> Bool {
         matches(Array(term.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().utf8))
     }
-
-    /// The session's own words for where it stands, as History's status
-    /// column says it.
-    public var standingName: String {
-        switch standing {
-        case .inTemple: "in-temple"
-        case .archived: "archived"
-        case .outside: "outside"
-        case .conflict: "conflict"
-        }
-    }
 }

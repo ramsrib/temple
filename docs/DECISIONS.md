@@ -1885,6 +1885,30 @@ a development build. It takes no other word or flag.
   It is not "what Return does": Return on an archived row that cannot resume
   restores it without opening a tab, and `open` must never succeed without a
   tab to show for it.
+- **`open` and `get` share the same session details.** `last_active` and
+  `last_question` come from the verified transcript alone (`TranscriptTail`):
+  both from the last turn, a `user`/`assistant` message (Claude: not
+  `isMeta`, not `isSidechain`) or tool call, with every other record
+  skipped. Listing turns rather than the bookkeeping around them keeps the
+  rule short and survives record types the agents add; checked against 400
+  real transcripts, it disagreed with a longer rule once on a question
+  (where the longer rule was wrong) and gave a later `last_active` 22 times.
+  The time is capped at the file's modification time; any doubt leaves a
+  field out. Temple's activity clock is never used: a spawn moves it.
+  Antigravity supplies the time from its conversation summary. The tail is
+  read after the identity check, without requiring the file's signature to
+  match it: a running session is written between the two reads, and that
+  would empty both fields exactly when they matter. Control protocol 3:
+  sessions carry these fields and the `starting` state, which a version-2
+  command cannot decode (the socket refuses any other version, so no
+  unknown state can arrive). A running tab whose agent has been given
+  nothing since its spawn started it reports `starting`
+  (`givenNothingSinceSpawn`), not `idle`: a local close still refuses it as
+  working (`isAtRestNow` is for hosts), and the command line must not call
+  idle what its own close calls working. `open` reports the state it found
+  an already open tab in, since its focus clears `attention`. After the open
+  action commits, preparation and the optional read have a shared
+  two-second observation window.
 - **Every command is an action the app already has, with the app's guards.**
   `close` on a running agent asks in the app; the command line cannot ask,
   so it refuses and names `--force`. A verb with no app equivalent does not
@@ -2022,7 +2046,12 @@ CDP attach) separately from tab management, and so should this.
   `history search` is History's own match: title, folder, branch, last
   message, or an id prefix.
 - Text output is a table, `*` marking the tab or project on screen; `--json`
-  is camelCase, dates ISO 8601, and a pending session's `id` is `null`. Exit
+  keys and enum values are snake_case (`resume_command`, `updated_at`,
+  `"status": "in_temple"`; camelCase keys and `in-temple` until 2026-12,
+  renamed once with no shim, since nothing outside the repo read them;
+  text tables keep their own words), dates ISO 8601, and a pending session's `id` is `null`. One
+  encoder strategy at the command line's output names every key, from the
+  Swift names; the app–CLI socket keeps its own wire names. Exit
   status: 0 done, 1 failed or refused (the message on stderr), 2 usage.
 - Requests and responses both carry the protocol version, read before
   anything else; any other version is refused in either direction, not

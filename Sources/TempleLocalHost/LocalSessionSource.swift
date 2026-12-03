@@ -854,10 +854,27 @@ public final class LocalSessionSource: HostSessionSource, HostSourceDiagnostics,
         guard locator.host == host, let store = stores.first(where: { $0.agent == agent }) else {
             throw TranscriptReadError.unreadable("not a \(agent.displayName) transcript on this Mac")
         }
-        let url = locator.localURL ?? URL(fileURLWithPath: locator.path)
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
+                let url = locator.localURL ?? URL(fileURLWithPath: locator.path, isDirectory: false)
                 continuation.resume(with: Result { try self.readNow(url, store: store, expecting: id, facts: facts) })
+            }
+        }
+    }
+
+    public func transcriptTail(_ locator: TranscriptLocator, agent: Agent) async -> TranscriptTail? {
+        guard locator.host == host, agent != .antigravity,
+              let store = stores.first(where: { $0.agent == agent }) else { return nil }
+        let format = store.format
+        let limit = TranscriptTail.window + 1
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let fd = open(locator.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+                guard fd >= 0 else { continuation.resume(returning: nil); return }
+                let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+                defer { try? handle.close() }
+                let bytes = StoreIO.readTailData(handle, maxBytes: limit)
+                continuation.resume(returning: bytes.flatMap { format.conversationTail($0, startsAtBeginning: $0.count < limit) })
             }
         }
     }

@@ -22,6 +22,90 @@ final class FormatTests: XCTestCase {
     }
     private func locator(_ path: String) -> TranscriptLocator { TranscriptLocator(host: HostID(rawValue: "box"), path: path) }
 
+    private func claudeTail(_ lines: [String]) -> TranscriptTail? {
+        claude.conversationTail(Data(lines.joined(separator: "\n").utf8), startsAtBeginning: true)
+    }
+    private func codexTail(_ lines: [String]) -> TranscriptTail? {
+        codex.conversationTail(Data(lines.joined(separator: "\n").utf8), startsAtBeginning: true)
+    }
+    private static let claudeQuestion = #"{"type":"assistant","timestamp":"2026-10-01T10:00:00Z","message":{"content":[{"type":"thinking","thinking":"x"},{"type":"text","text":"I checked the rollout."},{"type":"text","text":"The command is ready. Want me to run it?"}]}}"#
+
+    /// Only `user` and `assistant` records that are neither `isMeta` nor
+    /// `isSidechain` are turns; whatever else follows is skipped.
+    func testClaudeTailSkipsEverythingButTurns() throws {
+        let lines = [
+            #"{"type":"user","timestamp":"2026-09-30T10:00:00Z","message":{"content":"Check the rollout."}}"#,
+            Self.claudeQuestion,
+            #"{"type":"system","subtype":"stop_hook_summary","timestamp":"2026-10-01T10:00:01Z"}"#,
+            #"{"type":"attachment","attachment":{"type":"hook_success"},"timestamp":"2026-12-02T10:00:00Z"}"#,
+            #"{"type":"user","isMeta":true,"timestamp":"2026-12-02T10:00:01Z","message":{"content":"Base directory for this skill"}}"#,
+            #"{"type":"assistant","isSidechain":true,"timestamp":"2026-12-02T10:00:02Z","message":{"content":"Unrelated?"}}"#,
+            #"{"type":"brand-new-kind","timestamp":"2026-12-02T10:00:03Z"}"#,
+            #"{"type":"assistant","message":{"content":"Shall I"#,
+        ]
+        let tail = try XCTUnwrap(claudeTail(lines))
+        XCTAssertEqual(tail.lastQuestion, "The command is ready. Want me to run it?")
+        XCTAssertEqual(tail.lastActive, TranscriptText.parseDate("2026-10-01T10:00:00Z"), "a turn's time, never a skipped record's")
+        // A window that starts inside a record drops that record.
+        let clipped = Data(("partial line\n" + lines.joined(separator: "\n")).utf8)
+        XCTAssertEqual(claude.conversationTail(clipped, startsAtBeginning: false)?.lastQuestion, tail.lastQuestion)
+    }
+
+    /// A later turn ends the question: a reply, a tool result, or the
+    /// assistant going on past its prose. Its time is the activity, and a
+    /// time that does not parse leaves it out.
+    func testClaudeALaterTurnEndsTheQuestion() {
+        let after = [
+            #"{"type":"user","timestamp":"2026-10-07T10:00:00Z","message":{"content":"I'll run it myself."}}"#,
+            #"{"type":"user","timestamp":"2026-10-07T10:00:00Z","message":{"content":[{"type":"tool_result","content":"Is it?"}]}}"#,
+            #"{"type":"assistant","timestamp":"2026-10-07T10:00:00Z","message":{"content":[{"type":"text","text":"Run it?"},{"type":"tool_use","name":"Bash","input":{}}]}}"#,
+        ]
+        for line in after {
+            XCTAssertNil(claudeTail([Self.claudeQuestion, line])?.lastQuestion, line)
+            XCTAssertEqual(claudeTail([Self.claudeQuestion, line])?.lastActive, TranscriptText.parseDate("2026-10-07T10:00:00Z"))
+        }
+        XCTAssertNil(claudeTail([Self.claudeQuestion, #"{"type":"user","message":{"content":"ok"}}"#])?.lastActive)
+        XCTAssertNil(claudeTail([#"{"type":"mode"}"#])?.lastActive)
+    }
+
+    /// Messages and tool calls are Codex's turns; token counts, task events
+    /// and injected context are skipped.
+    func testCodexTailCountsMessagesAndToolCalls() {
+        let answer = #"{"timestamp":"2026-10-01T10:00:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Tests pass. Should I push?"}],"phase":"final_answer"}}"#
+        let lines = [
+            #"{"timestamp":"2026-10-01T09:59:01Z","type":"response_item","payload":{"type":"reasoning","summary":[]}}"#,
+            answer,
+            #"{"timestamp":"2026-10-01T10:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{}}}"#,
+            #"{"timestamp":"2026-10-01T10:00:03Z","type":"event_msg","payload":{"type":"task_complete","last_agent_message":"Should I push?"}}"#,
+            #"{"timestamp":"2026-10-01T10:03:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>x</environment_context>"}]}}"#,
+        ]
+        XCTAssertEqual(codexTail(lines)?.lastQuestion, "Tests pass. Should I push?")
+        XCTAssertEqual(codexTail(lines)?.lastActive, TranscriptText.parseDate("2026-10-01T10:00:00Z"))
+        let event = #"{"timestamp":"2026-10-01T10:00:00Z","type":"event_msg","payload":{"type":"agent_message","message":"Want me to run it?"}}"#
+        XCTAssertEqual(codexTail([event])?.lastQuestion, "Want me to run it?", "the older event shape")
+        for line in [
+            #"{"type":"event_msg","timestamp":"2026-10-01T10:01:00Z","payload":{"type":"user_message","message":"yes"}}"#,
+            #"{"type":"response_item","timestamp":"2026-10-01T10:01:00Z","payload":{"type":"function_call","name":"shell","arguments":"{}","call_id":"c1"}}"#,
+            #"{"type":"response_item","timestamp":"2026-10-01T10:01:00Z","payload":{"type":"custom_tool_call_output","call_id":"c1","output":"done?"}}"#,
+        ] {
+            XCTAssertNil(codexTail([event, line])?.lastQuestion, line)
+            XCTAssertEqual(codexTail([event, line])?.lastActive, TranscriptText.parseDate("2026-10-01T10:01:00Z"))
+        }
+    }
+
+    /// The closing prose has to end on `?`, outside a code fence; the
+    /// question is its last paragraph, capped at 200 characters.
+    func testAQuestionIsTheLastParagraphEndingOnAQuestionMark() {
+        XCTAssertEqual(TranscriptTail.question(in: "The checks passed.\n\nProceed?  \n"), "Proceed?")
+        XCTAssertEqual(TranscriptTail.question(in: "Ready. Want me\nto proceed?"), "Ready. Want me to proceed?")
+        XCTAssertNil(TranscriptTail.question(in: "Want me to proceed?\n\n```sh\necho $?\n```"))
+        XCTAssertNil(TranscriptTail.question(in: "Here it is:\n\n```sh\necho $?"))
+        XCTAssertNil(TranscriptTail.question(in: "Done."))
+        let long = TranscriptTail.question(in: "Could you \(String(repeating: "check ", count: 50))this?")
+        XCTAssertEqual(long?.count, 201)
+        XCTAssertEqual(long?.hasSuffix("…"), true)
+    }
+
     // MARK: Names and selection
 
     func testCodexNamesCarryTheThreadAndTheRevertSelectionKey() {

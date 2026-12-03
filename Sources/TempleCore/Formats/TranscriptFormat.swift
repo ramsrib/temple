@@ -127,6 +127,8 @@ public protocol TranscriptFormat: Sendable {
     /// Facts from bounded bytes. Nil fields are facts the bytes do not state.
     func facts(_ bytes: TranscriptBytes, name: TranscriptName?, locator: TranscriptLocator,
                modifiedAt: Date, shared: SharedFacts) -> TranscriptFacts
+    /// Details from a bounded EOF window, independent of the catalog's facts.
+    func conversationTail(_ bytes: Data, startsAtBeginning: Bool) -> TranscriptTail?
     /// Inputs outside the transcripts, by path relative to the agent's root.
     var sharedInputs: [String] { get }
     /// Shared facts from those inputs' bytes; a missing input is absent.
@@ -148,6 +150,7 @@ public protocol TranscriptFormat: Sendable {
 }
 
 public extension TranscriptFormat {
+    func conversationTail(_ bytes: Data, startsAtBeginning: Bool) -> TranscriptTail? { nil }
     func select(_ names: [(path: String, name: TranscriptName)]) -> String? { nil }
     var sharedInputs: [String] { [] }
     func sharedFacts(_ inputs: [String: Data]) -> SharedFacts { .empty }

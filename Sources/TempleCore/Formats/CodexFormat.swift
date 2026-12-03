@@ -243,6 +243,46 @@ public struct CodexFormat: TranscriptFormat {
         text.hasPrefix("<") || text.hasPrefix(agentsInstructionsPrefix)
     }
 
+    /// Tool calls and their results: turns, with no closing prose.
+    static let toolItems: Set<String> = [
+        "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output",
+        "local_shell_call", "local_shell_call_output", "web_search_call",
+    ]
+
+    /// A turn is a message or a tool call; every other record is skipped.
+    public func conversationTail(_ bytes: Data, startsAtBeginning: Bool) -> TranscriptTail? {
+        TranscriptTail.jsonLines(bytes, startsAtBeginning: startsAtBeginning) { record in
+            guard let type = record["type"] as? String, let item = record["payload"] as? [String: Any],
+                  let kind = item["type"] as? String else { return .skip }
+            let timestamp = record["timestamp"] as? String
+            switch (type, kind) {
+            case ("event_msg", "agent_message"):
+                return .turn(timestamp: timestamp, closingText: item["message"] as? String)
+            case ("event_msg", "user_message"):
+                return .turn(timestamp: timestamp, closingText: nil)
+            case ("response_item", _) where Self.toolItems.contains(kind):
+                return .turn(timestamp: timestamp, closingText: nil)
+            case ("response_item", "message"):
+                switch item["role"] as? String {
+                case "assistant":
+                    // The final content block, and only prose.
+                    let last = (item["content"] as? [[String: Any]])?.last
+                    return .turn(timestamp: timestamp,
+                                 closingText: last?["type"] as? String == "output_text" ? last?["text"] as? String : nil)
+                case "user":
+                    // Context Codex injects is no one's turn, and may be
+                    // written as a session starts.
+                    return Self.isInjectedBlock(Self.text(from: item) ?? "") ? .skip
+                        : .turn(timestamp: timestamp, closingText: nil)
+                default:
+                    return .skip
+                }
+            default:
+                return .skip
+            }
+        }
+    }
+
     private static func text(from payload: [String: Any]) -> String? {
         if let text = payload["text"] as? String { return text }
         if let message = payload["message"] as? String { return message }

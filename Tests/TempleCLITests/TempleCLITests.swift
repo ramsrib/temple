@@ -192,6 +192,103 @@ final class TempleCLITests: XCTestCase {
         XCTAssertTrue(out.joined().contains("\"id\" : null"), out.joined())
     }
 
+    /// Every `--json` key is snake_case, and these are all of them: a new
+    /// field, or a camelCase one, fails here first.
+    func testEveryJSONOutputHasExactlyItsSnakeCaseKeys() async throws {
+        func keys(_ text: String) throws -> Set<String> {
+            func walk(_ value: Any) -> Set<String> {
+                if let object = value as? [String: Any] {
+                    return object.reduce(into: Set(object.keys)) { $0.formUnion(walk($1.value)) }
+                }
+                if let array = value as? [Any] { return array.reduce(into: []) { $0.formUnion(walk($1)) } }
+                return []
+            }
+            return walk(try JSONSerialization.jsonObject(with: Data(text.utf8)))
+        }
+        let session = ControlSession(id: "abc", host: "box", cli: .claude, project: "/p", title: "t", state: .idle,
+                                     focused: true, resumeCommand: ["claude", "--resume", "abc"], transcript: "/t.jsonl",
+                                     lastActive: Date(timeIntervalSince1970: 0), lastQuestion: "Ready?")
+        let sessionKeys: Set = ["id", "host", "cli", "project", "title", "state", "last_active",
+                                "last_question", "focused", "resume_command", "transcript"]
+        let project = ControlProject(path: "/p", name: "p", sessions: 1, focused: true)
+        let projectKeys: Set = ["path", "name", "sessions", "focused"]
+        let cases: [([String], ControlResponse, Set<String>)] = [
+            (["sessions", "get", "abc"], ControlResponse(session: session), sessionKeys),
+            (["sessions", "open", "abc"], ControlResponse(session: session), sessionKeys),
+            (["sessions", "close", "abc"], ControlResponse(session: session), sessionKeys),
+            (["sessions", "new", directory.path], ControlResponse(session: session), sessionKeys),
+            (["sessions", "ls"], ControlResponse(sessions: [session]), sessionKeys),
+            (["sessions", "search", "t"], ControlResponse(sessions: [session]), sessionKeys),
+            (["projects", "ls"], ControlResponse(projects: [project]), projectKeys),
+            (["projects", "get", "/p"], ControlResponse(sessions: [session], project: project),
+             projectKeys.union(sessionKeys).union(["project", "sessions"])),
+        ]
+        for (arguments, answer, expected) in cases {
+            let exit = await run(arguments + ["--json"], answer: answer)
+            XCTAssertEqual(exit, .ok, "\(arguments)")
+            XCTAssertEqual(try keys(out.last ?? ""), expected, "\(arguments)")
+        }
+        let history = [row("abc", project: "/p", title: "t")]
+        let entryKeys: Set = ["id", "host", "cli", "project", "title", "updated_at", "status"]
+        for (arguments, expected) in [(["history", "ls"], entryKeys), (["history", "search", "t"], entryKeys),
+                                      (["history", "get", "abc"],
+                                       entryKeys.union(["resume_command", "transcript_missing", "folder_missing"]))] {
+            let exit = await run(arguments + ["--json"], history: history)
+            XCTAssertEqual(exit, .ok, "\(arguments)")
+            XCTAssertEqual(try keys(out.last ?? ""), expected, "\(arguments)")
+            XCTAssertTrue(out.last?.contains("\"status\" : \"in_temple\"") == true, out.last ?? "")
+        }
+        // The text table keeps History's own word.
+        _ = await run(["history", "ls"], history: history)
+        XCTAssertTrue(out.last?.contains("in-temple") == true, out.last ?? "")
+    }
+
+    /// Enum values in `--json` are snake_case too, and these are all of them.
+    func testEveryJSONEnumValueIsSnakeCase() async throws {
+        let states: [ControlSession.State] = [.running, .idle, .starting, .attention, .restored, .exited]
+        let sessions = states.map { ControlSession(id: $0.rawValue, cli: .claude, project: "/p", title: "t", state: $0,
+                                                   focused: false) }
+        _ = await run(["sessions", "ls", "--json"], answer: ControlResponse(sessions: sessions))
+        let listed = try XCTUnwrap(JSONSerialization.jsonObject(with: Data((out.last ?? "").utf8)) as? [[String: Any]])
+        XCTAssertEqual(listed.compactMap { $0["state"] as? String },
+                       ["running", "idle", "starting", "attention", "restored", "exited"])
+        XCTAssertEqual(Agent.allCases.map { Output.json($0) }, ["\"claude\"", "\"codex\"", "\"antigravity\""])
+        let statuses: [HistoryEntry.Status] = [.inTemple, .archived, .outside, .conflict]
+        XCTAssertEqual(statuses.map { Output.json($0) }, ["\"in_temple\"", "\"archived\"", "\"outside\"", "\"conflict\""])
+        XCTAssertEqual(statuses.map(\.label), ["in-temple", "archived", "outside", "conflict"])
+    }
+
+    func testGetAndOpenPrintTheSameSessionJSON() async throws {
+        let lastActive = try Date.ISO8601FormatStyle().parse("2026-11-27T10:00:00Z")
+        let session = ControlSession(id: "abc", host: "box", cli: .claude, project: "/p", title: "fix coredns spread",
+                                     state: .idle, focused: true, resumeCommand: ["claude", "--resume", "abc"],
+                                     lastActive: lastActive, lastQuestion: "Want me to run it?")
+        let answer = ControlResponse(session: session)
+        let open = await run(["sessions", "open", "abc", "--host", "box", "--json"], answer: answer)
+        let get = await run(["sessions", "get", "abc", "--host", "box", "--json"], answer: answer)
+        XCTAssertEqual(open, .ok)
+        XCTAssertEqual(get, .ok)
+        XCTAssertEqual(sent.map(\.host), ["box", "box"])
+        XCTAssertEqual(out.count, 2)
+        XCTAssertEqual(out.first, out.last)
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(out[0].utf8)) as? [String: Any])
+        XCTAssertEqual(fields["title"] as? String, "fix coredns spread")
+        XCTAssertEqual(fields["last_active"] as? String, "2026-11-27T10:00:00Z")
+        XCTAssertEqual(fields["last_question"] as? String, "Want me to run it?")
+
+        let now = lastActive.addingTimeInterval(5 * 86_400)
+        let formatter = RelativeDateTimeFormatter()
+        formatter.dateTimeStyle = .named
+        let relative = formatter.localizedString(for: lastActive, relativeTo: now)
+        XCTAssertEqual(Output.opened(session, now: now), """
+            Opened abc · "fix coredns spread" · idle, on screen · last active \(relative)
+            asks: "Want me to run it?"
+            """)
+        // A stamp from a clock ahead of this Mac's is now, not the future.
+        XCTAssertEqual(Output.relative(now.addingTimeInterval(2), now: now), formatter.localizedString(for: now, relativeTo: now))
+        XCTAssertTrue(Output.session(session, now: now).contains("last active: \(relative)"))
+    }
+
     func testTheTableMarksTheSessionOnScreen() async {
         let sessions = [
             ControlSession(id: "a", cli: .claude, project: "/p/one", title: "first", state: .idle, focused: false),

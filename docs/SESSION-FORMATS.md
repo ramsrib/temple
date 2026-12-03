@@ -42,6 +42,9 @@ Temple session, background agents, and importing sessions started elsewhere
 - `{"type":"custom-title","customTitle":"…","sessionId":"…"}` — a `/rename` or
   `--name`; rare.
 - `{"type":"agent-name","agentName":"…"}` — the name agent view shows.
+- For `last_active` and `last_question`, only `user` and `assistant` lines
+  that are neither `isMeta` nor `isSidechain` are turns; every other line is
+  skipped.
 - Plus bookkeeping Temple ignores: `attachment` (hook output), `mode`,
   `permission-mode`, `file-history-snapshot`, `last-prompt`, `pr-link`,
   `system`, `cost-state`, …

@@ -864,6 +864,19 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
         return Date().timeIntervalSince(changed) >= titleQuietWindow
     }
 
+    /// Whether this tab's agent has been given nothing since the spawn that
+    /// started it: `isAtRestNow`'s evidence, without its quiet window or its
+    /// host. No input reached the terminal, no title brought it back from
+    /// rest, and the spawn was no reattach to a run already going. A resumed
+    /// agent boots into running and holds it until the settle timer; the
+    /// command line calls it `starting`. Reporting only: the close and quit
+    /// gates keep their own rules.
+    public func givenNothingSinceSpawn(_ tab: SessionTab) -> Bool {
+        tab.kind == .session && tab.hasSurface
+            && !activeSinceSpawn.contains(tab.id) && !inputSinceSpawn.contains(tab.id)
+            && !unsettledReattach.contains(tab.id)
+    }
+
     /// The tab at rest: its timer cancelled, idle.
     public func settleNow(_ tab: SessionTab) {
         settleTasks[tab.id]?.cancel()

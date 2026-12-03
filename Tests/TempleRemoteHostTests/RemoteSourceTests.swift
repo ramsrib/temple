@@ -103,6 +103,29 @@ final class RemoteSourceTests: XCTestCase {
 
     // MARK: Locate and read
 
+    func testConversationDetailsReadOnlyTheTailOnTheirHost() async throws {
+        let box = Box()
+        let id = uuid()
+        let path = box.claude(id, lines: claudeLines(id, prompt: "head only") + [
+            String(repeating: "x", count: TranscriptTail.window),
+            #"{"type":"assistant","timestamp":"2026-10-01T11:00:00Z","message":{"content":"Changes are ready. Should I run the tests?"}}"#,
+        ])
+        let watching = Watching(box.exec)
+        let source = RemoteSessionSource(host: Self.host, provider: Provider(watching))
+        let locator = TranscriptLocator(host: Self.host, path: path)
+        let checked = try await source.read(locator, agent: .claude, expecting: id, facts: false)
+        XCTAssertEqual(checked.identity, .verified)
+        let tail = await source.transcriptTail(locator, agent: .claude)
+        XCTAssertEqual(tail?.lastQuestion, "Changes are ready. Should I run the tests?")
+        XCTAssertEqual(tail?.lastActive, try Date.ISO8601FormatStyle().parse("2026-10-01T11:00:00Z"))
+        let output = try XCTUnwrap(watching.outputs.last)
+        XCTAssertNotNil(output.range(of: Data("head\t0\n".utf8)))
+        XCTAssertNil(output.range(of: Data("head only".utf8)))
+        let wrongHost = await source.transcriptTail(TranscriptLocator(host: .local, path: path), agent: .claude)
+        XCTAssertNil(wrongHost)
+        XCTAssertEqual(watching.calls, 2)
+    }
+
     func testLocateFindsOnlyTheRequestedIdsAndReadAgreesOnTheSignature() async throws {
         let box = Box()
         let claudeID = uuid(), codexID = uuid(), stranger = uuid()

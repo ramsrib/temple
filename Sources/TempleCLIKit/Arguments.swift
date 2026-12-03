@@ -182,9 +182,9 @@ public enum ArgumentParser {
 
               ls                 Sessions with an open tab (* marks the one on screen)
               search <term>      Open sessions matching a term, best first
-              get <id>           One open session, with its resume command
+              get <id>           Show details for a session that has a tab
               new [dir]          Start a session in a folder (default: here)
-              open <id>          Resume a session in a tab, or focus its tab
+              open <id>          Focus the tab, or resume the session in a new tab
               close <id>         Close a session's tab
 
             Flags:
@@ -195,6 +195,22 @@ public enum ArgumentParser {
               --host <name>      get, open, close: a session on another machine
                                  (default: this Mac)
               --json             Machine-readable output
+
+            What get and open report (--json key in brackets):
+              title [title]      The session's name, as its tab shows it: the name
+                                 you gave it, else the last title its agent set
+              state [state]      What the tab is doing now: running, idle,
+                                 starting (just started and given nothing yet,
+                                 though its agent may be doing its own work),
+                                 attention (it wants you), restored (not
+                                 started yet) or exited. open reports the state
+                                 it found the tab in, before focusing it cleared
+                                 attention
+              last active [last_active]
+                                 When the conversation last moved
+              asks [last_question]
+                                 The question the agent's last message ended on,
+                                 while nobody has answered it yet
             """
         case .history:
             return """
