@@ -116,14 +116,6 @@ enum Output {
 
     static func date(_ date: Date?) -> String { date.map(dateFormatter.string(from:)) ?? "-" }
 
-    /// "5 days ago", "now". A time from a clock ahead of this Mac's reads
-    /// as now, never "in 2 seconds".
-    static func relative(_ date: Date, now: Date) -> String {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.dateTimeStyle = .named
-        return formatter.localizedString(for: min(date, now), relativeTo: now)
-    }
-
     // MARK: Projects and sessions
 
     static func projects(_ projects: [ControlProject]) -> String {
@@ -148,7 +140,7 @@ enum Output {
         session.state.rawValue + (session.focused ? ", on screen" : "")
     }
 
-    static func session(_ session: ControlSession, now: Date = Date()) -> String {
+    static func session(_ session: ControlSession) -> String {
         fields([
             ("id", session.id ?? "pending (Codex has not written it yet)"),
             ("host", session.host.isEmpty ? nil : session.host),
@@ -156,18 +148,14 @@ enum Output {
             ("project", session.project),
             ("title", session.title),
             ("state", state(session)),
-            ("last active", session.lastActive.map { relative($0, now: now) }),
-            ("asks", session.lastQuestion.map { json($0) }),
+            ("last message", session.lastMessageAt),
             ("resume", command(session.resumeCommand)),
             ("transcript", session.transcript),
         ])
     }
 
-    static func opened(_ session: ControlSession, now: Date = Date()) -> String {
-        var line = "Opened \(session.id ?? "pending") · \(json(session.title)) · \(state(session))"
-        if let lastActive = session.lastActive { line += " · last active \(relative(lastActive, now: now))" }
-        if let question = session.lastQuestion { line += "\n" + fields([("asks", json(question))]) }
-        return line
+    static func opened(_ session: ControlSession) -> String {
+        "Opened \(session.id ?? "pending") · \(json(session.title)) · \(state(session))"
     }
 
     // MARK: History

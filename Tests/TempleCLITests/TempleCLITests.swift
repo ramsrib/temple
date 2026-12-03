@@ -207,9 +207,9 @@ final class TempleCLITests: XCTestCase {
         }
         let session = ControlSession(id: "abc", host: "box", cli: .claude, project: "/p", title: "t", state: .idle,
                                      focused: true, resumeCommand: ["claude", "--resume", "abc"], transcript: "/t.jsonl",
-                                     lastActive: Date(timeIntervalSince1970: 0), lastQuestion: "Ready?")
-        let sessionKeys: Set = ["id", "host", "cli", "project", "title", "state", "last_active",
-                                "last_question", "focused", "resume_command", "transcript"]
+                                     lastMessageAt: "2026-11-27T10:00:00Z")
+        let sessionKeys: Set = ["id", "host", "cli", "project", "title", "state", "focused", "resume_command",
+                                "transcript", "last_message_at"]
         let project = ControlProject(path: "/p", name: "p", sessions: 1, focused: true)
         let projectKeys: Set = ["path", "name", "sessions", "focused"]
         let cases: [([String], ControlResponse, Set<String>)] = [
@@ -259,10 +259,9 @@ final class TempleCLITests: XCTestCase {
     }
 
     func testGetAndOpenPrintTheSameSessionJSON() async throws {
-        let lastActive = try Date.ISO8601FormatStyle().parse("2026-11-27T10:00:00Z")
         let session = ControlSession(id: "abc", host: "box", cli: .claude, project: "/p", title: "fix coredns spread",
                                      state: .idle, focused: true, resumeCommand: ["claude", "--resume", "abc"],
-                                     lastActive: lastActive, lastQuestion: "Want me to run it?")
+                                     lastMessageAt: "2026-11-27T10:00:00.123-06:00")
         let answer = ControlResponse(session: session)
         let open = await run(["sessions", "open", "abc", "--host", "box", "--json"], answer: answer)
         let get = await run(["sessions", "get", "abc", "--host", "box", "--json"], answer: answer)
@@ -273,20 +272,10 @@ final class TempleCLITests: XCTestCase {
         XCTAssertEqual(out.first, out.last)
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(out[0].utf8)) as? [String: Any])
         XCTAssertEqual(fields["title"] as? String, "fix coredns spread")
-        XCTAssertEqual(fields["last_active"] as? String, "2026-11-27T10:00:00Z")
-        XCTAssertEqual(fields["last_question"] as? String, "Want me to run it?")
-
-        let now = lastActive.addingTimeInterval(5 * 86_400)
-        let formatter = RelativeDateTimeFormatter()
-        formatter.dateTimeStyle = .named
-        let relative = formatter.localizedString(for: lastActive, relativeTo: now)
-        XCTAssertEqual(Output.opened(session, now: now), """
-            Opened abc · "fix coredns spread" · idle, on screen · last active \(relative)
-            asks: "Want me to run it?"
-            """)
-        // A stamp from a clock ahead of this Mac's is now, not the future.
-        XCTAssertEqual(Output.relative(now.addingTimeInterval(2), now: now), formatter.localizedString(for: now, relativeTo: now))
-        XCTAssertTrue(Output.session(session, now: now).contains("last active: \(relative)"))
+        XCTAssertEqual(fields["state"] as? String, "idle")
+        XCTAssertEqual(fields["last_message_at"] as? String, "2026-11-27T10:00:00.123-06:00", "as recorded")
+        XCTAssertTrue(Output.session(session).contains("last message: 2026-11-27T10:00:00.123-06:00"))
+        XCTAssertEqual(Output.opened(session), #"Opened abc · "fix coredns spread" · idle, on screen"#)
     }
 
     func testTheTableMarksTheSessionOnScreen() async {

@@ -1110,30 +1110,22 @@ it ships in, the same number About shows.
 - **`sessions open` is the app's Open**: it focuses the tab, or resumes the
   session in one. Any id History lists works; a session outside Temple joins as
   opened, an archived one is restored. One that cannot resume is refused with
-  the reason. A successful open prints the session's name, tab state, and how
-  long ago it was active. It waits up to about two seconds after opening for
-  the tab's state and transcript details. A session the open just resumed
+  the reason. A successful open prints the session's name and tab state. It
+  waits up to about two seconds after opening for the tab's state and its
+  transcript check. A session the open just resumed
   reads `starting` until it is given work or Temple settles it to `idle`,
   not `running` while its agent boots (or does work of its own before any
   input). For a tab that was already open, the reply's state is the one
   open found it in: focusing a tab clears `attention`, and the reply still
   says it was waiting on you.
 - **`sessions get --json` and `sessions open --json` use the same fields.**
-  `last_active` is an ISO-8601 timestamp of the last conversation turn in
-  the transcript (a user or assistant message, a tool call or a tool
-  result; never the bookkeeping an agent writes as it starts), or from
-  Antigravity's conversation summary, never later than the file's
-  modification time. It comes from the transcript alone: when that cannot
-  be read or verified, or the turn's time does not parse, the field is left
-  out. Temple's own activity clock, which opening a session moves, is never
-  used. In text it appears as a relative time such as `5 days ago`. When
-  that last turn is an assistant message whose final content block is prose
-  ending with `?` (outside a code fence), `last_question` (shown as `asks:`
-  in text) gives its last paragraph, up to 200 characters. Claude and Codex
-  supply this from a bounded transcript tail. `transcript` is the path of a
-  transcript Temple has just verified as this session's, and is left out
-  when that check fails or does not finish in time. Unavailable fields are
-  omitted, including on remote hosts.
+  `last_message_at` is the time of the transcript's last message, as the
+  agent recorded it (Claude: its last `user` or `assistant` record; Codex:
+  its last message item). It is left out when that record has no time that
+  parses, and for Antigravity.
+  `transcript` is the path of a transcript Temple has just verified as this
+  session's, and is left out when that check fails or does not finish in
+  time. Unavailable fields are omitted, including on remote hosts.
 - **`sessions close` is `⌘W`**: it refuses while the agent is working unless
   given `--force`.
 - **An id names this Mac's session**: `get`, `open` and `close` act on this

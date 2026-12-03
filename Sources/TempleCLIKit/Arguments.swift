@@ -206,11 +206,9 @@ public enum ArgumentParser {
                                  started yet) or exited. open reports the state
                                  it found the tab in, before focusing it cleared
                                  attention
-              last active [last_active]
-                                 When the conversation last moved
-              asks [last_question]
-                                 The question the agent's last message ended on,
-                                 while nobody has answered it yet
+              last message [last_message_at]
+                                 Time of the transcript's last message, as
+                                 recorded
             """
         case .history:
             return """

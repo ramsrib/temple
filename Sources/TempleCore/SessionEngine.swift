@@ -1290,7 +1290,7 @@ private extension TranscriptSummary {
     func withoutTitles() -> TranscriptSummary {
         TranscriptSummary(id: id, agent: agent, locator: locator, modifiedAt: modifiedAt, cwd: cwd,
                           firstPrompt: nil, historyPrompt: nil, createdAt: createdAt,
-                          lastEntryAt: lastEntryAt, gitBranch: gitBranch,
+                          lastEntryAt: lastEntryAt, lastMessageAt: lastMessageAt, gitBranch: gitBranch,
                           model: model, messageCount: messageCount, lastMessagePreview: lastMessagePreview,
                           originator: originator, recordedTitle: nil, sharedTitle: nil,
                           directoryHint: directoryHint, laterPromptHint: laterPromptHint,

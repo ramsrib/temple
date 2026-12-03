@@ -25,15 +25,6 @@ final class LocalSourceReadTests: XCTestCase {
         try Data(#"{"session_id":"\#(thread)","ts":1,"text":"\#(title)"}"#.utf8).write(to: history)
     }
 
-    func testTailReadsTheEndOfTheTranscript() async throws {
-        let file = root.appendingPathComponent("claude/-work/first.jsonl")
-        let source = LocalSessionSource(stores: [ClaudeSessionStore(root: root.appendingPathComponent("claude"))],
-                                        monitorChanges: false)
-        try Data(#"{"type":"assistant","sessionId":"first","message":{"content":"Ready?"}}"#.utf8).write(to: file)
-        let tail = await source.transcriptTail(TranscriptLocator(localURL: file), agent: .claude)
-        XCTAssertEqual(tail?.lastQuestion, "Ready?")
-    }
-
     /// C5: the revision a read reports is the one its shared facts were read
     /// at. Observation moving on mid-read must not stamp the old facts with
     /// the newer revision.

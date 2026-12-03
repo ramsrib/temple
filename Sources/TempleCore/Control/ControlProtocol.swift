@@ -9,7 +9,7 @@ public enum ControlProtocol {
     /// is refused rather than half understood. 2: a session is its id on a
     /// host (ADR-041): requests may name the host, and sessions say theirs.
     /// 3: a session's state can be `starting`, which a version-2 command
-    /// cannot decode, and sessions carry `lastActive` and `lastQuestion`.
+    /// cannot decode, and sessions can carry `lastMessageAt`.
     public static let version = 3
     /// The socket file's name in the state directory.
     public static let socketName = "control.sock"
@@ -90,8 +90,8 @@ public struct ControlSession: Codable, Equatable, Sendable {
     public var project: String
     public var title: String
     public var state: State
-    public var lastActive: Date?
-    public var lastQuestion: String?
+    /// The `timestamp` on the transcript's last message record, as written.
+    public var lastMessageAt: String?
     /// The tab on screen.
     public var focused: Bool
     /// The command that resumes it in a terminal (`get` and `open`).
@@ -99,18 +99,17 @@ public struct ControlSession: Codable, Equatable, Sendable {
     public var transcript: String?
 
     public init(id: String?, host: String = "", cli: Agent, project: String, title: String, state: State, focused: Bool,
-                resumeCommand: [String]? = nil, transcript: String? = nil,
-                lastActive: Date? = nil, lastQuestion: String? = nil) {
+                resumeCommand: [String]? = nil, transcript: String? = nil, lastMessageAt: String? = nil) {
         self.id = id; self.host = host; self.cli = cli; self.project = project; self.title = title
         self.state = state; self.focused = focused
         self.resumeCommand = resumeCommand; self.transcript = transcript
-        self.lastActive = lastActive; self.lastQuestion = lastQuestion
+        self.lastMessageAt = lastMessageAt
     }
 
     /// The command line's `--json` derives its snake_case names from these
     /// (`Output.json`).
     private enum CodingKeys: String, CodingKey {
-        case id, host, cli, project, title, state, focused, resumeCommand, transcript, lastActive, lastQuestion
+        case id, host, cli, project, title, state, focused, resumeCommand, transcript, lastMessageAt
     }
 
     /// A pending session says `"id": null` rather than leaving the key out,
@@ -126,8 +125,7 @@ public struct ControlSession: Codable, Equatable, Sendable {
         try container.encode(focused, forKey: .focused)
         try container.encodeIfPresent(resumeCommand, forKey: .resumeCommand)
         try container.encodeIfPresent(transcript, forKey: .transcript)
-        try container.encodeIfPresent(lastActive, forKey: .lastActive)
-        try container.encodeIfPresent(lastQuestion, forKey: .lastQuestion)
+        try container.encodeIfPresent(lastMessageAt, forKey: .lastMessageAt)
     }
 }
 

@@ -177,12 +177,8 @@ extension AppModel {
     }
 
     /// Open and get report the same detail. A slow host may leave a tab in
-    /// preparation, or fail to return a transcript. Neither delays the reply
+    /// preparation, or fail to verify a transcript. Neither delays the reply
     /// past the short observation window.
-    ///
-    /// `lastActive` and `lastQuestion` come from the verified transcript
-    /// alone, and are left out whenever it cannot say: never from Temple's
-    /// activity clock, which a spawn (an open's included) moves.
     private func controlDetail(_ tab: SessionTab, key: SessionKey, waitForLaunch: Bool = false,
                                locatedTranscript: TranscriptLocator? = nil) async -> ControlSession? {
         let deadline = ContinuousClock.now + .seconds(2)
@@ -190,8 +186,7 @@ extension AppModel {
         let storedHint = row?.state.transcriptPath.map { TranscriptLocator(host: key.host, path: $0) }
         let candidate = row?.transcript ?? locatedTranscript ?? tab.transcriptHint ?? storedHint
         var transcript: TranscriptLocator?
-        var lastActive: Date?
-        var lastQuestion: String?
+        var lastMessageAt: String?
         var reading = false
         var read: Task<Void, Never>?
         if let candidate, candidate.host == key.host,
@@ -201,19 +196,13 @@ extension AppModel {
             read = Task {
                 defer { reading = false }
                 // Even a locator verified by History or the engine can now
-                // point at a different file. Bind the tail to this read.
+                // point at a different file. Antigravity records no time
+                // per message, so its facts are not read.
                 guard let check = try? await source.read(candidate, agent: agent, expecting: key.id,
-                                                         facts: agent == .antigravity),
+                                                         facts: agent != .antigravity),
                       check.identity == .verified, !Task.isCancelled else { return }
                 transcript = candidate
-                // A stamp from a clock ahead of the file's is no later than the file.
-                if agent == .antigravity {
-                    lastActive = check.summary?.lastEntryAt.map { min($0, check.signature.modifiedAt) }
-                } else {
-                    let tail = await source.transcriptTail(candidate, agent: agent)
-                    lastActive = tail?.lastActive.map { min($0, check.signature.modifiedAt) }
-                    lastQuestion = tail?.lastQuestion
-                }
+                lastMessageAt = check.summary?.lastMessageAt
             }
         }
         defer { read?.cancel() }
@@ -227,8 +216,7 @@ extension AppModel {
         let argv = resumeArgv(for: tab)
         session.resumeCommand = argv.isEmpty ? nil : argv
         if let transcript, transcript.host.isLocal { session.transcript = transcript.path }
-        session.lastActive = lastActive
-        session.lastQuestion = lastQuestion
+        session.lastMessageAt = lastMessageAt
         return session
     }
 
