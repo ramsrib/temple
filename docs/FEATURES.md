@@ -1096,8 +1096,8 @@ temple --version
 it ships in, the same number About shows.
 
 - **`projects` and `sessions` are what has a tab**, as the running app shows
-  it: state (running, idle, attention, exited, or restored for a chip whose
-  agent has not started), and `*` for the one on screen. They ask the app over
+  it: state (whether its process has launched, is running or has exited:
+  restored, running or exited), and `*` for the one on screen. They ask the app over
   a socket in the state directory, and say "Temple isn't running" when it is
   not.
 - **`history` is the History tab's All scope**, read by the same code: every
@@ -1110,15 +1110,19 @@ it ships in, the same number About shows.
 - **`sessions open` is the app's Open**: it focuses the tab, or resumes the
   session in one. Any id History lists works; a session outside Temple joins as
   opened, an archived one is restored. One that cannot resume is refused with
-  the reason. A successful open prints the session's name and tab state. It
-  waits up to about two seconds after opening for the tab's state and its
-  transcript check. A session the open just resumed
-  reads `starting` until it is given work or Temple settles it to `idle`,
-  not `running` while its agent boots (or does work of its own before any
-  input). For a tab that was already open, the reply's state is the one
-  open found it in: focusing a tab clears `attention`, and the reply still
-  says it was waiting on you.
+  the reason. A successful open prints the session's name and its state as
+  it is now. It waits up to about two seconds after opening for the tab's
+  state and its transcript check.
 - **`sessions get --json` and `sessions open --json` use the same fields.**
+  They report what Temple knows or the agent itself said, never Temple's
+  reading of it. `state` is whether the session's process has launched, is
+  running or has exited (`restored`, `running`, `exited`); whether its agent
+  is working or waiting on you is the sidebar's, not the command line's.
+  `exit_status` is the status an exited process on this Mac reported.
+  `last_notification` is the agent's last desktop notification since the
+  tab launched, as it sent it: `{"title", "body", "at"}`, whether or not
+  the tab was on screen (a terminal bell is not one). It is kept in memory
+  only.
   `last_message_at` is the time of the transcript's last message, as the
   agent recorded it (Claude: its last `user` or `assistant` record; Codex:
   its last message item). It is left out when that record has no time that

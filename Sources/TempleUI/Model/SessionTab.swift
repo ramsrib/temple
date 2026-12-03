@@ -234,9 +234,20 @@ public final class SessionTab: ObservableObject, Identifiable {
     /// has loaded (ADR-043); cancelled with the launch it watches.
     var processAdoption: Task<Void, Never>?
 
+    /// A desktop notification the agent posted (OSC 9/777), as it sent it.
+    public struct AgentNotification: Equatable, Sendable {
+        public let title: String
+        public let body: String
+        public let at: Date
+    }
+    /// The agent's last notification since this tab's process launched;
+    /// held in memory only.
+    public internal(set) var lastNotification: AgentNotification?
+
     func attach(surface: TerminalSurface, at: Date = Date()) {
         self.surface = surface
         self.spawnedAt = at
+        lastNotification = nil
         find.surface = surface
     }
 }

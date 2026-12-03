@@ -39,7 +39,7 @@ final class ControlServiceTests: XCTestCase {
         let sessionsAnswer = await ask(app, ControlRequest(.sessionsList))
         let sessions = try XCTUnwrap(sessionsAnswer.sessions)
         XCTAssertEqual(sessions.map(\.id), [a.sessionID, a2.sessionID, nil], "grouped by project, then strip order")
-        XCTAssertEqual(sessions[0].state, .attention)
+        XCTAssertEqual(sessions[0].state, .running, "the process runs; the sidebar's attention is not a process fact")
         XCTAssertEqual(sessions[2].cli, .codex)
         XCTAssertNil(pending.sessionID, "a new Codex session is pending until its rollout appears")
         XCTAssertEqual(sessions.filter(\.focused).map(\.id), [a2.sessionID])
@@ -59,19 +59,6 @@ final class ControlServiceTests: XCTestCase {
         XCTAssertEqual(project.sessions?.count, 1)
         let none = await ask(app, ControlRequest(.projectsGet, directory: "/p/none"))
         XCTAssertEqual(none.error?.code, .notFound)
-    }
-
-    /// Focusing a tab clears its attention, so `open` says the state it
-    /// found: an agent opening a blocked tab learns that it is blocked.
-    func testOpenReportsTheAttentionItsFocusClears() async throws {
-        let app = model(try TempleDB.inMemory())
-        let waiting = app.openSessions.newSession(agent: .claude, project: Fixture.key("/p"))
-        _ = app.openSessions.newSession(agent: .claude, project: Fixture.key("/p"))
-        waiting.activity = .needsAttention
-        let opened = await ask(app, ControlRequest(.sessionsOpen, id: waiting.sessionID))
-        XCTAssertEqual(opened.session?.state, .attention)
-        XCTAssertEqual(opened.session?.focused, true)
-        XCTAssertEqual(waiting.activity, .idle, "the click's own behaviour is unchanged")
     }
 
     func testARestoredChipSaysSo() async throws {
@@ -131,7 +118,7 @@ final class ControlServiceTests: XCTestCase {
         XCTAssertNotNil(app.openSessions.openTab(forSessionID: quietID))
         let forced = await ask(app, ControlRequest(.sessionsClose, id: quietID, force: true))
         XCTAssertNil(forced.error)
-        XCTAssertEqual(forced.session?.state, .starting, "it says what it closed: booted, given nothing")
+        XCTAssertEqual(forced.session?.state, .running, "it says what it closed")
     }
 
     func testGetGivesTheResumeCommand() async throws {
@@ -268,35 +255,68 @@ final class ControlServiceTests: XCTestCase {
         }.get()
         defer { server.stop() }
 
-        // Resumed and given nothing to do: starting, not "running".
         let first = try await runBuiltCLI(["sessions", "open", id])
-        XCTAssertEqual(first.trimmingCharacters(in: .newlines), "Opened \(id) · \"fix coredns spread\" · starting, on screen")
-        let tab = try XCTUnwrap(app.openSessions.openTab(for: key))
-        XCTAssertEqual(tab.activity, .running, "the app's own reading is unchanged")
-        let surface = try XCTUnwrap(tab.surface as? FakeTerminalSurface)
+        XCTAssertEqual(first.trimmingCharacters(in: .newlines), "Opened \(id) · \"fix coredns spread\" · running, on screen")
+        XCTAssertNotNil(app.openSessions.openTab(for: key))
 
         let opened = try await runBuiltCLI(["sessions", "open", id, "--json"])
         let got = try await runBuiltCLI(["sessions", "get", id, "--json"])
         XCTAssertEqual(opened, got)
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(got.utf8)) as? [String: Any])
         XCTAssertEqual(fields["title"] as? String, "fix coredns spread")
-        XCTAssertEqual(fields["state"] as? String, "starting")
+        XCTAssertEqual(fields["state"] as? String, "running")
         XCTAssertEqual(fields["last_message_at"] as? String, turnDate)
         XCTAssertEqual(fields["resume_command"] as? [String], ["claude", "--resume", id])
         XCTAssertEqual(fields["transcript"] as? String, file.path)
 
         let fetched = try await runBuiltCLI(["sessions", "get", id])
-        XCTAssertTrue(fetched.contains("state:        starting, on screen"), fetched)
+        XCTAssertTrue(fetched.contains("state:        running, on screen"), fetched)
         XCTAssertTrue(fetched.contains("last message: \(turnDate)"), fetched)
         let listed = await ask(app, ControlRequest(.sessionsList))
         let searched = await ask(app, ControlRequest(.sessionsSearch, term: "coredns"))
         XCTAssertEqual(listed.sessions?.first?.title, "fix coredns spread")
         XCTAssertEqual(searched.sessions?.first?.title, "fix coredns spread")
+    }
 
-        // Input since the spawn is work given: running again.
-        surface.simulateSubmitInput()
-        let working = await ask(app, ControlRequest(.sessionsGet, id: id))
-        XCTAssertEqual(working.session?.state, .running)
+    /// The agent's own notification, as it sent it, whether or not its tab
+    /// is on screen; a bell is not one. A relaunch starts without one.
+    func testLastNotificationIsTheAgentsOwn() async throws {
+        let app = model(try TempleDB.inMemory())
+        let tab = app.openSessions.newSession(agent: .claude, project: Fixture.key("/p"))
+        let id = try XCTUnwrap(tab.sessionID)
+        let surface = try XCTUnwrap(tab.surface as? FakeTerminalSurface)
+        surface.simulateBell()
+        let rung = await ask(app, ControlRequest(.sessionsGet, id: id))
+        XCTAssertNil(rung.session?.lastNotification)
+
+        let before = Date()
+        surface.simulateNotification(title: "Claude Code", body: "Claude needs your permission to use Bash")
+        let shown = await ask(app, ControlRequest(.sessionsGet, id: id))
+        let onScreen = try XCTUnwrap(shown.session?.lastNotification)
+        XCTAssertEqual(onScreen.title, "Claude Code")
+        XCTAssertEqual(onScreen.body, "Claude needs your permission to use Bash")
+        XCTAssertGreaterThanOrEqual(onScreen.at, before)
+
+        _ = app.openSessions.newSession(agent: .claude, project: Fixture.key("/p"))
+        surface.simulateNotification(title: "", body: "Done")
+        let behind = await ask(app, ControlRequest(.sessionsGet, id: id))
+        XCTAssertEqual(behind.session?.lastNotification?.body, "Done")
+        XCTAssertEqual(behind.session?.lastNotification?.title, "")
+        XCTAssertEqual(behind.session?.state, .running)
+    }
+
+    /// An exited process reports the status it exited with.
+    func testAnExitedTabReportsItsExitStatus() async throws {
+        let app = model(try TempleDB.inMemory())
+        let tab = app.openSessions.newSession(agent: .claude, project: Fixture.key("/p"))
+        let id = try XCTUnwrap(tab.sessionID)
+        try XCTUnwrap(tab.surface as? FakeTerminalSurface).simulateExit(status: 3)
+        XCTAssertTrue(tab.activity.isExited, "an early exit keeps its tab")
+        let got = await ask(app, ControlRequest(.sessionsGet, id: id))
+        XCTAssertEqual(got.session?.state, .exited)
+        XCTAssertEqual(got.session?.exitStatus, 3)
+        let running = await ask(app, ControlRequest(.sessionsList))
+        XCTAssertNil(running.sessions?.first { $0.id != id }?.exitStatus)
     }
 
     func testOpenWaitsForTheNamedHostsTabState() async throws {
@@ -313,7 +333,7 @@ final class ControlServiceTests: XCTestCase {
         let app = model(db, hosts: hosts)
 
         let opened = await ask(app, ControlRequest(.sessionsOpen, id: id, host: host.rawValue))
-        XCTAssertEqual(opened.session?.state, .starting)
+        XCTAssertEqual(opened.session?.state, .running)
         XCTAssertEqual(opened.session?.title, "Host copy")
         XCTAssertEqual(opened.session?.host, host.rawValue)
         let got = await ask(app, ControlRequest(.sessionsGet, id: id, host: host.rawValue))

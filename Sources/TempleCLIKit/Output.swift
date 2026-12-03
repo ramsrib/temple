@@ -137,7 +137,13 @@ enum Output {
     static func hostName(_ host: String) -> String { HostID(rawValue: host).displayName }
 
     private static func state(_ session: ControlSession) -> String {
-        session.state.rawValue + (session.focused ? ", on screen" : "")
+        session.state.rawValue + (session.exitStatus.map { " (status \($0))" } ?? "")
+            + (session.focused ? ", on screen" : "")
+    }
+
+    private static func notification(_ notification: ControlSession.Notification) -> String {
+        [notification.title, notification.body].filter { !$0.isEmpty }.map(json).joined(separator: " ")
+            + " at " + notification.at.formatted(.iso8601)
     }
 
     static func session(_ session: ControlSession) -> String {
@@ -149,6 +155,7 @@ enum Output {
             ("title", session.title),
             ("state", state(session)),
             ("last message", session.lastMessageAt),
+            ("notification", session.lastNotification.map(notification)),
             ("resume", command(session.resumeCommand)),
             ("transcript", session.transcript),
         ])

@@ -175,14 +175,14 @@ final class TempleCLITests: XCTestCase {
         _ = await run(["sessions", "get", "abc", "--host", ""])
         XCTAssertEqual(sent.last?.host, "")
         let sessions = [
-            ControlSession(id: "a", cli: .claude, project: "/p/one", title: "here", state: .idle, focused: false),
-            ControlSession(id: "a", host: "box", cli: .claude, project: "/p/one", title: "there", state: .idle, focused: true),
+            ControlSession(id: "a", cli: .claude, project: "/p/one", title: "here", state: .exited, focused: false),
+            ControlSession(id: "a", host: "box", cli: .claude, project: "/p/one", title: "there", state: .exited, focused: true),
         ]
         _ = await run(["sessions", "ls"], answer: ControlResponse(sessions: sessions))
         XCTAssertEqual(out.last, """
-              ID  HOST      CLI     STATE  PROJECT  TITLE
-              a   this Mac  claude  idle   one      here
-            * a   box       claude  idle   one      there
+              ID  HOST      CLI     STATE   PROJECT  TITLE
+              a   this Mac  claude  exited  one      here
+            * a   box       claude  exited  one      there
             """)
     }
 
@@ -205,11 +205,12 @@ final class TempleCLITests: XCTestCase {
             }
             return walk(try JSONSerialization.jsonObject(with: Data(text.utf8)))
         }
-        let session = ControlSession(id: "abc", host: "box", cli: .claude, project: "/p", title: "t", state: .idle,
+        let session = ControlSession(id: "abc", host: "box", cli: .claude, project: "/p", title: "t", state: .exited,
                                      focused: true, resumeCommand: ["claude", "--resume", "abc"], transcript: "/t.jsonl",
-                                     lastMessageAt: "2026-11-27T10:00:00Z")
+                                     exitStatus: 1, lastMessageAt: "2026-11-27T10:00:00Z",
+                                     lastNotification: .init(title: "Claude Code", body: "Done", at: Date(timeIntervalSince1970: 0)))
         let sessionKeys: Set = ["id", "host", "cli", "project", "title", "state", "focused", "resume_command",
-                                "transcript", "last_message_at"]
+                                "transcript", "exit_status", "last_message_at", "last_notification", "body", "at"]
         let project = ControlProject(path: "/p", name: "p", sessions: 1, focused: true)
         let projectKeys: Set = ["path", "name", "sessions", "focused"]
         let cases: [([String], ControlResponse, Set<String>)] = [
@@ -245,13 +246,13 @@ final class TempleCLITests: XCTestCase {
 
     /// Enum values in `--json` are snake_case too, and these are all of them.
     func testEveryJSONEnumValueIsSnakeCase() async throws {
-        let states: [ControlSession.State] = [.running, .idle, .starting, .attention, .restored, .exited]
+        let states: [ControlSession.State] = [.restored, .running, .exited]
         let sessions = states.map { ControlSession(id: $0.rawValue, cli: .claude, project: "/p", title: "t", state: $0,
                                                    focused: false) }
         _ = await run(["sessions", "ls", "--json"], answer: ControlResponse(sessions: sessions))
         let listed = try XCTUnwrap(JSONSerialization.jsonObject(with: Data((out.last ?? "").utf8)) as? [[String: Any]])
         XCTAssertEqual(listed.compactMap { $0["state"] as? String },
-                       ["running", "idle", "starting", "attention", "restored", "exited"])
+                       ["restored", "running", "exited"])
         XCTAssertEqual(Agent.allCases.map { Output.json($0) }, ["\"claude\"", "\"codex\"", "\"antigravity\""])
         let statuses: [HistoryEntry.Status] = [.inTemple, .archived, .outside, .conflict]
         XCTAssertEqual(statuses.map { Output.json($0) }, ["\"in_temple\"", "\"archived\"", "\"outside\"", "\"conflict\""])
@@ -260,8 +261,10 @@ final class TempleCLITests: XCTestCase {
 
     func testGetAndOpenPrintTheSameSessionJSON() async throws {
         let session = ControlSession(id: "abc", host: "box", cli: .claude, project: "/p", title: "fix coredns spread",
-                                     state: .idle, focused: true, resumeCommand: ["claude", "--resume", "abc"],
-                                     lastMessageAt: "2026-11-27T10:00:00.123-06:00")
+                                     state: .running, focused: true, resumeCommand: ["claude", "--resume", "abc"],
+                                     lastMessageAt: "2026-11-27T10:00:00.123-06:00",
+                                     lastNotification: .init(title: "Claude Code", body: "Claude needs your permission",
+                                                             at: Date(timeIntervalSince1970: 1_800_000_000)))
         let answer = ControlResponse(session: session)
         let open = await run(["sessions", "open", "abc", "--host", "box", "--json"], answer: answer)
         let get = await run(["sessions", "get", "abc", "--host", "box", "--json"], answer: answer)
@@ -272,21 +275,28 @@ final class TempleCLITests: XCTestCase {
         XCTAssertEqual(out.first, out.last)
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(out[0].utf8)) as? [String: Any])
         XCTAssertEqual(fields["title"] as? String, "fix coredns spread")
-        XCTAssertEqual(fields["state"] as? String, "idle")
+        XCTAssertEqual(fields["state"] as? String, "running")
+        XCTAssertEqual(fields["last_notification"] as? [String: String],
+                       ["title": "Claude Code", "body": "Claude needs your permission", "at": "2027-01-15T08:00:00Z"])
+        XCTAssertTrue(Output.session(session).contains(
+            #"notification: "Claude Code" "Claude needs your permission" at 2027-01-15T08:00:00Z"#), Output.session(session))
         XCTAssertEqual(fields["last_message_at"] as? String, "2026-11-27T10:00:00.123-06:00", "as recorded")
         XCTAssertTrue(Output.session(session).contains("last message: 2026-11-27T10:00:00.123-06:00"))
-        XCTAssertEqual(Output.opened(session), #"Opened abc · "fix coredns spread" · idle, on screen"#)
+        XCTAssertEqual(Output.opened(session), #"Opened abc · "fix coredns spread" · running, on screen"#)
+        let exited = ControlSession(id: "abc", cli: .claude, project: "/p", title: "t", state: .exited, focused: false,
+                                    exitStatus: 1)
+        XCTAssertEqual(Output.opened(exited), #"Opened abc · "t" · exited (status 1)"#)
     }
 
     func testTheTableMarksTheSessionOnScreen() async {
         let sessions = [
-            ControlSession(id: "a", cli: .claude, project: "/p/one", title: "first", state: .idle, focused: false),
+            ControlSession(id: "a", cli: .claude, project: "/p/one", title: "first", state: .exited, focused: false),
             ControlSession(id: nil, cli: .codex, project: "/p/two", title: "second", state: .running, focused: true),
         ]
         _ = await run(["sessions", "ls"], answer: ControlResponse(sessions: sessions))
         XCTAssertEqual(out.joined(separator: "\n"), """
               ID       CLI     STATE    PROJECT  TITLE
-              a        claude  idle     one      first
+              a        claude  exited   one      first
             * pending  codex   running  two      second
             """)
     }

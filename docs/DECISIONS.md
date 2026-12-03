@@ -1885,26 +1885,30 @@ a development build. It takes no other word or flag.
   It is not "what Return does": Return on an archived row that cannot resume
   restores it without opening a tab, and `open` must never succeed without a
   tab to show for it.
-- **`open` and `get` share the same session details.** They report what
-  the session is doing (`state`), not concepts guessed from transcript text:
-  `last_question` and a derived `last_active` were tried and removed
-  (2026-12). `last_message_at` is the `timestamp` the agent wrote on the
-  transcript's last message record (SESSION-FORMATS.md), as written, read
-  with the identity check's facts: no filtering of turns, no cap, and left
-  out when it is missing or does not parse, or the format has no time per
-  message (Antigravity). A tail that does not join the head starts inside a
-  record, so no message from before the tail is reported.
-  `transcript` is reported only once a read has verified it as this
-  session's. Control protocol 3: sessions can carry the `starting` state,
-  which a version-2 command cannot decode (the socket refuses any other
-  version, so no unknown state can arrive). A running tab whose agent has
-  been given nothing since its spawn started it reports `starting`
-  (`givenNothingSinceSpawn`), not `idle`: a local close still refuses it as
-  working (`isAtRestNow` is for hosts), and the command line must not call
-  idle what its own close calls working. `open` reports the state it found
-  an already open tab in, since its focus clears `attention`. After the open
-  action commits, preparation and the transcript check have a shared
-  two-second observation window.
+- **`open` and `get` share the same session details: only what Temple
+  knows or the agent itself exposes, never Temple's interpretation.**
+  `state` is a process fact: `restored` (the tab has not launched),
+  `running` (its process is alive) or `exited`, with `exit_status` when a
+  process on this Mac reported one (a host tab's status is its ssh
+  client's, and -1 is Temple's own mark for a launch that never ran).
+  `idle`, `attention` and `starting` were reported until 2026-12 and
+  removed: they come from title churn, the bell's grace timing and whether
+  the tab was on screen. The app's own activity and the sidebar dot are
+  unchanged, and `close` keeps its own working check. `last_notification`
+  is the agent's last desktop notification since the tab launched, as it
+  sent it, held in memory on the tab. `last_question` and a derived
+  `last_active` were tried and removed (2026-12). `last_message_at` is the
+  `timestamp` the agent wrote on the transcript's last message record
+  (SESSION-FORMATS.md), as written, read with the identity check's facts:
+  no filtering of turns, no cap, and left out when it is missing or does
+  not parse, or the format has no time per message (Antigravity). A tail
+  that does not join the head starts inside a record, so no message from
+  before the tail is reported. `transcript` is reported only once a read
+  has verified it as this session's. Control protocol 4: the state values changed, so an older
+  command is refused rather than handed a state it cannot decode (the
+  socket refuses any other version). `open` reports the state as it is
+  after the open. After the open action commits, preparation and the
+  transcript check have a shared two-second observation window.
 - **Every command is an action the app already has, with the app's guards.**
   `close` on a running agent asks in the app; the command line cannot ask,
   so it refuses and names `--force`. A verb with no app equivalent does not

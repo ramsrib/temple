@@ -115,7 +115,7 @@ extension AppModel {
                 openSessions.closeTab(tab.id)
                 return ControlResponse(session: closed)
             }
-            let closed = controlSession(tab, atRest: atRest)
+            let closed = controlSession(tab)
             guard commit.commit() else { return Self.expired }
             if atRest { openSessions.settleNow(tab) }
             // An idle agent on a host is stopped now, as ⌘W stops it.
@@ -151,22 +151,27 @@ extension AppModel {
             ?? openSessions.openProjectKeys.first { ControlPaths.sameFolder($0.path, directory) }
     }
 
-    /// `atRest`: the close decided it at rest before applying that (its
-    /// answer says what the close found). An agent given nothing since its
-    /// spawn started it is `starting`, not "running" while it boots.
-    func controlSession(_ tab: SessionTab, atRest: Bool = false) -> ControlSession {
+    /// Process facts only: whether the tab's process was launched, runs or
+    /// ended. Whether its agent is working, idle or waiting is Temple's
+    /// reading of titles and timing (the sidebar's dot), and is not said.
+    /// The exit status is a local process's own; a host tab's is its ssh
+    /// client's, and -1 is Temple's mark for a launch that never ran.
+    func controlSession(_ tab: SessionTab) -> ControlSession {
         let state: ControlSession.State
-        switch (tab.hasSurface, tab.activity) {
-        case (_, .exited): state = .exited
-        case (false, _): state = .restored
-        case (true, .running): state = atRest ? .idle : openSessions.givenNothingSinceSpawn(tab) ? .starting : .running
-        case (true, .idle): state = .idle
-        case (true, .needsAttention): state = .attention
+        var exitStatus: Int?
+        if case .exited(let status) = tab.activity {
+            state = .exited
+            if tab.remote == nil, status >= 0 { exitStatus = Int(status) }
+        } else {
+            state = tab.hasSurface ? .running : .restored
         }
         return ControlSession(
             id: tab.sessionID, host: tab.host.rawValue, cli: tab.agent, project: tab.projectPath,
             title: sessionTabTitle(tab), state: state,
-            focused: tab.id == openSessions.activeTabID)
+            focused: tab.id == openSessions.activeTabID, exitStatus: exitStatus,
+            lastNotification: tab.lastNotification.map {
+                ControlSession.Notification(title: $0.title, body: $0.body, at: $0.at)
+            })
     }
 
     /// Membership and stored facts are available before the engine presents
@@ -297,11 +302,9 @@ extension AppModel {
         if let tab = openSessions.openTab(for: key) {
             guard commit.commit() else { return Self.expired }
             // As the sidebar's click: a tab on a host whose client ended
-            // reconnects, not only comes forward. Focusing clears
-            // `attention`, so the reply says the state it found.
-            let found = controlSession(tab).state
+            // reconnects, not only comes forward.
             openSessions.focusOrReconnect(tab)
-            return await opened(key, found: found)
+            return await opened(key)
         }
         guard let lookup = await HistoryReader.lookup(id, hosts: hostRegistry, members: sessions) else {
             return Self.expired  // cancelled: the deadline has answered already
@@ -317,9 +320,8 @@ extension AppModel {
         if openSessions.isQuitting { return Self.quitting }
         if let tab = openSessions.openTab(for: key) {
             guard commit.commit() else { return Self.expired }
-            let found = controlSession(tab).state
             openSessions.focusOrReconnect(tab)
-            return await opened(key, found: found)
+            return await opened(key)
         }
         let openTabs = Set(openSessions.tabs.compactMap(\.sessionKey))
         let rows = HistoryReader.rows(facts, members: members(id), archivedProjects: overlay.archivedProjectKeys,
@@ -398,19 +400,16 @@ extension AppModel {
     }
 
     /// The tab has to survive the observation window. Focus can move while
-    /// we wait, but a reconnect can remove the tab altogether. `found`: the
-    /// state of a tab that was already open, before the open focused it.
-    private func opened(_ key: SessionKey, found: ControlSession.State? = nil,
-                        locatedTranscript: TranscriptLocator? = nil) async -> ControlResponse {
+    /// we wait, but a reconnect can remove the tab altogether.
+    private func opened(_ key: SessionKey, locatedTranscript: TranscriptLocator? = nil) async -> ControlResponse {
         guard let tab = openSessions.activeTab, tab.sessionKey == key else {
             return .failure(.refused, "Temple did not open it.")
         }
         bringForward()
-        guard var session = await controlDetail(tab, key: key, waitForLaunch: true,
+        guard let session = await controlDetail(tab, key: key, waitForLaunch: true,
                                                 locatedTranscript: locatedTranscript) else {
             return notOpen(key.id, host: key.host, closedDuringOpen: true)
         }
-        if let found { session.state = found }
         return ControlResponse(session: session)
     }
 
