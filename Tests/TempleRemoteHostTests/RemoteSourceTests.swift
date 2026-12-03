@@ -115,22 +115,15 @@ final class RemoteSourceTests: XCTestCase {
         let locator = TranscriptLocator(host: Self.host, path: path)
         let checked = try await source.read(locator, agent: .claude, expecting: id, facts: false)
         XCTAssertEqual(checked.identity, .verified)
-        let tail = await source.transcriptTail(locator, agent: .claude, matching: checked.signature)
-        XCTAssertEqual(tail?.lastQuestion, "Should I run the tests?")
+        let tail = await source.transcriptTail(locator, agent: .claude)
+        XCTAssertEqual(tail?.lastQuestion, "Changes are ready. Should I run the tests?")
         XCTAssertEqual(tail?.lastActive, try Date.ISO8601FormatStyle().parse("2026-10-01T11:00:00Z"))
         let output = try XCTUnwrap(watching.outputs.last)
         XCTAssertNotNil(output.range(of: Data("head\t0\n".utf8)))
         XCTAssertNil(output.range(of: Data("head only".utf8)))
-        let wrongHost = await source.transcriptTail(TranscriptLocator(host: .local, path: path), agent: .claude,
-                                                    matching: checked.signature)
+        let wrongHost = await source.transcriptTail(TranscriptLocator(host: .local, path: path), agent: .claude)
         XCTAssertNil(wrongHost)
         XCTAssertEqual(watching.calls, 2)
-
-        let replacement = claudeLines(uuid()).joined(separator: "\n")
-            + "\n" + #"{"type":"assistant","message":{"content":"Another session's question?"}}"#
-        try Data(replacement.utf8).write(to: URL(fileURLWithPath: path), options: .atomic)
-        let stale = await source.transcriptTail(locator, agent: .claude, matching: checked.signature)
-        XCTAssertNil(stale, "A replacement's tail cannot use the original file's identity")
     }
 
     func testLocateFindsOnlyTheRequestedIdsAndReadAgreesOnTheSignature() async throws {

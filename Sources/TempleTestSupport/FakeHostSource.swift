@@ -438,11 +438,10 @@ public final class FakeHostSource: HostSessionSource, HostSourceDiagnostics, @un
         throw TranscriptReadError.changedDuringRead
     }
 
-    public func transcriptTail(_ locator: TranscriptLocator, agent: Agent,
-                               matching expected: TranscriptSignature) async -> TranscriptTail? {
+    public func transcriptTail(_ locator: TranscriptLocator, agent: Agent) async -> TranscriptTail? {
         await tailGate?.waitUnlessCancelled()
         guard !Task.isCancelled, let file = locked({ files[locator.path] }), locator.host == host, file.agent == agent,
-              !file.unreadable, signature(file) == expected else { return nil }
+              !file.unreadable else { return nil }
         let limit = TranscriptTail.window + 1
         return TranscriptFormats.format(for: agent).conversationTail(Data(file.data.suffix(limit)),
                                                                        startsAtBeginning: file.data.count <= limit)

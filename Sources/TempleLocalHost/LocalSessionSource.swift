@@ -862,8 +862,7 @@ public final class LocalSessionSource: HostSessionSource, HostSourceDiagnostics,
         }
     }
 
-    public func transcriptTail(_ locator: TranscriptLocator, agent: Agent,
-                               matching signature: TranscriptSignature) async -> TranscriptTail? {
+    public func transcriptTail(_ locator: TranscriptLocator, agent: Agent) async -> TranscriptTail? {
         guard locator.host == host, agent != .antigravity,
               let store = stores.first(where: { $0.agent == agent }) else { return nil }
         let format = store.format
@@ -874,16 +873,8 @@ public final class LocalSessionSource: HostSessionSource, HostSourceDiagnostics,
                 guard fd >= 0 else { continuation.resume(returning: nil); return }
                 let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
                 defer { try? handle.close() }
-                // Stat the open descriptor so the proof describes the bytes
-                // we read even if the path is replaced during this call.
-                guard FileSignature(regularFile: fd)?.transcript == signature,
-                      let bytes = StoreIO.readTailData(handle, maxBytes: limit),
-                      bytes.count == min(signature.size, limit),
-                      FileSignature(regularFile: fd)?.transcript == signature else {
-                    continuation.resume(returning: nil)
-                    return
-                }
-                continuation.resume(returning: format.conversationTail(bytes, startsAtBeginning: bytes.count == signature.size))
+                let bytes = StoreIO.readTailData(handle, maxBytes: limit)
+                continuation.resume(returning: bytes.flatMap { format.conversationTail($0, startsAtBeginning: $0.count < limit) })
             }
         }
     }
@@ -1168,16 +1159,6 @@ struct FileSignature: Equatable {
     init(_ url: URL) throws {
         var info = stat()
         guard lstat(url.path, &info) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-        self.init(info)
-    }
-
-    init?(regularFile descriptor: Int32) {
-        var info = stat()
-        guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
-        self.init(info)
-    }
-
-    private init(_ info: stat) {
         date = Date(timeIntervalSince1970: TimeInterval(info.st_mtimespec.tv_sec) + TimeInterval(info.st_mtimespec.tv_nsec) / 1_000_000_000)
         size = Int(info.st_size)
         fileNumber = UInt64(info.st_ino)

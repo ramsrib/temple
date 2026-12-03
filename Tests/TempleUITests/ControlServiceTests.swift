@@ -258,7 +258,7 @@ final class ControlServiceTests: XCTestCase {
         // Resumed and given nothing to do: starting, not "running".
         let first = try await runBuiltCLI(["sessions", "open", id])
         XCTAssertTrue(first.hasPrefix("Opened \(id) · \"fix coredns spread\" · starting, on screen · last active "), first)
-        XCTAssertTrue(first.contains("\nasks: \"Want me to run it?\""), first)
+        XCTAssertTrue(first.contains("\nasks: \"I checked the deployment. Want me to run it?\""), first)
         let tab = try XCTUnwrap(app.openSessions.openTab(for: key))
         XCTAssertEqual(tab.activity, .running, "the app's own reading is unchanged")
         let surface = try XCTUnwrap(tab.surface as? FakeTerminalSurface)
@@ -282,14 +282,14 @@ final class ControlServiceTests: XCTestCase {
         XCTAssertEqual(fields["terminal_title"] as? String, "need user response")
         XCTAssertEqual(fields["state"] as? String, "starting")
         XCTAssertEqual(fields["last_active"] as? String, turnDate)
-        XCTAssertEqual(fields["last_question"] as? String, "Want me to run it?")
+        XCTAssertEqual(fields["last_question"] as? String, "I checked the deployment. Want me to run it?")
         XCTAssertEqual(fields["resume_command"] as? [String], ["claude", "--resume", id])
         XCTAssertEqual(fields["transcript"] as? String, file.path)
 
         let fetched = try await runBuiltCLI(["sessions", "get", id])
         XCTAssertTrue(fetched.contains("terminal:    need user response"), fetched)
         XCTAssertTrue(fetched.contains("state:       starting, on screen"), fetched)
-        XCTAssertTrue(fetched.contains("asks:        \"Want me to run it?\""), fetched)
+        XCTAssertTrue(fetched.contains("asks:        \"I checked the deployment. Want me to run it?\""), fetched)
         // The CLI's process can have a different locale from XCTest.
         let activityLabel = "last active:"
         let activityLine = try XCTUnwrap(fetched.split(separator: "\n").first { $0.hasPrefix(activityLabel) })

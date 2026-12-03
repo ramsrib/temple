@@ -243,29 +243,19 @@ public struct CodexFormat: TranscriptFormat {
         text.hasPrefix("<") || text.hasPrefix(agentsInstructionsPrefix)
     }
 
-    /// Records Codex writes around turns: none of them is conversation. A
-    /// kind not listed here is `.other` (`TranscriptTail`).
-    static let bookkeepingRecords: Set<String> = ["session_meta", "turn_context", "token_usage_record", "world_state"]
-    static let bookkeepingEvents: Set<String> = [
-        "token_count", "task_started", "task_complete", "item_started", "item_completed",
-        "thread_settings_applied", "agent_reasoning", "agent_reasoning_section_break",
-    ]
-    static let bookkeepingItems: Set<String> = ["additional_tools", "configuration_update"]
     /// Tool calls and their results: turns, with no closing prose.
     static let toolItems: Set<String> = [
         "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output",
         "local_shell_call", "local_shell_call_output", "web_search_call",
     ]
 
+    /// A turn is a message or a tool call; every other record is skipped.
     public func conversationTail(_ bytes: Data, startsAtBeginning: Bool) -> TranscriptTail? {
         TranscriptTail.jsonLines(bytes, startsAtBeginning: startsAtBeginning) { record in
-            guard let type = record["type"] as? String else { return .other }
-            if Self.bookkeepingRecords.contains(type) { return .bookkeeping }
-            guard let item = record["payload"] as? [String: Any], let kind = item["type"] as? String else { return .other }
+            guard let type = record["type"] as? String, let item = record["payload"] as? [String: Any],
+                  let kind = item["type"] as? String else { return .skip }
             let timestamp = record["timestamp"] as? String
             switch (type, kind) {
-            case ("event_msg", _) where Self.bookkeepingEvents.contains(kind): return .bookkeeping
-            case ("response_item", _) where Self.bookkeepingItems.contains(kind): return .bookkeeping
             case ("event_msg", "agent_message"):
                 return .turn(timestamp: timestamp, closingText: item["message"] as? String)
             case ("event_msg", "user_message"):
@@ -276,20 +266,19 @@ public struct CodexFormat: TranscriptFormat {
                 switch item["role"] as? String {
                 case "assistant":
                     // The final content block, and only prose.
-                    guard let last = (item["content"] as? [[String: Any]])?.last,
-                          last["type"] as? String == "output_text", let text = last["text"] as? String
-                    else { return .turn(timestamp: timestamp, closingText: nil) }
-                    return .turn(timestamp: timestamp, closingText: text)
+                    let last = (item["content"] as? [[String: Any]])?.last
+                    return .turn(timestamp: timestamp,
+                                 closingText: last?["type"] as? String == "output_text" ? last?["text"] as? String : nil)
                 case "user":
                     // Context Codex injects is no one's turn, and may be
                     // written as a session starts.
-                    return Self.isInjectedBlock(Self.text(from: item) ?? "") ? .other
+                    return Self.isInjectedBlock(Self.text(from: item) ?? "") ? .skip
                         : .turn(timestamp: timestamp, closingText: nil)
                 default:
-                    return .other
+                    return .skip
                 }
             default:
-                return .other
+                return .skip
             }
         }
     }

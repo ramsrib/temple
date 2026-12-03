@@ -222,7 +222,7 @@ extension AppModel {
                 if agent == .antigravity {
                     lastActive = check.summary?.lastEntryAt.map { min($0, check.signature.modifiedAt) }
                 } else {
-                    let tail = await source.transcriptTail(candidate, agent: agent, matching: check.signature)
+                    let tail = await source.transcriptTail(candidate, agent: agent)
                     lastActive = tail?.lastActive.map { min($0, check.signature.modifiedAt) }
                     lastQuestion = tail?.lastQuestion
                 }

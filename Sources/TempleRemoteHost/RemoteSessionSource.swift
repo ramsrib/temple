@@ -98,10 +98,9 @@ public struct RemoteSessionSource: HostSessionSource {
         return try await access.read(locator, agent: agent, expecting: id, facts: facts)
     }
 
-    public func transcriptTail(_ locator: TranscriptLocator, agent: Agent,
-                               matching signature: TranscriptSignature) async -> TranscriptTail? {
+    public func transcriptTail(_ locator: TranscriptLocator, agent: Agent) async -> TranscriptTail? {
         guard locator.host == host, agent != .antigravity else { return nil }
-        return await access?.transcriptTail(locator, agent: agent, matching: signature)
+        return await access?.transcriptTail(locator, agent: agent)
     }
 
     /// The listing's own answer per store decides "not found": only a
@@ -760,13 +759,12 @@ actor RemoteTranscriptAccess {
         return answer
     }
 
-    func transcriptTail(_ locator: TranscriptLocator, agent: Agent, matching signature: TranscriptSignature) async -> TranscriptTail? {
+    func transcriptTail(_ locator: TranscriptLocator, agent: Agent) async -> TranscriptTail? {
         let limit = TranscriptTail.window + 1
         guard case .bytes(let read)? = try? await readOnce(locator.path, headBytes: 0, window: limit,
                                                            facts: false, home: "", id: "", tailOnly: true),
-              read.opening == signature, read.closing == signature, read.head.isEmpty,
-              let tail = read.tail, tail.count == min(read.closing.size, limit) else { return nil }
-        return TranscriptFormats.format(for: agent).conversationTail(tail, startsAtBeginning: tail.count == read.closing.size)
+              let tail = read.tail else { return nil }
+        return TranscriptFormats.format(for: agent).conversationTail(tail, startsAtBeginning: tail.count < limit)
     }
 
     private func readOnce(_ path: String, headBytes: Int, window: Int, facts: Bool, home: String,

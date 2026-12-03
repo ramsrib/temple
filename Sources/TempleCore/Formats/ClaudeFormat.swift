@@ -129,71 +129,22 @@ public struct ClaudeFormat: TranscriptFormat {
         ))
     }
 
-    /// Records Claude Code writes around turns, by `type`: none of them is
-    /// conversation. A type not listed is `.other` (`TranscriptTail`).
-    static let bookkeepingRecords: Set<String> = [
-        "summary", "file-history-snapshot", "file-history-delta", "last-prompt", "mode", "permission-mode",
-        "session-owner", "atis-latch", "cost-state", "pr-link", "api-request", "api-request-blob",
-        "api-request-shape", "agent-name", "ai-title", "custom-title", "artifact-autoreact-ledger",
-        "artifact-comment-monitor", "bridge-session", "frame-link", "tools-used",
-    ]
-    /// `system` records that are bookkeeping, by `subtype`. Any other (a
-    /// local command, a compaction) is `.other`.
-    static let bookkeepingSystemRecords: Set<String> = [
-        "stop_hook_summary", "turn_duration", "away_summary", "informational", "bridge_status",
-    ]
-
-    /// User records Claude Code writes for a local slash command (`/cost`,
-    /// `/model`) or a `!` shell command, by their opening tag: the command
-    /// echo and its output. They are not a turn (no activity: a command that
-    /// moves the conversation, like a skill, is followed by one that is), but
-    /// the user acted, so like `.other` they leave any question out.
-    static let localCommandTags = [
-        "<command-name>", "<command-message>", "<command-args>", "<local-command-stdout>",
-        "<local-command-stderr>", "<local-command-caveat>", "<bash-input>", "<bash-stdout>", "<bash-stderr>",
-    ]
-
+    /// A turn is a `user` or `assistant` record that is neither `isMeta`
+    /// (injected context) nor `isSidechain` (a subagent's); every other
+    /// record is skipped.
     public func conversationTail(_ bytes: Data, startsAtBeginning: Bool) -> TranscriptTail? {
         TranscriptTail.jsonLines(bytes, startsAtBeginning: startsAtBeginning) { record in
-            guard let type = record["type"] as? String else { return .other }
-            if Self.bookkeepingRecords.contains(type) { return .bookkeeping }
-            if type == "system", let subtype = record["subtype"] as? String,
-               Self.bookkeepingSystemRecords.contains(subtype) { return .bookkeeping }
-            // Attachments are context the harness injects (hook output, file
-            // reads, reminders), except a prompt the user queued mid-turn.
-            if type == "attachment" {
-                let kind = (record["attachment"] as? [String: Any])?["type"] as? String
-                return kind == nil || kind == "queued_command" ? .other : .bookkeeping
-            }
-            guard type == "user" || type == "assistant", let message = record["message"] as? [String: Any] else {
-                return .other
-            }
-            if type == "user" {
-                // Injected context (skill bodies, image notes, peer messages)
-                // and local command echoes, not something said to Claude.
-                // A compaction summary is Claude's own writing, not a turn.
-                if ["isMeta", "isCompactSummary", "isVisibleInTranscriptOnly"].contains(where: { record[$0] as? Bool == true }) {
-                    return .other
-                }
-                if let text = Self.text(from: message["content"])?.drop(while: \.isWhitespace),
-                   Self.localCommandTags.contains(where: { text.hasPrefix($0) }) { return .other }
-            }
+            guard let type = record["type"] as? String, type == "user" || type == "assistant",
+                  record["isMeta"] as? Bool != true, record["isSidechain"] as? Bool != true,
+                  let message = record["message"] as? [String: Any] else { return .skip }
             let timestamp = record["timestamp"] as? String
-            // An API error Claude Code writes in the assistant's place is not
-            // a turn; a reply cut off mid-stream is, but ends on no question.
-            if type == "assistant",
-               record["isApiErrorMessage"] as? Bool == true || message["model"] as? String == "<synthetic>" {
-                return .other
-            }
-            guard type == "assistant", record["isSidechain"] as? Bool != true,
-                  record["isAbortedMidStream"] as? Bool != true else { return .turn(timestamp: timestamp, closingText: nil) }
-            // The final content block, and only prose: a tool call, thinking
-            // or a block of a kind not known here after the text means it went on.
+            guard type == "assistant" else { return .turn(timestamp: timestamp, closingText: nil) }
+            // The final content block, and only prose: a tool call or
+            // thinking after the text means it went on.
             let content = message["content"]
             if let text = content as? String { return .turn(timestamp: timestamp, closingText: text) }
-            guard let last = (content as? [[String: Any]])?.last, last["type"] as? String == "text",
-                  let text = last["text"] as? String else { return .turn(timestamp: timestamp, closingText: nil) }
-            return .turn(timestamp: timestamp, closingText: text)
+            let last = (content as? [[String: Any]])?.last
+            return .turn(timestamp: timestamp, closingText: last?["type"] as? String == "text" ? last?["text"] as? String : nil)
         }
     }
 

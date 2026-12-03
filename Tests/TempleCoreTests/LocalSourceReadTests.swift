@@ -25,24 +25,13 @@ final class LocalSourceReadTests: XCTestCase {
         try Data(#"{"session_id":"\#(thread)","ts":1,"text":"\#(title)"}"#.utf8).write(to: history)
     }
 
-    func testTailOnlyReadsTheFileWhoseIdentityWasVerified() async throws {
+    func testTailReadsTheEndOfTheTranscript() async throws {
         let file = root.appendingPathComponent("claude/-work/first.jsonl")
-        let locator = TranscriptLocator(localURL: file)
         let source = LocalSessionSource(stores: [ClaudeSessionStore(root: root.appendingPathComponent("claude"))],
                                         monitorChanges: false)
-        func write(_ id: String, _ question: String) throws {
-            let line = #"{"type":"assistant","sessionId":"\#(id)","message":{"content":"\#(question)"}}"#
-            try Data(line.utf8).write(to: file, options: .atomic)
-        }
-        try write("first", "Ready?")
-        let checked = try await source.read(locator, agent: .claude, expecting: "first", facts: false)
-        XCTAssertEqual(checked.identity, .verified)
-        let tail = await source.transcriptTail(locator, agent: .claude, matching: checked.signature)
+        try Data(#"{"type":"assistant","sessionId":"first","message":{"content":"Ready?"}}"#.utf8).write(to: file)
+        let tail = await source.transcriptTail(TranscriptLocator(localURL: file), agent: .claude)
         XCTAssertEqual(tail?.lastQuestion, "Ready?")
-
-        try write("other", "Retry?")
-        let replaced = await source.transcriptTail(locator, agent: .claude, matching: checked.signature)
-        XCTAssertNil(replaced)
     }
 
     /// C5: the revision a read reports is the one its shared facts were read
