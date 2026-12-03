@@ -207,9 +207,8 @@ final class TempleCLITests: XCTestCase {
         }
         let session = ControlSession(id: "abc", host: "box", cli: .claude, project: "/p", title: "t", state: .idle,
                                      focused: true, resumeCommand: ["claude", "--resume", "abc"], transcript: "/t.jsonl",
-                                     terminalTitle: "terminal", lastActive: Date(timeIntervalSince1970: 0),
-                                     lastQuestion: "Ready?")
-        let sessionKeys: Set = ["id", "host", "cli", "project", "title", "terminal_title", "state", "last_active",
+                                     lastActive: Date(timeIntervalSince1970: 0), lastQuestion: "Ready?")
+        let sessionKeys: Set = ["id", "host", "cli", "project", "title", "state", "last_active",
                                 "last_question", "focused", "resume_command", "transcript"]
         let project = ControlProject(path: "/p", name: "p", sessions: 1, focused: true)
         let projectKeys: Set = ["path", "name", "sessions", "focused"]
@@ -246,13 +245,13 @@ final class TempleCLITests: XCTestCase {
 
     /// Enum values in `--json` are snake_case too, and these are all of them.
     func testEveryJSONEnumValueIsSnakeCase() async throws {
-        let states: [ControlSession.State] = [.running, .idle, .starting, .attention, .restored, .exited, .unknown]
+        let states: [ControlSession.State] = [.running, .idle, .starting, .attention, .restored, .exited]
         let sessions = states.map { ControlSession(id: $0.rawValue, cli: .claude, project: "/p", title: "t", state: $0,
                                                    focused: false) }
         _ = await run(["sessions", "ls", "--json"], answer: ControlResponse(sessions: sessions))
         let listed = try XCTUnwrap(JSONSerialization.jsonObject(with: Data((out.last ?? "").utf8)) as? [[String: Any]])
         XCTAssertEqual(listed.compactMap { $0["state"] as? String },
-                       ["running", "idle", "starting", "attention", "restored", "exited", "unknown"])
+                       ["running", "idle", "starting", "attention", "restored", "exited"])
         XCTAssertEqual(Agent.allCases.map { Output.json($0) }, ["\"claude\"", "\"codex\"", "\"antigravity\""])
         let statuses: [HistoryEntry.Status] = [.inTemple, .archived, .outside, .conflict]
         XCTAssertEqual(statuses.map { Output.json($0) }, ["\"in_temple\"", "\"archived\"", "\"outside\"", "\"conflict\""])
@@ -263,8 +262,7 @@ final class TempleCLITests: XCTestCase {
         let lastActive = try Date.ISO8601FormatStyle().parse("2026-11-27T10:00:00Z")
         let session = ControlSession(id: "abc", host: "box", cli: .claude, project: "/p", title: "fix coredns spread",
                                      state: .idle, focused: true, resumeCommand: ["claude", "--resume", "abc"],
-                                     terminalTitle: "need user response", lastActive: lastActive,
-                                     lastQuestion: "Want me to run it?")
+                                     lastActive: lastActive, lastQuestion: "Want me to run it?")
         let answer = ControlResponse(session: session)
         let open = await run(["sessions", "open", "abc", "--host", "box", "--json"], answer: answer)
         let get = await run(["sessions", "get", "abc", "--host", "box", "--json"], answer: answer)
@@ -275,7 +273,6 @@ final class TempleCLITests: XCTestCase {
         XCTAssertEqual(out.first, out.last)
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(out[0].utf8)) as? [String: Any])
         XCTAssertEqual(fields["title"] as? String, "fix coredns spread")
-        XCTAssertEqual(fields["terminal_title"] as? String, "need user response")
         XCTAssertEqual(fields["last_active"] as? String, "2026-11-27T10:00:00Z")
         XCTAssertEqual(fields["last_question"] as? String, "Want me to run it?")
 
@@ -289,7 +286,6 @@ final class TempleCLITests: XCTestCase {
             """)
         // A stamp from a clock ahead of this Mac's is now, not the future.
         XCTAssertEqual(Output.relative(now.addingTimeInterval(2), now: now), formatter.localizedString(for: now, relativeTo: now))
-        XCTAssertTrue(Output.session(session, now: now).contains("terminal:    need user response"))
         XCTAssertTrue(Output.session(session, now: now).contains("last active: \(relative)"))
     }
 
@@ -308,22 +304,13 @@ final class TempleCLITests: XCTestCase {
 
     // MARK: History
 
-    private func row(_ id: String, agent: Agent = .claude, project: String?, title: String?,
-                     generatedTitle: String? = nil, host: HostID = .local) -> HistoryRow {
+    private func row(_ id: String, agent: Agent = .claude, project: String?, title: String,
+                     host: HostID = .local) -> HistoryRow {
         HistoryRow(member: Session(state: SessionState(
-            id: id, pinned: false, archived: false, customName: nil, color: nil, generatedTitle: generatedTitle,
+            id: id, pinned: false, archived: false, customName: nil, color: nil, generatedTitle: nil,
             lastOpenedAt: nil, joinedVia: .imported, joinedAt: nil, agent: agent, host: host,
             directory: project, directorySource: project == nil ? nil : .tab, title: title,
             lastActiveAt: Date(timeIntervalSince1970: 1_700_000_000))))
-    }
-
-    func testEveryHistoryVerbUsesTheOlderStoredNameWhenTitleIsMissing() async {
-        let history = [row("abc", project: "/p", title: nil, generatedTitle: "Old stored name")]
-        for arguments in [["ls"], ["search", "stored name"], ["get", "abc"]] {
-            let exit = await run(["history"] + arguments + ["--json"], history: history)
-            XCTAssertEqual(exit, .ok)
-            XCTAssertTrue(out.last?.contains("\"title\" : \"Old stored name\"") == true, out.last ?? "")
-        }
     }
 
     func testHistoryFiltersAndSearches() async throws {

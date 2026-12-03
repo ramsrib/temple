@@ -199,9 +199,6 @@ public enum ArgumentParser {
             What get and open report (--json key in brackets):
               title [title]      The session's name, as the sidebar shows it: the
                                  name you gave it, else the last title its agent set
-              terminal [terminal_title]
-                                 The tab's terminal title, when it differs from the
-                                 name (as for a session you renamed)
               state [state]      What the tab is doing now: running, idle,
                                  starting (just started, given nothing yet),
                                  attention (it wants you), restored (not

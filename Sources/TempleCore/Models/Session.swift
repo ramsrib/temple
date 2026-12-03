@@ -36,18 +36,6 @@ public struct Session: Identifiable, Hashable, Sendable {
     public var displayTitle: String {
         state.customName ?? ownTitle ?? Self.untitled
     }
-    /// The command line's name for it (ADR-034): `namedTitle` (a blank title
-    /// names nothing), else the `generated_title` an older build wrote after
-    /// v10 copied that column to `title`. Only the command line reads it; the
-    /// app's surfaces keep `displayTitle`.
-    public var commandLineTitle: String? {
-        func name(_ title: String?) -> String? {
-            guard let title, !title.allSatisfy(\.isWhitespace),
-                  agent?.isPlaceholderTitle(title, directory: directory) != true else { return nil }
-            return title
-        }
-        return state.customName ?? name(state.title) ?? name(state.generatedTitle)
-    }
     /// Every title the row knows the session by, the displayed one first:
     /// a rename (or the agent retitling itself) hides the original title
     /// from view, not from search. All of them come from the row; nothing

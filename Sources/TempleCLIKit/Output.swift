@@ -24,7 +24,7 @@ public struct HistoryEntry: Codable, Equatable, Sendable {
         host = row.host.rawValue
         cli = row.agent
         project = row.project?.path
-        title = row.member?.commandLineTitle ?? row.title
+        title = row.title
         updatedAt = row.updatedAt == .distantPast ? nil : row.updatedAt
         status = Status(row.standing)
         if detail {
@@ -155,7 +155,6 @@ enum Output {
             ("cli", session.cli.rawValue),
             ("project", session.project),
             ("title", session.title),
-            ("terminal", session.terminalTitle),
             ("state", state(session)),
             ("last active", session.lastActive.map { relative($0, now: now) }),
             ("asks", session.lastQuestion.map { json($0) }),

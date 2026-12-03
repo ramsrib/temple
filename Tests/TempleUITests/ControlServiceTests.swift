@@ -263,23 +263,11 @@ final class ControlServiceTests: XCTestCase {
         XCTAssertEqual(tab.activity, .running, "the app's own reading is unchanged")
         let surface = try XCTUnwrap(tab.surface as? FakeTerminalSurface)
 
-        // A title the terminal is given becomes the stored title once kept,
-        // as the sidebar shows it: the command line reports that name.
-        surface.simulateTitle("need user response")
-        app.overlay.flushPendingTitles()
-        let kept = await ask(app, ControlRequest(.sessionsGet, id: id))
-        XCTAssertEqual(kept.session?.title, "need user response")
-        XCTAssertNil(kept.session?.terminalTitle)
-        XCTAssertEqual(kept.session?.state, .starting)
-
-        // A renamed session keeps its name, and the terminal's title is apart.
-        try db.setCustomName("fix coredns spread", sessionID: id, host: .local)
         let opened = try await runBuiltCLI(["sessions", "open", id, "--json"])
         let got = try await runBuiltCLI(["sessions", "get", id, "--json"])
         XCTAssertEqual(opened, got)
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(got.utf8)) as? [String: Any])
         XCTAssertEqual(fields["title"] as? String, "fix coredns spread")
-        XCTAssertEqual(fields["terminal_title"] as? String, "need user response")
         XCTAssertEqual(fields["state"] as? String, "starting")
         XCTAssertEqual(fields["last_active"] as? String, turnDate)
         XCTAssertEqual(fields["last_question"] as? String, "I checked the deployment. Want me to run it?")
@@ -287,7 +275,6 @@ final class ControlServiceTests: XCTestCase {
         XCTAssertEqual(fields["transcript"] as? String, file.path)
 
         let fetched = try await runBuiltCLI(["sessions", "get", id])
-        XCTAssertTrue(fetched.contains("terminal:    need user response"), fetched)
         XCTAssertTrue(fetched.contains("state:       starting, on screen"), fetched)
         XCTAssertTrue(fetched.contains("asks:        \"I checked the deployment. Want me to run it?\""), fetched)
         // The CLI's process can have a different locale from XCTest.
@@ -300,11 +287,6 @@ final class ControlServiceTests: XCTestCase {
         let searched = await ask(app, ControlRequest(.sessionsSearch, term: "coredns"))
         XCTAssertEqual(listed.sessions?.first?.title, "fix coredns spread")
         XCTAssertEqual(searched.sessions?.first?.title, "fix coredns spread")
-
-        surface.simulateTitle("claude: project")
-        let placeholder = await ask(app, ControlRequest(.sessionsGet, id: id))
-        XCTAssertEqual(placeholder.session?.title, "fix coredns spread")
-        XCTAssertNil(placeholder.session?.terminalTitle)
 
         // Input since the spawn is work given: running again.
         surface.simulateSubmitInput()

@@ -9,8 +9,7 @@ public enum ControlProtocol {
     /// is refused rather than half understood. 2: a session is its id on a
     /// host (ADR-041): requests may name the host, and sessions say theirs.
     /// 3: a session's state can be `starting`, which a version-2 command
-    /// cannot decode, and sessions carry `terminalTitle`, `lastActive` and
-    /// `lastQuestion`.
+    /// cannot decode, and sessions carry `lastActive` and `lastQuestion`.
     public static let version = 3
     /// The socket file's name in the state directory.
     public static let socketName = "control.sock"
@@ -78,13 +77,6 @@ public struct ControlSession: Codable, Equatable, Sendable {
         /// Its agent was started and has been given nothing since: booting,
         /// or resumed and waiting, before Temple has settled it to idle.
         case starting
-        /// A state this build does not know, from a newer Temple: one
-        /// session's unknown state must not fail a whole reply.
-        case unknown
-
-        public init(from decoder: any Decoder) throws {
-            self = State(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
-        }
     }
 
     /// The CLI's own session id; nil while a new Codex session has none yet
@@ -95,7 +87,6 @@ public struct ControlSession: Codable, Equatable, Sendable {
     public var cli: Agent
     public var project: String
     public var title: String
-    public var terminalTitle: String?
     public var state: State
     public var lastActive: Date?
     public var lastQuestion: String?
@@ -106,21 +97,18 @@ public struct ControlSession: Codable, Equatable, Sendable {
     public var transcript: String?
 
     public init(id: String?, host: String = "", cli: Agent, project: String, title: String, state: State, focused: Bool,
-                resumeCommand: [String]? = nil, transcript: String? = nil, terminalTitle: String? = nil,
+                resumeCommand: [String]? = nil, transcript: String? = nil,
                 lastActive: Date? = nil, lastQuestion: String? = nil) {
         self.id = id; self.host = host; self.cli = cli; self.project = project; self.title = title
         self.state = state; self.focused = focused
         self.resumeCommand = resumeCommand; self.transcript = transcript
-        self.terminalTitle = terminalTitle; self.lastActive = lastActive; self.lastQuestion = lastQuestion
+        self.lastActive = lastActive; self.lastQuestion = lastQuestion
     }
 
-    /// The socket's wire names, spelled out so that renaming a property
-    /// never changes the protocol. The command line's `--json` derives its
-    /// snake_case names from these (`Output.json`).
+    /// The command line's `--json` derives its snake_case names from these
+    /// (`Output.json`).
     private enum CodingKeys: String, CodingKey {
-        case id = "id", host = "host", cli = "cli", project = "project", title = "title", state = "state"
-        case focused = "focused", resumeCommand = "resumeCommand", transcript = "transcript"
-        case terminalTitle = "terminalTitle", lastActive = "lastActive", lastQuestion = "lastQuestion"
+        case id, host, cli, project, title, state, focused, resumeCommand, transcript, lastActive, lastQuestion
     }
 
     /// A pending session says `"id": null` rather than leaving the key out,
@@ -136,7 +124,6 @@ public struct ControlSession: Codable, Equatable, Sendable {
         try container.encode(focused, forKey: .focused)
         try container.encodeIfPresent(resumeCommand, forKey: .resumeCommand)
         try container.encodeIfPresent(transcript, forKey: .transcript)
-        try container.encodeIfPresent(terminalTitle, forKey: .terminalTitle)
         try container.encodeIfPresent(lastActive, forKey: .lastActive)
         try container.encodeIfPresent(lastQuestion, forKey: .lastQuestion)
     }

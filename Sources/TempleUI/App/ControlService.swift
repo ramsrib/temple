@@ -163,17 +163,10 @@ extension AppModel {
         case (true, .idle): state = .idle
         case (true, .needsAttention): state = .attention
         }
-        let row = tab.sessionKey.flatMap(controlRow)
-        let title = controlTitle(tab, row: row)
-        let terminalTitle = tab.terminalTitle.flatMap { terminal in
-            terminal.isEmpty || terminal == title || terminal == Session.untitled
-                || tab.agent.isPlaceholderTitle(terminal, directory: tab.projectPath) ? nil : terminal
-        }
         return ControlSession(
             id: tab.sessionID, host: tab.host.rawValue, cli: tab.agent, project: tab.projectPath,
-            title: title, state: state,
-            focused: tab.id == openSessions.activeTabID,
-            terminalTitle: terminalTitle)
+            title: sessionTabTitle(tab), state: state,
+            focused: tab.id == openSessions.activeTabID)
     }
 
     /// Membership and stored facts are available before the engine presents
@@ -181,11 +174,6 @@ extension AppModel {
     private func controlRow(_ key: SessionKey) -> Session? {
         let presented = presentedByID[key]
         return overlay.rows[key].map { Session(state: $0, resolution: presented?.resolution) } ?? presented
-    }
-
-    private func controlTitle(_ tab: SessionTab, row: Session?) -> String {
-        if let title = row?.commandLineTitle { return title }
-        return tab.agent.isPlaceholderTitle(tab.title, directory: tab.projectPath) ? Session.untitled : tab.title
     }
 
     /// Open and get report the same detail. A slow host may leave a tab in
@@ -245,17 +233,15 @@ extension AppModel {
     }
 
     /// ⌘K's ranking (`SessionRowSearch`) over the open sessions Temple has
-    /// rows for, then any nameless session whose fallback tab title matches.
+    /// rows for, then any tab without one (a Codex session still pending, an
+    /// outside session not joined yet) whose title has the term.
     private func searchOpenTabs(_ term: String) -> [SessionTab] {
         let tabs = orderedSessionTabs()
-        let rows = tabs.compactMap { $0.sessionKey.flatMap(controlRow) }
+        let rows = tabs.compactMap { $0.sessionKey.flatMap { presentedByID[$0] } }
         var ranked = SessionRowSearch.rank(rows, query: term).compactMap { openSessions.openTab(for: $0.id) }
-        let rankedIDs = Set(ranked.map(\.id))
         let needle = term.lowercased()
         ranked += tabs.filter { tab in
-            let row = tab.sessionKey.flatMap(controlRow)
-            return row?.commandLineTitle == nil && !rankedIDs.contains(tab.id)
-                && controlTitle(tab, row: row).lowercased().contains(needle)
+            (tab.sessionKey.flatMap { presentedByID[$0] } == nil) && sessionTabTitle(tab).lowercased().contains(needle)
         }
         return ranked
     }
