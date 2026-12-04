@@ -24,6 +24,7 @@ databases an agent may be writing to, and Temple never writes to an agent's
 store. A missing CLI or store is skipped with a note, never an error.
 """
 import glob
+import json
 import os
 import shutil
 import sqlite3
@@ -38,6 +39,7 @@ DEMO_DEFAULTS_SUITE = "com.sriramb.temple.demo.settings"
 HOME = os.path.expanduser("~")
 
 dry_run = "--dry-run" in sys.argv[1:]
+failures = []  # what was found and could not be deleted
 
 
 def say(msg):
@@ -61,9 +63,12 @@ def query_copy(db, sql, params=()):
         return None
     with tempfile.TemporaryDirectory(prefix="temple-demo-clean.") as tmp:
         copy = os.path.join(tmp, os.path.basename(db))
-        for suffix in ("", "-wal", "-shm"):
-            if os.path.exists(db + suffix):
-                shutil.copy2(db + suffix, copy + suffix)
+        # The log before the database: a checkpoint in between then leaves
+        # its pages in both copies, never in neither. The -shm index is not
+        # copied; SQLite rebuilds it from the log.
+        if os.path.exists(db + "-wal"):
+            shutil.copy2(db + "-wal", copy + "-wal")
+        shutil.copy2(db, copy)
         con = sqlite3.connect(copy)
         try:
             return [row[0] for row in con.execute(sql, params)]
@@ -72,12 +77,22 @@ def query_copy(db, sql, params=()):
 
 
 def in_demo(path):
+    """The demo folder itself or anything under it; never a sibling such as
+    /private/tmp/temple-demo-old."""
     return any(path.startswith(p) or path == p.rstrip("/") for p in DEMO_PREFIXES)
 
 
+def uri_path(uri):
+    from urllib.parse import unquote, urlparse
+    parsed = urlparse(uri)
+    return unquote(parsed.path) if parsed.scheme == "file" else None
+
+
 def clean_claude():
-    dirs = sorted(glob.glob(os.path.join(HOME, ".claude/projects/-private-tmp-temple-demo-*"))
-                  + glob.glob(os.path.join(HOME, ".claude/projects/-tmp-temple-demo-*")))
+    # Claude names a project folder by its path with every / and . as -, so
+    # only the demo's projects folder can be told apart from a sibling.
+    dirs = sorted(glob.glob(os.path.join(HOME, ".claude/projects/-private-tmp-temple-demo-projects-*"))
+                  + glob.glob(os.path.join(HOME, ".claude/projects/-tmp-temple-demo-projects-*")))
     for d in dirs:
         if dry_run:
             say(f"  would remove {d}")
@@ -104,8 +119,11 @@ def clean_codex():
         return
     if not codex:
         say(f"Codex: {len(ids)} demo session(s) left, no codex on PATH to delete them: {' '.join(ids)}")
+        failures.append("codex")
         return
     done = sum(run([codex, "delete", "--force", i]) for i in ids)
+    if done < len(ids):
+        failures.append("codex")
     say(f"Codex: {done} of {len(ids)} demo session(s)" + (" to delete" if dry_run else " deleted"))
 
 
@@ -125,18 +143,30 @@ def clean_antigravity():
     ids = []
     for row in rows:
         cid, uris = row.split("\t", 1)
-        # workspace_uris is a JSON array of file:// URLs; match on the path.
-        if any(("file://" + p.rstrip("/")) in uris for p in DEMO_PREFIXES):
+        # workspace_uris is a JSON array of file:// URLs: the folder the
+        # conversation started in. Every one of them must be the demo's.
+        try:
+            paths = [uri_path(u) for u in json.loads(uris)]
+        except (ValueError, TypeError):
+            continue
+        # agy leaves a deleted conversation's summary row behind (measured
+        # with agy 1.5.24), and refuses an id with no database: only those
+        # still on disk are its to delete.
+        if paths and all(p is not None and in_demo(p) for p in paths) \
+                and os.path.exists(os.path.join(os.path.dirname(db), "conversations", cid + ".db")):
             ids.append(cid)
     if not ids:
         say("Antigravity: no demo conversations")
         return
     if not agy:
         say(f"Antigravity: {len(ids)} demo conversation(s) left, no agy to delete them: {' '.join(ids)}")
+        failures.append("agy")
         return
-    ok = run([agy, "conversations", "clean", "--yes", *ids])
-    say(f"Antigravity: {len(ids)} demo conversation(s)"
-        + (" to delete" if dry_run else (" deleted" if ok else " NOT deleted")))
+    # One at a time: agy refuses the whole list when one id is unknown.
+    done = sum(run([agy, "conversations", "clean", "--yes", i]) for i in ids)
+    if done < len(ids):
+        failures.append("agy")
+    say(f"Antigravity: {done} of {len(ids)} demo conversation(s)" + (" to delete" if dry_run else " deleted"))
 
 
 def clean_demo():
@@ -155,6 +185,10 @@ def main():
     clean_codex()
     clean_antigravity()
     clean_demo()
+    if failures:
+        say("✗ demo removed, but some sessions it started are still in the agents' stores "
+            "(see above); run make demo-clean again once that is fixed")
+        sys.exit(1)
     say("✓ demo data " + ("would be removed (dry run)" if dry_run else "removed"))
 
 

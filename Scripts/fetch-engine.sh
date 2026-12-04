@@ -48,7 +48,9 @@ trap 'rm -rf "$work"' EXIT
 
 if [[ -z "$from" ]]; then
     command -v gh >/dev/null || die "gh is not installed (brew install gh), or pass --from FILE"
-    name="ghostty-engine-$digest-$TARGET-$(uname -m)"
+    # arm64 whatever this shell's `uname -m` says (Rosetta): Temple ships, and
+    # the stamp check requires, an arm64 slice.
+    name="ghostty-engine-$digest-$TARGET-arm64"
     log "looking for $name in $REPO"
     # Newest unexpired artifact by that name from a run on main: a branch's
     # run could have built it with a different build-ghostty.sh.
@@ -91,12 +93,14 @@ if [[ "$have" != "$expected" ]]; then
 fi
 
 log "installing into $VENDOR"
+# The resources first and the xcframework, which carries the stamp, last: an
+# install that fails half way leaves no stamp that vouches for it.
 mkdir -p "$VENDOR/ghostty/zig-out/share"
 rm -rf "$VENDOR/GhosttyKit.xcframework"
-mv "$work/x/GhosttyKit.xcframework" "$VENDOR/GhosttyKit.xcframework"
 for dir in ghostty terminfo; do
     rm -rf "$VENDOR/ghostty/zig-out/share/$dir"
     mv "$work/x/ghostty/zig-out/share/$dir" "$VENDOR/ghostty/zig-out/share/$dir"
 done
+mv "$work/x/GhosttyKit.xcframework" "$VENDOR/GhosttyKit.xcframework"
 "$ROOT/Scripts/ghostty-stamp.sh" check
 log "done: $(grep '^target ' "$VENDOR/GhosttyKit.xcframework/.temple-build-stamp" || echo 'target unknown')"

@@ -48,8 +48,20 @@ mkdir -p "$VENDOR"
 # fetch-engine.sh installs the engine's resources under zig-out with no source
 # beside them. A build replaces them anyway, so clear them for the clone; any
 # other non-checkout here is left for a person to look at (the clone fails).
-if [ -d "$GHOSTTY_SRC" ] && [ ! -d "$GHOSTTY_SRC/.git" ] \
-    && [ "$(ls -A "$GHOSTTY_SRC")" = "zig-out" ]; then
+fetched_only() {
+    local entry name seen=
+    for entry in "$GHOSTTY_SRC"/* "$GHOSTTY_SRC"/.[!.]*; do
+        [ -e "$entry" ] || continue
+        name="${entry##*/}"
+        case "$name" in
+            zig-out) seen=1 ;;
+            .DS_Store) ;;
+            *) return 1 ;;
+        esac
+    done
+    [ -n "$seen" ]
+}
+if [ -d "$GHOSTTY_SRC" ] && [ ! -d "$GHOSTTY_SRC/.git" ] && fetched_only; then
     log "Removing a fetched engine's resources (no source checkout) before cloning"
     rm -rf "$GHOSTTY_SRC"
 fi

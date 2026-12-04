@@ -238,10 +238,14 @@ jobs:
           mkdir -p dist/engine
           tar -czf dist/engine/ghostty-engine.tar.gz -C Vendor \
             GhosttyKit.xcframework ghostty/zig-out/share/ghostty ghostty/zig-out/share/terminfo
-          echo "ENGINE_ARTIFACT=ghostty-engine-$stamp-$GHOSTTY_XCFRAMEWORK_TARGET-$(uname -m)" >> "$GITHUB_ENV"
+          # Named for the slice it carries (arm64: what Temple ships, and what
+          # ghostty-stamp.sh check requires), not this runner's architecture.
+          echo "ENGINE_ARTIFACT=ghostty-engine-$stamp-$GHOSTTY_XCFRAMEWORK_TARGET-arm64" >> "$GITHUB_ENV"
           echo "Engine $ENGINE_KEY"
 
       - name: Upload the engine
+        # For Macs, not for this release: an artifact-service hiccup must not stop it.
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.ENGINE_ARTIFACT }}
