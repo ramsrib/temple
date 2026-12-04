@@ -20,6 +20,33 @@ public final class UsageMeterModel: ObservableObject {
     /// True while a fetch is in flight — the card's refresh control spins.
     @Published private(set) var refreshing = false
 
+    // MARK: Gemini (ADR-047)
+
+    /// Gemini quota as `agy usage --json` reports it; nil until agy has
+    /// answered with windows, and again once it says the sign-in has none.
+    @Published private(set) var gemini: GeminiUsage?
+    @Published private(set) var geminiUpdatedAt: Date?
+    /// agy said it can't read its sign-in. The figures stay (they were true
+    /// when read) and the card says how to sign in again.
+    @Published private(set) var geminiSignedOut = false
+    @Published private(set) var geminiMissedRefreshes = 0
+    /// The agy to ask, or nil while none is known to run (detection pending,
+    /// not installed). `AppModel` answers from the toolchain; the default
+    /// keeps tests from ever running a real agy.
+    var geminiAgyPath: @MainActor () -> String? = { nil }
+    var geminiFetch: @Sendable (_ agyPath: String) async -> GeminiUsageReader.Outcome = { path in
+        await Task.detached(priority: .utility) { GeminiUsageReader.read(agyPath: path) }.value
+    }
+    /// An answer that will not change on its own (signed out, a sign-in with
+    /// no windows, an agy without `usage`) slows the unattended polls to
+    /// this; a click on the meter always asks.
+    var geminiQuietInterval: TimeInterval = 30 * 60
+    private var geminiQuietUntil: Date = .distantPast
+    private var geminiRefreshing = false
+    /// A poll found no runnable agy yet; the toolchain landing asks again.
+    private var geminiWaitingForAgy = false
+    private var started = false
+
     /// Seams for tests.
     var claudeFetch: @Sendable (_ interactive: Bool) async -> ClaudeUsageReader.Outcome = { await ClaudeUsageReader.read(interactive: $0) }
     var codexFetch: @Sendable () async -> CodexUsage? = { CodexUsageReader.read() }
@@ -67,6 +94,7 @@ public final class UsageMeterModel: ObservableObject {
     public init() {}
 
     public func start() {
+        started = true
         // Idempotent: RootView's `onAppear` is not once-per-launch (SwiftUI
         // re-runs it when the root view is rebuilt, e.g. the window is closed
         // and reopened), and a second call used to stack a second timer and a
@@ -105,6 +133,62 @@ public final class UsageMeterModel: ObservableObject {
         }
     }
 
+    /// The toolchain changed: if a poll went without Gemini because no agy
+    /// was known to run yet, ask now rather than at the next poll.
+    public func toolchainChanged() {
+        guard started, geminiWaitingForAgy, geminiAgyPath() != nil else { return }
+        Task { await refreshGemini(manual: false) }
+    }
+
+    /// Asks agy for the Gemini quota. Its own flag, not `refreshing`: agy
+    /// takes a second or two, and the Claude and Codex figures must not wait
+    /// for it.
+    func refreshGemini(manual: Bool) async {
+        guard !geminiRefreshing else { return }
+        if !manual, Date() < geminiQuietUntil { geminiMissedRefreshes += 1; return }
+        guard let path = geminiAgyPath() else {
+            geminiWaitingForAgy = true
+            return
+        }
+        geminiWaitingForAgy = false
+        geminiRefreshing = true
+        defer { geminiRefreshing = false }
+        let outcome = await geminiFetch(path)
+        switch outcome {
+        case .usage(let usage):
+            gemini = usage
+            geminiUpdatedAt = Date()
+            geminiMissedRefreshes = 0
+            geminiQuietUntil = .distantPast
+            if geminiSignedOut {
+                geminiSignedOut = false
+                UsageLog.notice("gemini usage: agy is signed in again")
+            }
+            UsageLog.info("gemini usage: ok — \(Self.summary(usage))")
+        case .notSignedIn:
+            geminiMissedRefreshes += 1
+            geminiQuietUntil = Date().addingTimeInterval(geminiQuietInterval)
+            if !geminiSignedOut {
+                geminiSignedOut = true
+                UsageLog.notice("gemini usage: agy can't read its sign-in; polling every \(Int(self.geminiQuietInterval / 60)) minutes")
+            }
+        case .noQuotaWindows:
+            // Not a stale reading but a different account: figures from an
+            // earlier sign-in would be someone else's numbers.
+            if gemini != nil { UsageLog.notice("gemini usage: agy's sign-in has no 5-hour or weekly windows; meter hidden") }
+            gemini = nil
+            geminiSignedOut = false
+            geminiQuietUntil = Date().addingTimeInterval(geminiQuietInterval)
+            UsageLog.info("gemini usage: no 5-hour or weekly windows for agy's sign-in (a Google Workspace account has none)")
+        case .failed(let reason):
+            geminiMissedRefreshes += 1
+            // A failure to launch or a missing subcommand repeats; a timeout
+            // may not. Both are logged; only the first slows the polls.
+            if !reason.contains("did not answer") { geminiQuietUntil = Date().addingTimeInterval(geminiQuietInterval) }
+            UsageLog.info("gemini usage: \(reason); keeping the last reading")
+        }
+    }
+
     /// Click-to-refresh: the meter exists because its user checks usage all
     /// day, and "the number, now" needs a mouse route. Floored, not free.
     ///
@@ -136,7 +220,7 @@ public final class UsageMeterModel: ObservableObject {
             UsageLog.info("manual refresh: floored, \(Int(since))s since the last attempt")
             return
         }
-        Task { await refreshNow(interactive: retryingCredentials) }
+        Task { await refreshNow(interactive: retryingCredentials, manual: true) }
     }
 
     /// A permission click that arrived mid-refresh, to run once it ends.
@@ -146,7 +230,8 @@ public final class UsageMeterModel: ObservableObject {
 
     /// `interactive`: the Keychain prompt may be raised. Only the explicit
     /// refresh control passes true (see `manualRefresh`).
-    func refreshNow(interactive: Bool = false) async {
+    /// `manual`: a click asked, so Gemini's slowed polling is skipped too.
+    func refreshNow(interactive: Bool = false, manual: Bool = false) async {
         // The guard lives where the work starts, not where it was queued:
         // two calls in one turn would otherwise both pass a check against
         // state neither has moved yet.
@@ -177,9 +262,10 @@ public final class UsageMeterModel: ObservableObject {
             refreshingInteractively = false
             if pendingInteractiveRefresh {
                 pendingInteractiveRefresh = false
-                Task { await self.refreshNow(interactive: true) }
+                Task { await self.refreshNow(interactive: true, manual: true) }
             }
         }
+        Task { await self.refreshGemini(manual: manual) }
         async let codexReading = codexFetch()
         var newClaude: ClaudeUsage?
         if claudeCredentialsMissing {
@@ -296,6 +382,22 @@ public final class UsageMeterModel: ObservableObject {
         return parts.isEmpty ? "no windows in the reply" : parts.joined(separator: ", ")
     }
 
+    static func summary(_ usage: GeminiUsage) -> String {
+        let parts = usage.groups.flatMap { group in
+            [group.fiveHour.map { "\(group.name) 5h \(Int($0.pct.rounded()))%" },
+             group.weekly.map { "\(group.name) weekly \(Int($0.pct.rounded()))%" }].compactMap { $0 }
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    /// As `claudeStaleSince`, for the Gemini figures. A quiet poll counts:
+    /// what matters is whether the numbers moved.
+    var geminiStaleSince: Date? {
+        guard gemini != nil, !geminiSignedOut,
+              geminiMissedRefreshes >= Self.staleAfterMissedRefreshes else { return nil }
+        return geminiUpdatedAt
+    }
+
     // MARK: What the footer shows
 
     /// How close Claude is to ANY wall — five-hour, weekly, or a scoped
@@ -311,6 +413,14 @@ public final class UsageMeterModel: ObservableObject {
     var codexHeadlinePct: Int? {
         guard let codex else { return nil }
         let windows = [codex.fiveHour?.pct, codex.weekly?.pct]
+        guard let worst = windows.compactMap({ $0 }).max() else { return nil }
+        return Int(worst.rounded())
+    }
+
+    /// The most constrained window of the groups the card shows.
+    var geminiHeadlinePct: Int? {
+        guard let gemini else { return nil }
+        let windows = gemini.shownGroups.flatMap { [$0.fiveHour?.pct, $0.weekly?.pct] }
         guard let worst = windows.compactMap({ $0 }).max() else { return nil }
         return Int(worst.rounded())
     }

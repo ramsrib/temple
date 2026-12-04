@@ -946,6 +946,7 @@ public final class AppModel: ObservableObject {
         toolchain.override = { [weak settings] in settings?.overridePath(for: $0) ?? "" }
         toolchain.arguments = { [weak settings] in settings?.extraArgs(for: $0) ?? [] }
         self.toolchain = toolchain
+        usage.geminiAgyPath = { [weak toolchain] in toolchain?.runnablePath(for: .antigravity) }
 
         let hosts = hostRegistry ?? HostRegistry(localLauncher: LocalHostLauncher(
             binaryPath: { toolchain.launchPath(for: $0) },
@@ -1281,7 +1282,10 @@ public final class AppModel: ObservableObject {
         // Detection lands asynchronously — Settings and the launcher banner want it.
         toolchain.objectWillChange
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+                self?.usage.toolchainChanged()   // the Gemini meter's agy may now be known
+            }
             .store(in: &cancellables)
     }
 

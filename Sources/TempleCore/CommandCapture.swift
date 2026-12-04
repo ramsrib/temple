@@ -47,13 +47,27 @@ enum CommandCapture {
         try? launch(executable, arguments, timeout: timeout, limit: limit)
     }
 
+    /// `environment` and `currentDirectory` default to this process's.
+    ///
+    /// `exitGrace`: return once the process has exited and this long has
+    /// passed for output still in the pipe, rather than waiting for the pipe
+    /// to close. A helper the command left running can hold the pipe open
+    /// long after the answer was written, and without this the caller waits
+    /// out the whole timeout and reads a good answer as a timed-out one.
     static func launch(_ executable: String,
                        _ arguments: [String],
                        timeout: TimeInterval,
-                       limit: Int = 64 * 1024) throws -> Result {
+                       limit: Int = 64 * 1024,
+                       environment: [String: String]? = nil,
+                       currentDirectory: URL? = nil,
+                       exitGrace: TimeInterval? = nil) throws -> Result {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
+        if let environment { process.environment = environment }
+        if let currentDirectory { process.currentDirectoryURL = currentDirectory }
+        let exited = DispatchSemaphore(value: 0)
+        if exitGrace != nil { process.terminationHandler = { _ in exited.signal() } }
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
@@ -84,7 +98,13 @@ enum CommandCapture {
         }
 
         var timedOut = false
-        if done.wait(timeout: .now() + timeout) == .timedOut {
+        if let exitGrace {
+            if exited.wait(timeout: .now() + timeout) == .timedOut {
+                timedOut = !sink.isFull               // it talked too much, not too long
+            } else {
+                _ = done.wait(timeout: .now() + exitGrace)
+            }
+        } else if done.wait(timeout: .now() + timeout) == .timedOut {
             timedOut = true
         } else if sink.isFull {
             timedOut = false                          // it talked too much, not too long

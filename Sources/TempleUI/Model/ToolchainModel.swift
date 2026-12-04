@@ -358,6 +358,16 @@ public final class ToolchainModel: ObservableObject {
         return LoginShellEnvironment.locate(agent.binaryName) ?? agent.binaryName
     }
 
+    /// A binary for this agent known to run, for Temple's own questions to it
+    /// (the Gemini meter's `agy usage`): the user's command unless it is known
+    /// broken, else the detected one. nil while detection hasn't landed or
+    /// nothing runs, where `launchPath` would still name something to try.
+    public func runnablePath(for agent: Agent) -> String? {
+        let override = override(agent)
+        if !override.isEmpty { return overrideCheck(for: agent)?.isUsable == false ? nil : override }
+        return resolutions[agent]?.chosen?.path
+    }
+
     /// Nothing we know of is wrong with *how* we'd launch this agent: the binary we
     /// picked runs, the user's override (if they set one) runs, and the CLI raised no
     /// objection to their arguments.

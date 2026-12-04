@@ -3329,3 +3329,51 @@ choice.
   together. It holds on hosts too: every host runs every agent.
 - **Still two keys.** The third agent stays in the menus; a third chord
   would need a modifier ADR-037 has no room for.
+
+---
+
+## ADR-047 — Gemini usage comes from `agy usage`, not from agy's token
+
+**Date:** 2026-12-04 · **Status:** Accepted
+
+The owner wants his Gemini (Google AI plan) usage in the sidebar meter beside
+Claude and Codex. ccmeter reads it two ways: Google's quota endpoint
+(`retrieveUserQuotaSummary`) with agy's OAuth token from the Keychain, sent
+under a User-Agent that starts with agy's, and, when that fails, agy's own
+`/usage`. agy 1.5.22 added `agy usage --json`, which reads the quota without
+starting a conversation, in a second or two.
+
+**Decisions.**
+
+- **Temple runs `agy usage --json` and nothing else.** agy reads its own
+  sign-in, so Temple reads no other app's Keychain item (no prompt), holds no
+  Google token, and does not pose as agy to an undocumented endpoint. It is
+  the toolchain's rule (run the binary, report what it says), and the agy is
+  the one Settings detects or names (`ToolchainModel.runnablePath`), never one
+  known not to run. Only agy renews its sign-in: two programs renewing one
+  login is how the Claude sign-in was revoked before.
+- **It runs on every refresh, not only on a click.** The plan's quota is
+  also spent on other machines (the Mac mini's agents), so a figure that
+  moved only when this Mac's agy ran would be wrong without looking wrong.
+  It runs beside the Claude and Codex reads on its own task, so a slow agy
+  never holds those figures up.
+- **Answers that won't change on their own slow the polls to 30 minutes:**
+  signed out, a sign-in with no windows, an agy that has no `usage` or does
+  not start. A click on the meter always asks.
+- **No `-p /usage` fallback for agy before 1.5.22**, and no reading of the
+  endpoint. An older agy shows no Gemini meter.
+- **No browser sign-in.** agy 1.5.24 says "Please sign in" and exits; older
+  agy, and per ccmeter possibly agy outside ssh, open a Google sign-in in a
+  browser and wait. `agy usage` has no reason to open anything, so `open`
+  and `xdg-open` stubs first on its PATH record the attempt and stop it, and
+  that reads as signed out.
+- **What shows.** Signed out keeps the last figures and says how to sign in
+  (an Antigravity session signs agy in). A sign-in with no 5-hour or weekly
+  windows (Google Workspace: per-model fractions only) is another account,
+  so earlier figures are dropped and nothing shows. The Gemini group always
+  has rows; another group (Claude and GPT models in Antigravity) only once
+  used, as in ccmeter. The footer number is the highest shown window. The
+  footer still shows numbers or nothing (no warning glyphs).
+- **`CommandCapture` gained `exitGrace`.** A helper agy leaves behind can
+  hold the output pipe open after agy has exited and answered; waiting for
+  the pipe to close turned a good answer into a twenty-second timeout.

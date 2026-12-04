@@ -481,28 +481,25 @@ private struct UsageMeterView: View {
     @State private var showingCard = false
 
     var body: some View {
-        let claude = usage.claudeHeadlinePct
-        let codex = usage.codexHeadlinePct
+        let headlines: [(agent: Agent, pct: Int)] = [
+            usage.claudeHeadlinePct.map { (Agent.claude, $0) },
+            usage.codexHeadlinePct.map { (Agent.codex, $0) },
+            usage.geminiHeadlinePct.map { (Agent.antigravity, $0) },
+        ].compactMap { $0 }
         // Numbers, or nothing. The footer is glanced at all day: a stale
         // number is easy to ignore, and anything that pulls the eye — a
         // glyph, a color — is not, least of all for something the user may
         // not be able to fix. What went wrong is in the card, opened on
         // purpose, and in the usage log file (UsageLog) for later.
-        if claude != nil || codex != nil {
+        if !headlines.isEmpty {
             HStack(spacing: 5) {
-                if let claude {
-                    HStack(spacing: 3) {
-                        AgentBadge(agent: .claude, size: 10)
-                        percent(claude)
+                ForEach(Array(headlines.enumerated()), id: \.element.agent) { index, headline in
+                    if index > 0 {
+                        Text("·").font(.system(size: 10)).foregroundStyle(.tertiary)
                     }
-                }
-                if claude != nil && codex != nil {
-                    Text("·").font(.system(size: 10)).foregroundStyle(.tertiary)
-                }
-                if let codex {
                     HStack(spacing: 3) {
-                        AgentBadge(agent: .codex, size: 10)
-                        percent(codex)
+                        AgentBadge(agent: headline.agent, size: 10)
+                        percent(headline.pct)
                     }
                 }
             }
@@ -512,6 +509,13 @@ private struct UsageMeterView: View {
                 showingCard = true
             }
             .help("Click to view the usage")
+            // Dev-only, the snapshot gate's: TEMPLE_SNAPSHOT_PRESENT=usage-card
+            // opens the card once the meter first shows, for a snapshot.
+            .onAppear {
+                let env = ProcessInfo.processInfo.environment
+                guard env["TEMPLE_SNAPSHOT_DIR"] != nil, env["TEMPLE_SNAPSHOT_PRESENT"] == "usage-card" else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { showingCard = true }
+            }
             .popover(isPresented: $showingCard, arrowEdge: .bottom) {
                 UsageCard(usage: usage)
             }
@@ -576,6 +580,19 @@ private struct UsageCard: View {
                         },
                         showsRefresh: !claudeShown)
             }
+            if let gemini = usage.gemini {
+                if claudeShown || usage.codex != nil { Divider() }
+                let main = gemini.shownGroups.filter(\.isGemini)
+                let others = gemini.shownGroups.filter { !$0.isGemini }
+                section(agent: .antigravity, name: "Gemini", plan: nil,
+                        rows: main.flatMap(windowRows),
+                        groups: others.map { ("\($0.name), in Antigravity", windowRows($0)) },
+                        footnote: usage.geminiSignedOut
+                            ? "Antigravity is signed out. Start an Antigravity session to sign in."
+                            : usage.geminiStaleSince.map { "Couldn't refresh. Read \(RelativeTime.string(from: $0))." },
+                        showsRefresh: !claudeShown && usage.codex == nil,
+                        footnoteWarns: usage.geminiSignedOut || usage.geminiStaleSince != nil)
+            }
         }
         .padding(16)
         .frame(width: 264)
@@ -616,6 +633,13 @@ private struct UsageCard: View {
         return rows
     }
 
+    private func windowRows(_ group: GeminiQuotaGroup) -> [(String, Double)] {
+        var rows: [(String, Double)] = []
+        if let window = group.fiveHour { rows.append(("5-hour", window.pct)) }
+        if let window = group.weekly { rows.append(("Weekly", window.pct)) }
+        return rows
+    }
+
     private func codexRows(_ codex: CodexUsage) -> [(String, Double)] {
         var rows: [(String, Double)] = []
         if let window = codex.fiveHour { rows.append(("5-hour", window.pct)) }
@@ -625,7 +649,9 @@ private struct UsageCard: View {
 
     @ViewBuilder
     private func section(agent: Agent, name: String, plan: String?,
-                         rows: [(String, Double)], footnote: String?,
+                         rows: [(String, Double)],
+                         groups: [(title: String, rows: [(String, Double)])] = [],
+                         footnote: String?,
                          showsRefresh: Bool, footnoteWarns: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
@@ -646,19 +672,15 @@ private struct UsageCard: View {
                         .frame(width: 36, alignment: .trailing)
                 }
             }
-            ForEach(rows, id: \.0) { label, pct in
-                HStack(spacing: 8) {
-                    Text(label)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .frame(width: 58, alignment: .leading)
-                    UsageBar(pct: pct)
-                    Text("\(Int(pct.rounded()))%")
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
-                        .foregroundStyle(UsageSeverity.color(pct: pct, resting: .primary))
-                        .frame(width: 36, alignment: .trailing)
-                }
+            usageRows(rows)
+            // A further quota under the same plan (Antigravity's Claude and
+            // GPT models): its name, then its own windows.
+            ForEach(groups, id: \.title) { group in
+                Text(group.title)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 2)
+                usageRows(group.rows)
             }
             if let footnote {
                 // Codex's as-of line is a fact about how its numbers work, so
@@ -670,6 +692,25 @@ private struct UsageCard: View {
                     .font(.system(size: 10))
                     .foregroundStyle(footnoteWarns ? AnyShapeStyle(Color.orange)
                                                    : AnyShapeStyle(.tertiary))
+            }
+        }
+    }
+}
+
+extension UsageCard {
+    fileprivate func usageRows(_ rows: [(String, Double)]) -> some View {
+        ForEach(rows, id: \.0) { label, pct in
+            HStack(spacing: 8) {
+                Text(label)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(width: 58, alignment: .leading)
+                UsageBar(pct: pct)
+                Text("\(Int(pct.rounded()))%")
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundStyle(UsageSeverity.color(pct: pct, resting: .primary))
+                    .frame(width: 36, alignment: .trailing)
             }
         }
     }

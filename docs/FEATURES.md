@@ -1003,7 +1003,7 @@ Dark palettes and never reads or modifies the user's Ghostty configuration.
 
 ## Subscription usage
 
-When a Claude Code or Codex subscription login is present, the sidebar footer
+When a Claude Code, Codex or Gemini (Antigravity) subscription login is present, the sidebar footer
 shows a compact usage readout — one headline percentage per agent (the most
 constrained window: five-hour, weekly, or a per-model cap), a per-agent
 breakdown in its tooltip, colored as it approaches the limit. Claude is a
@@ -1036,6 +1036,22 @@ explicable from the file. The file is the one to hand over when the meter
 goes quiet. View → Refresh Usage runs the same interactive refresh as the
 card's control, for a meter that has never shown a number and so has no
 footer to click.
+
+**Gemini**, for a Google AI plan used through Antigravity: Temple asks
+`agy usage --json` (agy 1.5.22 or later; the agy Settings detects, or its
+Command), which reads the quota without starting a conversation or spending
+any. agy reads its own sign-in, so Temple never touches agy's Keychain item
+and no prompt appears. The footer shows a third number under the Antigravity
+badge, the most constrained window; the card's **Gemini** section shows the
+five-hour and weekly windows, and Antigravity's Claude and GPT models under
+their own heading once they have been used. It is read with the others and
+does not hold them up. If agy can't read its sign-in the card says
+"Antigravity is signed out. Start an Antigravity session to sign in." and
+keeps the last figures; a Google Workspace sign-in, which has no five-hour or
+weekly windows, an agy without `usage`, or no agy at all shows no Gemini
+meter. Those answers do not change on their own, so polls slow to every 30
+minutes after one; a click on the meter always asks. An agy that tries to
+open a browser sign-in is stopped before a browser opens.
 
 ## Menu bar
 
