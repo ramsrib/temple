@@ -1940,7 +1940,15 @@ public final class AppModel: ObservableObject {
         for project in all where kept.contains(project.key) {
             counts[byMachine ? project.key.host : nil, default: 0] += 1
         }
+        // Only a project with something recent fills, except under Custom.
+        // A quiet one shown to make up the count was a heading over a lone
+        // "Show N older" (owner, 2026-12-03: "what's the point?"); it waits
+        // behind "N more projects" with the rest. Under Custom the person
+        // placed it, so their order still decides. Recent is the held
+        // reading, so nothing leaves under the pointer.
+        let quietFills = sidebarOptions.sort == .custom
         for project in fill where !kept.contains(project.key) {
+            guard quietFills || project.sessions.contains(where: inSidebarRecent) else { continue }
             let bucket: HostID? = byMachine ? project.key.host : nil
             if counts[bucket, default: 0] < Self.projectCap {
                 kept.insert(project.key)

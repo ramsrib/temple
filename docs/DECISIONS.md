@@ -2912,6 +2912,21 @@ and the home page. A folder's name is taken from the path's text, never
 through `URL(fileURLWithPath:)`, which asks the disk and was called for
 every row and heading on every redraw.
 
+**Revised 2026-12-03 (owner).** Only a project with something open or
+active in the last week fills the eight-project cap under Recent Activity
+and Name. A screenshot of a quiet morning showed six projects across
+three machines, each a heading over a lone "Show N older": nine rows of
+chrome and no session, shown only because no machine had eight recent
+projects to fill with. The owner asked what such a heading is for, and
+nothing it offers (the `+`, a drag handle, the older sessions) is missing
+elsewhere: ⌘N's picker, History, and N MORE PROJECTS, where a quiet
+project now waits. Under Custom the person placed the project, so their
+order still fills. "Recent" is the held reading (`inSidebarRecent`), so a
+project going quiet under the pointer stays until it leaves. Rejected:
+folding a quiet project's heading and moving Show N older onto its
+chevron (still a row that says nothing is there), and a count on the
+heading (headings carry no counts).
+
 ---
 
 ## ADR-043 — Antigravity's CLI is a third agent, identified by the lock its process holds

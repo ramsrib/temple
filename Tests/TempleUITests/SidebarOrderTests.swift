@@ -8,6 +8,7 @@ import TempleCore
 @MainActor
 final class SidebarOrderTests: XCTestCase {
     private var scheduledRecency: [@MainActor () -> Void] = []
+    private var clock = Date(timeIntervalSince1970: 1_000)
 
     private func makeModel(_ rows: [Session], database: TempleDB? = nil) -> AppModel {
         let database = database ?? (try! TempleDB.inMemory())
@@ -18,6 +19,9 @@ final class SidebarOrderTests: XCTestCase {
             database: database,
             settings: SettingsStore(defaults: Fixture.uniqueDefaults()))
         model.scheduleSidebarRecencyRefresh = { [weak self] in self?.scheduledRecency.append($0) }
+        // Fixture times are seconds after 1970: a clock just after them
+        // keeps every row recent unless a test moves it.
+        model.now = { [unowned self] in self.clock }
         model.receiveEngineSnapshot(SessionsSnapshot(generation: 1, resolutions: Dictionary(
             uniqueKeysWithValues: model.sessions.map { ($0.id, MemberResolution.confirmedAbsent) })))
         XCTAssertTrue(model.sidebarRanksFrozen)
@@ -199,6 +203,89 @@ final class SidebarOrderTests: XCTestCase {
         XCTAssertEqual(model.sidebarOptions.sort, .custom)
         XCTAssertEqual(shownNames(model).first, "p11", "the oldest, dragged to the top, shows")
         XCTAssertEqual(shownNames(model).count, AppModel.projectCap)
+    }
+
+    private static let day: TimeInterval = 86_400
+
+    /// Three projects active this week and three last active ten days ago,
+    /// well under the cap. `q` for quiet.
+    private func mixedRecency() -> [Session] {
+        let now = 10 * Self.day
+        return ["r0", "r1", "r2"].enumerated().map {
+            Fixture.row($1, project: "/p/\($1)", updated: now - TimeInterval($0 + 1) * 3_600)
+        } + ["q0", "q1", "q2"].enumerated().map {
+            Fixture.row($1, project: "/p/\($1)", updated: TimeInterval($0 + 1))
+        }
+    }
+
+    /// A project with nothing open and nothing from the last week doesn't
+    /// fill the cap: it showed as a heading over a lone "Show N older"
+    /// (owner, 2026-12-03). It waits behind "N more projects" instead,
+    /// under Recent Activity and under Name alike.
+    func testQuietProjectsWaitBehindTheFoldUnderRecentActivityAndName() {
+        clock = Date(timeIntervalSince1970: 10 * Self.day)
+        let model = makeModel(mixedRecency())
+        for sort in [SidebarOptions.Sort.recentActivity, .name] {
+            model.setSidebarSort(sort)
+            let blocks = model.sidebarBlocks(model.displayProjects)
+            XCTAssertEqual(Set(blocks.flatMap(\.shown).map(\.key.name)), ["r0", "r1", "r2"], "\(sort)")
+            XCTAssertEqual(Set(blocks.flatMap(\.folded).map(\.key.name)), ["q0", "q1", "q2"], "\(sort)")
+            XCTAssertEqual(model.hiddenProjectsCount, 3, "\(sort)")
+        }
+    }
+
+    /// An open session makes a project show however quiet the rest of it is.
+    func testAQuietProjectWithASessionOpenShows() {
+        clock = Date(timeIntervalSince1970: 10 * Self.day)
+        let model = makeModel(mixedRecency())
+        open(model, "q1")
+        pump()
+        XCTAssertTrue(shownNames(model).contains("q1"))
+        XCTAssertFalse(shownNames(model).contains("q0"))
+    }
+
+    /// Under Custom the person's order still decides: a quiet project they
+    /// placed fills the cap as before.
+    func testUnderCustomQuietProjectsStillFill() {
+        clock = Date(timeIntervalSince1970: 10 * Self.day)
+        let model = makeModel(mixedRecency())
+        model.moveProject(Fixture.key("/p/q2"), before: Fixture.key("/p/r0"))
+        XCTAssertEqual(model.sidebarOptions.sort, .custom)
+        XCTAssertEqual(Set(shownNames(model)), ["q2", "r0", "r1", "r2", "q0", "q1"])
+        XCTAssertEqual(model.hiddenProjectsCount, 0)
+    }
+
+    /// Grouped by machine, a host whose projects are all quiet keeps its
+    /// heading, with every project behind its own fold.
+    func testAHostWithOnlyQuietProjectsFoldsThemAll() {
+        clock = Date(timeIntervalSince1970: 10 * Self.day)
+        let host = HostID(rawValue: "box")
+        let model = makeModel(mixedRecency() + [
+            Fixture.row("h0", project: "/h/h0", updated: 1, host: host),
+            Fixture.row("h1", project: "/h/h1", updated: 2, host: host),
+        ])
+        model.setSidebarGrouping(.machine)
+        let blocks = model.sidebarBlocks(model.displayProjects)
+        XCTAssertEqual(blocks.map(\.host), [.local, host])
+        XCTAssertEqual(blocks[1].shown.count, 0)
+        XCTAssertEqual(Set(blocks[1].folded.map(\.key.name)), ["h0", "h1"])
+    }
+
+    /// Going quiet is read through the hold: a project whose last session
+    /// ages out of the week while the pointer is over the sidebar stays put,
+    /// and folds once the pointer leaves.
+    func testAProjectThatGoesQuietUnderThePointerWaitsForItToLeave() {
+        clock = Date(timeIntervalSince1970: 10 * Self.day)
+        let model = makeModel(mixedRecency())
+        XCTAssertTrue(shownNames(model).contains("r2"))
+        model.sidebarPointerInside = true
+        clock = Date(timeIntervalSince1970: 17 * Self.day)
+        model.requestSidebarRefresh()
+        XCTAssertTrue(shownNames(model).contains("r2"), "held under the pointer")
+        model.sidebarPointerInside = false
+        model.requestSidebarRefresh()
+        XCTAssertEqual(shownNames(model), [], "all six are quiet now")
+        XCTAssertEqual(model.hiddenProjectsCount, 6)
     }
 
     /// Expanding "N more projects" reveals the folded ones AFTER the shown
@@ -500,6 +587,7 @@ final class SidebarOrderTests: XCTestCase {
 
     /// Activity that only brings a row into the recent window still lands.
     func testARowThatBecomesRecentIsListedAfterTheBeat() {
+        clock = Date()
         let model = makeModel(rows())
         let b2 = SessionKey(id: "b2", host: .local)
         XCTAssertFalse(model.inSidebarRecent(model.sessions.first { $0.id == b2 }!), "1970 is not recent")

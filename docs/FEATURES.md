@@ -82,7 +82,8 @@ open tabs; any other session returns the next time it is opened
   archived it) reads as any closed one, its badge faded, with a tooltip. A project lists every open
   session and fills up to six rows with recent ones; the rest wait behind
   **Show N older**. A project with nothing open and
-  nothing recent shows its heading and **Show N older**
+  nothing recent (listed under Custom, or revealed by **N MORE PROJECTS**)
+  shows its heading and **Show N older**
   ([ADR-042](./DECISIONS.md#adr-042--the-sidebar-shows-what-is-open-then-what-is-recent)).
 - The order is live: a tab opening or closing moves its row into or out of
   the open group, and activity reorders projects and sessions a moment
@@ -132,7 +133,11 @@ open tabs; any other session returns the next time it is opened
   new project still surfaces at the top rather than under the eight-project cap.
 - The initial view shows every project with a session open, then closed
   projects up to eight in all: the most recent ones, or under Custom the
-  top of your order. Grouped by host, each machine gets its own eight. The
+  top of your order. Under Recent Activity and Name, only a project with a
+  session active in the last week fills: a quiet one waits behind
+  **N MORE PROJECTS**, so a machine whose projects are all quiet shows its
+  heading and that row. Under Custom your order decides, quiet or not.
+  Grouped by host, each machine gets its own eight. The
   sort only orders what shows. Per project, it shows its open sessions and
   recent ones up to six rows.
   A row set like a project header, **N MORE PROJECTS**, ends the list (each

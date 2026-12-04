@@ -21,6 +21,9 @@ final class SearchFilterTests: XCTestCase {
                              database: database,
                              settings: settings,
                              overlay: overlay)
+        // Fixture times are seconds after 1970: a clock just after them
+        // keeps every project recent, so the cap fills as it would by day.
+        model.now = { Date(timeIntervalSince1970: 1_000) }
 
         model.receiveEngineSnapshot(SessionsSnapshot(generation: 1, resolutions: Dictionary(uniqueKeysWithValues: model.sessions.map { ($0.id, MemberResolution.confirmedAbsent) })))
         return (model, overlay)

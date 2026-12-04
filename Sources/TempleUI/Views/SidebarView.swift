@@ -279,7 +279,11 @@ struct SidebarView: View {
                                 ProjectsFoldHeader(
                                     title: expanded ? "Show fewer projects" : "\(hidden) more \(noun)",
                                     spoken: expanded ? "Show fewer projects" : "Show \(hidden) more \(noun)",
-                                    expanded: expanded
+                                    expanded: expanded,
+                                    // Nothing shown under a host's heading (every
+                                    // project is quiet, or folded): the row hangs
+                                    // off the heading as a first project would.
+                                    underHost: block.host != nil && projects.isEmpty
                                 ) {
                                     if expanded { expandedFolds.remove(block.id) } else { expandedFolds.insert(block.id) }
                                 }
@@ -780,6 +784,8 @@ private struct ProjectsFoldHeader: View {
     let spoken: String
     /// Chevron down (the projects are out) or right (they are folded away).
     let expanded: Bool
+    /// First under a machine heading: the small gap a first project takes.
+    var underHost = false
     let action: () -> Void
     @State private var hovering = false
 
@@ -812,7 +818,7 @@ private struct ProjectsFoldHeader: View {
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 4)
-        .padding(.top, 12)
+        .padding(.top, underHost ? 4 : 12)
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.12), value: hovering)
         .accessibilityLabel(spoken)
