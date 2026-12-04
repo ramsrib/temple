@@ -3298,3 +3298,34 @@ copy; a Finder-copied folder gave the failure note.
 two, and the line with its spinner says it is under way. No removal of
 copies: the host's temporary-file cleanup owns them.
 
+
+---
+
+## ADR-046 — The agent ⌥ starts is a setting
+
+**Date:** 2026-12-04 · **Status:** Accepted
+
+`⌥⌘T` and `⌥⌘N` start "the other agent" (ADR-037). With three agents
+(ADR-043) that was the first agent after the default in `Agent.allCases`,
+so with Claude as the default `⌥` always meant Codex, and Antigravity had
+no key. The owner wants `⌥` to start Antigravity, and wants it to be a
+choice.
+
+**Decisions.**
+
+- **Settings' Agents card has a Second agent row** under Default agent:
+  the agents other than the default, the one `⌥` starts lit. It is stored
+  in `temple.settings.secondAgent` only when chosen; absent means Temple
+  picks the first other agent, which is what every build before this did.
+- **The choice is never rewritten.** Making the chosen second agent the
+  default does not move it or clear it: while the two are the same, `⌥`
+  starts the first other agent, and switching the default back restores
+  the choice (`SettingsStore.secondAgent`). Rewriting it would store
+  Temple's guess where the user's decision lives, the mistake the
+  settings layers exist to prevent.
+- **One order for every surface.** `AppModel.agents(on:)` lists the
+  default, then the second agent, then the rest, so the `+` menu, the
+  menu bar, the shortcuts card and the key hints follow the setting
+  together. It holds on hosts too: every host runs every agent.
+- **Still two keys.** The third agent stays in the menus; a third chord
+  would need a modifier ADR-037 has no room for.

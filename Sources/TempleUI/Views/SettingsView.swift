@@ -148,6 +148,11 @@ struct SettingsView: View {
 
     // MARK: Agents
 
+    /// One agent's segment in the Agents pickers, the same in both rows so
+    /// the names line up. Wide enough for "Claude Code" whole: at 220pt for
+    /// three it was cut to "Claude C…".
+    private static let agentSegmentWidth: CGFloat = 100
+
     private var agentsSection: some View {
         section {
             SectionRule("Agents")
@@ -156,8 +161,19 @@ struct SettingsView: View {
                 FlatSegmentedPicker(label: "Default agent",
                                     selection: Binding(get: { settings.defaultAgent },
                                                        set: { settings.defaultAgent = $0 }),
-                                    options: Agent.allCases, optionTitle: { $0.displayName }, width: 220)
-                hint("Started by ⌘T, folder launches and recent projects.")
+                                    options: Agent.allCases, optionTitle: { $0.displayName },
+                                    width: Self.agentSegmentWidth * CGFloat(Agent.allCases.count))
+                hint("Started by ⌘T, ⌘N, folder launches and recent projects.")
+            }
+            divider
+            row("Second agent") {
+                FlatSegmentedPicker(label: "Second agent",
+                                    selection: Binding(get: { settings.secondAgent },
+                                                       set: { settings.chosenSecondAgent = $0 }),
+                                    options: Agent.allCases.filter { $0 != settings.defaultAgent },
+                                    optionTitle: { $0.displayName },
+                                    width: Self.agentSegmentWidth * CGFloat(Agent.allCases.count - 1))
+                hint("Started by ⌥⌘T and ⌥⌘N.")
             }
         }
     }

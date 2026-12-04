@@ -1242,7 +1242,9 @@ public final class AppModel: ObservableObject {
                 self?.objectWillChange.send()
             }
             .store(in: &cancellables)
-        settings.$defaultAgent.removeDuplicates().dropFirst()
+        // The menu bar and the shortcuts card name the agents ⌘ and ⌥⌘ start.
+        settings.$defaultAgent.removeDuplicates().dropFirst().map { _ in () }
+            .merge(with: settings.$chosenSecondAgent.removeDuplicates().dropFirst().map { _ in () })
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
@@ -2349,12 +2351,12 @@ public final class AppModel: ObservableObject {
     }
 
     /// The agents `host` can run, the default agent first (the row most
-    /// clicks want). Every host runs every agent Temple knows; whether one
-    /// is installed there is the launcher's `availability`.
+    /// clicks want), then the second agent Settings names. Every host runs
+    /// every agent Temple knows; whether one is installed there is the
+    /// launcher's `availability`.
     public func agents(on host: HostID) -> [Agent] {
-        let available = Agent.allCases
-        let preferred = settings.defaultAgent
-        return available.contains(preferred) ? [preferred] + available.filter { $0 != preferred } : available
+        let leading = [settings.defaultAgent, settings.secondAgent]
+        return leading + Agent.allCases.filter { !leading.contains($0) }
     }
 
     /// What ⌘T and ⌥⌘T start in a project on `host`: the first two of

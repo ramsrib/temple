@@ -319,7 +319,7 @@ the terminal; there is no bottom composer and no intervening shell.
   switcher and history rows as a wash. Marks are keyed to the session, so they
   survive closing the tab and relaunching Temple.
 - The trailing `+` menu starts a new Claude, Codex or Antigravity session in the active
-  project. `⌘T` takes the default-agent fast path, `⌥⌘T` the other agent's.
+  project. `⌘T` takes the default-agent fast path, `⌥⌘T` the second agent's (Settings).
 - Tabs are drag-reorderable within their project. Temple persists each
   project's open-tab set and order.
 - Open tabs restore lazily after relaunch as inert chips. No agent process starts
@@ -903,7 +903,8 @@ Changes apply live where applicable.
 
 - **Terminal:** font size and font family.
 - **Agents:** default agent used by `⌘T`, folder launches, and recent-project
-  launches.
+  launches; second agent used by `⌥⌘T` and `⌥⌘N` (Temple picks the first other
+  agent until you choose one).
 - **Claude:** configurable Command and Arguments fields. The shipped default
   arguments are `--dangerously-skip-permissions`.
 - **Codex:** configurable Command and Arguments fields. The shipped default
@@ -1056,10 +1057,10 @@ of truth.
 | Shortcut | Action |
 |---|---|
 | **⌘T** | New empty session in the current project with the default agent. |
-| **⌥⌘T** | The same with the other agent (with no project open, the `⌥⌘N` picker). |
+| **⌥⌘T** | The same with the second agent from Settings (with no project open, the `⌥⌘N` picker). |
 | **⌘W** | Close the current tab; asks first only when its agent is running. On a host, an idle agent is stopped and a working one asks Detach, Stop or Cancel. |
 | **⌘⇧T** | Reopen the last closed tab (user-initiated closes only). |
-| **⌘N** | New session in a project you pick (default agent); `⌥⌘N` uses the other agent. |
+| **⌘N** | New session in a project you pick (default agent); `⌥⌘N` uses the second agent. |
 | **⌘⇧H** | Show the launcher/home page; existing tabs stay open. |
 | **⌘⇧[ / ⌘⇧]** | Previous / next tab in the strip, wrapping. |
 | **⌘1–8 / ⌘9** | Switch to session tab *N* in the active project / to its last session tab (History and Settings are not numbered). |

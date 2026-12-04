@@ -64,6 +64,13 @@ public final class SettingsStore: ObservableObject {
     /// back. Memory only — it describes this launch, not a setting.
     @Published public private(set) var fontFamilyChosenThisLaunch = false
     @Published public var defaultAgent: Agent { didSet { write(defaultAgent.rawValue, Key.defaultAgent) } }
+    /// The agent ⌥ starts (⌥⌘T, ⌥⌘N), as the user chose it; `nil` is "Temple
+    /// picks" (`secondAgent`). Kept as chosen when the default changes, even
+    /// to this same agent: that choice is the user's, so Temple steps around
+    /// it rather than rewriting it, and switching the default back restores it.
+    @Published public var chosenSecondAgent: Agent? {
+        didSet { write(chosenSecondAgent?.rawValue, Key.secondAgent) }
+    }
     @Published public var theme: ThemePreference { didSet { write(theme.rawValue, Key.theme) } }
     /// Empty = "detect it" (see `ToolchainModel`). Only ever set by the user.
     @Published public var claudePath: String { didSet { write(claudePath, Key.claudePath) } }
@@ -94,6 +101,7 @@ public final class SettingsStore: ObservableObject {
         // Settings named a font no terminal used. A stored choice is kept.
         fontFamily = defaults.string(forKey: Key.fontFamily) ?? ""
         defaultAgent = Agent(rawValue: defaults.string(forKey: Key.defaultAgent) ?? "") ?? .claude
+        chosenSecondAgent = defaults.string(forKey: Key.secondAgent).flatMap(Agent.init(rawValue:))
         theme = ThemePreference(rawValue: defaults.string(forKey: Key.theme) ?? "") ?? .system
         claudePath = defaults.string(forKey: Key.claudePath) ?? ""
         codexPath = defaults.string(forKey: Key.codexPath) ?? ""
@@ -108,9 +116,16 @@ public final class SettingsStore: ObservableObject {
     /// change, which is how an in-memory default (Temple's own guess at a binary
     /// path) laundered itself into persisted user data the first time someone
     /// dragged the font-size slider.
-    private func write(_ value: Any, _ key: String) {
+    private func write(_ value: Any?, _ key: String) {
         guard !loading else { return }
-        defaults.set(value, forKey: key)
+        if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+    }
+
+    /// The agent ⌥ starts: the chosen one, unless it is now the default; then,
+    /// as with no choice, the first other agent Temple knows.
+    public var secondAgent: Agent {
+        if let chosenSecondAgent, chosenSecondAgent != defaultAgent { return chosenSecondAgent }
+        return Agent.allCases.first { $0 != defaultAgent } ?? defaultAgent
     }
 
     /// Build a `TerminalAppearance` (U9 font + U10 resolved scheme) for surfaces.
@@ -205,6 +220,7 @@ public final class SettingsStore: ObservableObject {
         static let fontSize = "temple.settings.fontSize"
         static let fontFamily = "temple.settings.fontFamily"
         static let defaultAgent = "temple.settings.defaultAgent"
+        static let secondAgent = "temple.settings.secondAgent"
         static let theme = "temple.settings.theme"
         static let claudePath = "temple.settings.claudePath"
         static let codexPath = "temple.settings.codexPath"
