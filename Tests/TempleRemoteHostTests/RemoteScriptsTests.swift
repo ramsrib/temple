@@ -1204,6 +1204,53 @@ final class RemoteScriptsTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(started), 12)
     }
 
+    /// Two login-file exports that are about the terminal, not the tab
+    /// (Mentes 64d2e67c): `TMUX_TMPDIR` must not move the client to another
+    /// server than the one every other query (ssh's environment) talks to,
+    /// and `GPG_TTY=$(tty)`, asked with no terminal, must not reach the
+    /// agent as "not a tty".
+    func testRealTmuxLoginExportsDoNotMoveTheServerOrBreakGPGTTY() throws {
+        let host = StandIn()
+        try host.installRealTmux()
+        let keepAlive = TmuxKeepAlive()
+        defer { _ = try? host.tmux(["-L", "temple", "kill-server"]) }
+        let out = host.tree.path
+        let elsewhere = out + "/other-tmux"
+        try FileManager.default.createDirectory(atPath: elsewhere, withIntermediateDirectories: true)
+        defer {
+            // Only there if the fix regressed: stop it rather than leave it running.
+            let saved = host.extra
+            host.extra["TMUX_TMPDIR"] = elsewhere
+            _ = try? host.tmux(["-L", "temple", "kill-server"])
+            host.extra = saved
+        }
+        host.tree.write("bin/fakeshell", """
+        #!/bin/sh
+        while [ $# -gt 1 ]; do shift; done
+        TMUX_TMPDIR='\(elsewhere)'; export TMUX_TMPDIR
+        GPG_TTY=$(tty); export GPG_TTY
+        TEMPLE_TEST_LOGIN=yes; export TEMPLE_TEST_LOGIN
+        eval "$1"
+        """, executable: true)
+        host.extra = ["SHELL": host.bin + "/fakeshell"]
+        let report = "printf '%s|%s|%s\\n' \"${TEMPLE_TEST_LOGIN-none}\" \"${TMUX_TMPDIR-unset}\" \"${GPG_TTY-unset}\""
+        let client = try launchClient(host, host.staged(keepAlive.createScript(plan(host, handle: "lt", marker: "kt",
+            argv: ["/bin/sh", "-c", report + " > \(out)/o; sleep 30"]))))
+        defer { client.end() }
+        XCTAssertTrue(try waitFor(5) { FileManager.default.fileExists(atPath: out + "/o") })
+        let got = try String(contentsOfFile: out + "/o", encoding: .utf8).trimmingCharacters(in: .newlines)
+            .split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        XCTAssertEqual(got.count, 3, "\(got)")
+        XCTAssertEqual(got.first, "yes", "the login shell's other exports still reach the tab")
+        XCTAssertEqual(got.dropFirst().first, host.tmuxDir, "the pane has the server's TMUX_TMPDIR, ssh's")
+        XCTAssertTrue(got.last?.hasPrefix("/dev/") == true, "GPG_TTY is the pane's terminal: \(got)")
+        // The session is on the server every other query reaches, and no
+        // second server was started where the login files point.
+        XCTAssertEqual(try host.tmux(["-L", "temple", "has-session", "-t", "=temple-lt"]).status, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: elsewhere + "/tmux-\(getuid())/temple"),
+                       "no server in the login shell's TMUX_TMPDIR")
+    }
+
     /// The tab's title is the agent's (B1): tmux titles a fresh pane with
     /// the host's name, and the title Temple's chain hands the outer
     /// terminal is empty until the agent sets its own (then exactly that).

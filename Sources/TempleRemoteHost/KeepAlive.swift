@@ -233,7 +233,12 @@ public struct TmuxKeepAlive: KeepAlive {
     ///   it is now. The exports are applied in the client's subshell only,
     ///   after every value of this launch is already in its argv, and
     ///   PATH stays the launch's (tmux copies the client's PATH over
-    ///   `new-session -e`, measured on 3.8); a set
+    ///   `new-session -e`, measured on 3.8). `TMUX_TMPDIR` stays the
+    ///   launch's too, set or unset, and `TMUX` stays unset: they decide
+    ///   which server the client talks to, and every other query (the
+    ///   `show-environment` read above, `has-session`, an unpinned attach,
+    ///   stop) runs in ssh's environment, so a login file that exports
+    ///   `TMUX_TMPDIR` must not send this one client to another server. A set
     ///   that `sh` cannot read back (a readonly name) is dropped whole,
     ///   and so is a login shell that does not answer within the budget:
     ///   the tab then has ssh's environment, as before. A `fallback` plan
@@ -318,7 +323,10 @@ public struct TmuxKeepAlive: KeepAlive {
           done
           set -- -L temple -f /dev/null \(TmuxChain.head) "$@" new-session -s "$s" -c / -e PATH="$PATH" -e TEMPLE_RECORD="$r" \\
             -e TEMPLE_CFG="$cs" -e TEMPLE_CFG_VALUE="$cv" -e TEMPLE_CDX="$xs" -e TEMPLE_CDX_VALUE="$xv" "$pane"
-          ( TEMPLE_LAUNCH_PATH=$PATH; [ -z "$le" ] || eval "$le"; PATH=$TEMPLE_LAUNCH_PATH; export PATH; unset TEMPLE_LAUNCH_PATH
+          ( TEMPLE_LAUNCH_PATH=$PATH; TEMPLE_LAUNCH_TTD=${TMUX_TMPDIR-}; TEMPLE_LAUNCH_TTS=${TMUX_TMPDIR+set}
+            [ -z "$le" ] || eval "$le"; PATH=$TEMPLE_LAUNCH_PATH; export PATH
+            if [ -n "$TEMPLE_LAUNCH_TTS" ]; then TMUX_TMPDIR=$TEMPLE_LAUNCH_TTD; export TMUX_TMPDIR; else unset TMUX_TMPDIR; fi
+            unset TMUX TEMPLE_LAUNCH_PATH TEMPLE_LAUNCH_TTD TEMPLE_LAUNCH_TTS
             exec tmux "$@" ) 2>"$e"
           st=$?
           if [ "$st" -ne 0 ] && [ -n "$rd" ]; then
@@ -348,7 +356,10 @@ public struct TmuxKeepAlive: KeepAlive {
     /// the agent will have it, hex-encoded: the transcript check inspects
     /// exactly that root. Codex's home is handed over and recorded the same
     /// way (`TEMPLE_CDX`, `cdx`, `failed<TAB>cdx`): the identity check and
-    /// the suggestions look exactly there.
+    /// the suggestions look exactly there. A `GPG_TTY` the login files
+    /// exported is re-read here, where there is a terminal: `export
+    /// GPG_TTY=$(tty)` asked with no terminal said "not a tty", which
+    /// sends pinentry nowhere and fails a signed commit.
     public static var paneScript: String {
         RecordDirectory.functions + "\n" + #"""
         d=$1; shift
@@ -384,6 +395,7 @@ public struct TmuxKeepAlive: KeepAlive {
           cdx=unset
         fi
         pst() { [ -r "/proc/$1/stat" ] || return 0; x=$(cat "/proc/$1/stat" 2>/dev/null) || return 0; x=${x##*)}; set -- $x; [ $# -ge 20 ] || return 0; shift 19; printf '%s' "$1"; }
+        if [ -n "${GPG_TTY+x}" ]; then gt=$(tty 2>/dev/null) && GPG_TTY=$gt && export GPG_TTY || unset GPG_TTY; fi
         case $d in "~") d=$HOME;; "~/"*) d=$HOME/${d#"~/"};; esac
         cd -- "$d" || { rec "failed${T}cd${T}$?"; exit 1; }
         if [ -n "$m" ] && [ -n "$TMUX_PANE" ]; then

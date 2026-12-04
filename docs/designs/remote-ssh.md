@@ -84,8 +84,9 @@ without touching core rows (section 9, "Removing remote").
   (the CLI lists, opens and closes remote rows, since it reads rows; it
   starts sessions locally only).
 - Per-host agent arguments or command overrides.
-- Non-Linux remotes: the listing uses GNU `find -printf` (a BSD fallback is
-  tested, not an acceptance target); Codex identity by process uses `/proc`,
+- Non-Linux remotes: the listing uses GNU `find -printf` (a BSD `stat -f`
+  fallback is tested, not an acceptance target, and `stat -c` for a busybox
+  userland such as Alpine); Codex identity by process uses `/proc`,
   and a host without it is identified by the question only (as built, phase
   1b decision 2: there is no non-`/proc` walk).
 
@@ -572,11 +573,17 @@ Now a new pane has exactly the creating client's environment; panes
 already running keep their own. That client runs with the login shell's
 exports: each creation asks the login shell (the bounded resolver, `env`
 frame: `/bin/sh -c 'export -p'` inside `$SHELL -lic`) and applies them in
-the client's subshell, keeping the launch's PATH, so a variable only
+the client's subshell, keeping the launch's PATH, `TMUX_TMPDIR` and an
+unset `TMUX` (they choose the server, and every other query runs in ssh's
+environment: a login file exporting `TMUX_TMPDIR` would otherwise start a
+second `temple` server), so a variable only
 `.zprofile`, `.zshrc` or `.profile` exports (`LANG` on a macOS host) is
 the tab's as it is at that moment. A login shell that does not answer
 within the budget, or exports a set `sh` cannot read back, leaves the tab
-with ssh's environment; a `fallback` plan does not ask again.
+with ssh's environment; a `fallback` plan does not ask again. A
+`GPG_TTY` the login files export (`export GPG_TTY=$(tty)`, which says
+"not a tty" when asked with no terminal) is read again by the pane, which
+has one, so pinentry finds the tab.
 
 This reaches new tabs only. A running pane's environment is its process's
 own copy, and nothing outside the process (tmux, Temple, a `/login` in
