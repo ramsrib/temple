@@ -89,6 +89,7 @@ jobs:
           path: |
             Vendor/GhosttyKit.xcframework
             Vendor/ghostty/zig-out/share/ghostty
+            Vendor/ghostty/zig-out/share/terminfo
 
       - name: Select Xcode and SDK
         if: steps.cache.outputs.cache-hit != 'true'
@@ -123,8 +124,10 @@ jobs:
           xcodebuild -downloadComponent MetalToolchain
           ./Scripts/build-ghostty.sh
           ./Scripts/ghostty-stamp.sh check
-          [[ -d Vendor/ghostty/zig-out/share/ghostty ]] \
-            || { echo "::error::the build left no Vendor/ghostty/zig-out/share/ghostty"; exit 1; }
+          for dir in ghostty terminfo; do
+            [[ -d "Vendor/ghostty/zig-out/share/$dir" ]] \
+              || { echo "::error::the build left no Vendor/ghostty/zig-out/share/$dir"; exit 1; }
+          done
 
       - name: Save the Ghostty engine
         if: steps.cache.outputs.cache-hit != 'true'
@@ -134,6 +137,7 @@ jobs:
           path: |
             Vendor/GhosttyKit.xcframework
             Vendor/ghostty/zig-out/share/ghostty
+            Vendor/ghostty/zig-out/share/terminfo
 
   release:
     needs: engine
@@ -208,14 +212,42 @@ jobs:
           path: |
             Vendor/GhosttyKit.xcframework
             Vendor/ghostty/zig-out/share/ghostty
+            Vendor/ghostty/zig-out/share/terminfo
 
       - name: Check the engine
         run: |
           ./Scripts/ghostty-stamp.sh check
           # build-app.sh only warns when these are missing, and the app then
           # looks for a dev checkout at runtime. A release must carry them.
-          [[ -d Vendor/ghostty/zig-out/share/ghostty ]] \
-            || { echo "::error::Vendor/ghostty/zig-out/share/ghostty is missing"; exit 1; }
+          for dir in ghostty terminfo; do
+            [[ -d "Vendor/ghostty/zig-out/share/$dir" ]] \
+              || { echo "::error::Vendor/ghostty/zig-out/share/$dir is missing"; exit 1; }
+          done
+
+      # No current Mac can build the engine (every macOS 26+ SDK lists only
+      # arm64e; docs/BUILDING-GHOSTTY.md, gotcha 1), so every run hands this
+      # one out: Scripts/fetch-engine.sh installs it into Vendor/. The name
+      # carries the stamp's digest, so a Mac finds the engine its checkout
+      # pins. A tarball, because an artifact keeps neither hidden files (the
+      # stamp) nor modes.
+      - name: Keep the engine
+        env:
+          ENGINE_KEY: ${{ needs.engine.outputs.key }}
+        run: |
+          stamp="$(./Scripts/ghostty-stamp.sh expected | shasum -a 256 | cut -c1-16)"
+          mkdir -p dist/engine
+          tar -czf dist/engine/ghostty-engine.tar.gz -C Vendor \
+            GhosttyKit.xcframework ghostty/zig-out/share/ghostty ghostty/zig-out/share/terminfo
+          echo "ENGINE_ARTIFACT=ghostty-engine-$stamp-$GHOSTTY_XCFRAMEWORK_TARGET-$(uname -m)" >> "$GITHUB_ENV"
+          echo "Engine $ENGINE_KEY"
+
+      - name: Upload the engine
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.ENGINE_ARTIFACT }}
+          path: dist/engine/ghostty-engine.tar.gz
+          retention-days: 90
+          overwrite: true
 
       - name: Signing keychain
         if: steps.mode.outputs.mode != 'build'
@@ -263,6 +295,7 @@ jobs:
           # The checks release.sh runs on a release build.
           ./Scripts/check-remote-code.sh dist/Temple.app
           ./Scripts/check-sdk-linkage.sh dist/Temple.app/Contents/MacOS/Temple dist/Temple.app/Contents/Helpers/temple
+          ./Scripts/check-app-resources.sh dist/Temple.app
           ditto -c -k --keepParent dist/Temple.app dist/Temple-build.zip
 
       - name: ${{ inputs.verify && 'Verify' || 'Release' }} ${{ inputs.version }}

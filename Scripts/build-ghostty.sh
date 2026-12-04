@@ -45,6 +45,14 @@ log() { printf '\033[1;34m[build-ghostty]\033[0m %s\n' "$*"; }
 # 1. Ghostty source at the pinned tag.
 # ---------------------------------------------------------------------------
 mkdir -p "$VENDOR"
+# fetch-engine.sh installs the engine's resources under zig-out with no source
+# beside them. A build replaces them anyway, so clear them for the clone; any
+# other non-checkout here is left for a person to look at (the clone fails).
+if [ -d "$GHOSTTY_SRC" ] && [ ! -d "$GHOSTTY_SRC/.git" ] \
+    && [ "$(ls -A "$GHOSTTY_SRC")" = "zig-out" ]; then
+    log "Removing a fetched engine's resources (no source checkout) before cloning"
+    rm -rf "$GHOSTTY_SRC"
+fi
 if [ ! -d "$GHOSTTY_SRC/.git" ]; then
     log "Cloning ghostty $GHOSTTY_TAG into $GHOSTTY_SRC"
     git clone --depth 1 --branch "$GHOSTTY_TAG" \

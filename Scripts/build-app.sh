@@ -121,12 +121,24 @@ rm -rf "$DIST/$SCHEME.app"
 cp -R "$APP_SRC" "$DIST/$SCHEME.app"
 
 # 6. bundle ghostty runtime resources (T7) ------------------------------------
-# terminfo, shell integration, themes — GhosttyResources.configure() looks for
+# Shell integration and themes — GhosttyResources.configure() looks for
 # Contents/Resources/ghostty inside the bundle. Produced by build-ghostty.sh.
+# The xterm-ghostty terminfo is built beside that folder, in share/terminfo,
+# and Ghostty points TERMINFO at the folder beside its resources directory
+# (Contents/Resources/terminfo, Ghostty.app's own layout). Without it a tab
+# says TERM=xterm-ghostty with no entry to back it on any Mac that has no
+# ~/.terminfo copy: `infocmp xterm-ghostty` fails and curses programs fall back.
 GHOSTTY_SHARE="$ROOT/Vendor/ghostty/zig-out/share/ghostty"
+GHOSTTY_TERMINFO="$ROOT/Vendor/ghostty/zig-out/share/terminfo"
 if [[ -d "$GHOSTTY_SHARE" ]]; then
   echo "==> bundling ghostty resources"
   cp -R "$GHOSTTY_SHARE" "$DIST/$SCHEME.app/Contents/Resources/ghostty"
+  if [[ -d "$GHOSTTY_TERMINFO" ]]; then
+    cp -R "$GHOSTTY_TERMINFO" "$DIST/$SCHEME.app/Contents/Resources/terminfo"
+  else
+    echo "warning: $GHOSTTY_TERMINFO missing — the app ships without the xterm-ghostty" >&2
+    echo "         terminfo (re-run Scripts/build-ghostty.sh or Scripts/fetch-engine.sh)" >&2
+  fi
   # The bundle changed after xcodebuild's signature — re-sign.
   RESIGN_ARGS=(--force -s "$CODE_SIGN_IDENTITY" --entitlements "$ROOT/App/Temple.entitlements")
   [[ "$CODE_SIGN_IDENTITY" != "-" ]] && RESIGN_ARGS+=(--options runtime)

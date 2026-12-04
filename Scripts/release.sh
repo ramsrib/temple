@@ -176,6 +176,8 @@ echo "    version: $BUILT_VERSION ($(/usr/libexec/PlistBuddy -c 'Print :CFBundle
 # (AGENTS.md, "Two entry points").
 ./Scripts/check-remote-code.sh "$APP"
 ./Scripts/check-sdk-linkage.sh "$APP/Contents/MacOS/Temple" "$APP/Contents/Helpers/temple"
+# And the bundle carries the engine's runtime resources, terminfo included.
+./Scripts/check-app-resources.sh "$APP"
 
 # 2. notarize (optional) --------------------------------------------------
 # notarytool only accepts .zip/.dmg/.pkg uploads; stapler only writes tickets to

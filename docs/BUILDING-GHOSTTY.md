@@ -17,6 +17,20 @@ embeddable artifact is produced and consumed.
 ./Scripts/build-ghostty.sh
 ```
 
+On a current Mac that cannot build it (no macOS 15 SDK, gotcha 1), install
+the engine the release workflow built instead:
+
+```sh
+./Scripts/fetch-engine.sh    # newest engine from a run on main with this checkout's stamp
+```
+
+Every run of the workflow uploads its engine as an artifact named for the
+stamp (ADR-026) and kept 90 days; if none matches, run it once, build only:
+`gh workflow run release -R ramsrib/temple`. The script checks the stamp
+inside the download before it replaces anything in `Vendor/`. It installs the
+xcframework and the runtime resources, not the source: a later
+`build-ghostty.sh` clones the source as from a clean checkout.
+
 This is reproducible and self-provisioning. It:
 
 1. Clones `ghostty-org/ghostty` at the pinned tag into `Vendor/ghostty`
@@ -78,10 +92,11 @@ recognizable.
      `GHOSTTY_SDKROOT=/Applications/Xcode_16.4.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk ./Scripts/build-ghostty.sh`.
      Keep the current Xcode selected: its Metal compiler and libtool are
      what the rest of this page assumes.
-   - For a release from GitHub nothing is needed: the workflow's `engine`
-     job builds on the `macos-15` image, which carries exactly that pair
-     (RELEASE.md, Releasing from GitHub). That engine stays in the
-     workflow's cache; it is not something a Mac can download.
+   - Or don't build it here: `./Scripts/fetch-engine.sh` installs the
+     engine the workflow's `engine` job built on the `macos-15` image,
+     which carries exactly that pair (RELEASE.md, Releasing from GitHub).
+     This is the way to take a Ghostty pin bump or a new patch in
+     `Patches/ghostty`: commit it, run the workflow build-only, fetch.
 
 2. **Metal Toolchain not installed.** Xcode 26 makes the Metal compiler an
    optional component, so compiling ghostty's shaders fails with
@@ -175,21 +190,24 @@ What the build produces, and what of it the `.app` ships
 - `shell-integration/` (shipped) — per-shell (bash/zsh/fish/elvish)
   integration scripts for prompt marking, cwd reporting (OSC 7), etc.
 - `themes/` (shipped) — bundled color themes referenced by config.
-- `terminfo` — the `xterm-ghostty` terminfo database, built beside the
-  `ghostty` folder in `zig-out/share/terminfo`, **not** inside it, so the
-  bundle does not carry it today (see "Bundled" below). Without it,
-  `TERM=xterm-ghostty` programs can misbehave; ghostty also auto-installs it
-  into `~/.terminfo` at runtime in some cases.
+- `terminfo` (shipped) — the `xterm-ghostty` terminfo database, built
+  beside the `ghostty` folder in `zig-out/share/terminfo`, **not** inside
+  it. Ghostty sets `TERMINFO` to the `terminfo` folder beside its resources
+  directory, so it has to ship beside `ghostty` too (see "Bundled" below).
+  Without it, `TERM=xterm-ghostty` programs can't find their entry
+  (`infocmp xterm-ghostty` fails) on a Mac with no `~/.terminfo` copy.
 
 **Un-bundled (dev):** `terminal-demo` and the test suite set
 `GHOSTTY_RESOURCES_DIR` to the checkout path above automatically, so they work
 without an `.app` bundle.
 
 **Bundled:** `Scripts/build-app.sh` copies `share/ghostty` into
-`Temple.app/Contents/Resources/ghostty` and re-signs the bundle, and the app
-points `GHOSTTY_RESOURCES_DIR` there at launch. Only what sits under
-`share/ghostty` ships (in v0.7.0: `shell-integration`, `themes` and `doc`);
-`terminfo` is built beside it, in `share/terminfo`, and is not bundled.
+`Temple.app/Contents/Resources/ghostty` and `share/terminfo` into
+`Temple.app/Contents/Resources/terminfo` (Ghostty.app's own layout), then
+re-signs the bundle; the app points `GHOSTTY_RESOURCES_DIR` at the first at
+launch. `Scripts/check-app-resources.sh`, run by every release, refuses a
+bundle without either. Through v0.15.0 the terminfo was left out: it is
+built beside `share/ghostty`, not in it.
 
 ## Rebuilding after a bump
 

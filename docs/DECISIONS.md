@@ -978,6 +978,18 @@ surface's GPU memory (upstream measured 385 → 18 MiB at 1 visible + 20
 hidden tabs). It is a larger change across four files; it goes through the
 same door if it applies and measures.
 
+**Amended 2026-12-04: a Mac installs the engine CI built.** No Mac can build
+the engine any more (zig 0.15 cannot link against a macOS 26+ SDK,
+BUILDING-GHOSTTY.md gotcha 1), so a new patch could only be built by the
+release workflow, whose engine stayed in its cache. Every run now uploads
+that engine as an artifact named for the stamp's digest, and
+`Scripts/fetch-engine.sh` installs the newest one from `main` whose name
+matches, after checking the stamp inside it. The stamp is still the only
+thing that vouches for an engine, wherever it was built. Installing Xcode
+16.4 for its SDK was the other option; it is a 3 GB download per Mac and
+breaks again when the image that has it retires, where the workflow is
+pinned in one place.
+
 ## ADR-027 — Temple indexes only its own sessions, and hears about them through FSEvents
 **Date:** 2026-10-02 · **Status:** Accepted; the launch cache and per-write parsing are superseded by ADR-029
 
