@@ -34,6 +34,10 @@ public final class UsageMeterModel: ObservableObject {
     /// not installed). `AppModel` answers from the toolchain; the default
     /// keeps tests from ever running a real agy.
     var geminiAgyPath: @MainActor () -> String? = { nil }
+    /// A click found no agy to ask: look again, in case the one there was
+    /// replaced (an in-place upgrade past the version gate). What it finds
+    /// arrives through `toolchainChanged()`.
+    var geminiLookAgain: @MainActor () -> Void = {}
     var geminiFetch: @Sendable (_ agyPath: String) async -> GeminiUsageReader.Outcome = { path in
         // A dispatch queue, not the cooperative pool: the read blocks for as
         // long as agy takes.
@@ -152,7 +156,9 @@ public final class UsageMeterModel: ObservableObject {
     public func toolchainChanged() {
         let path = geminiAgyPath()
         let changed = noteGeminiSource(path)
-        guard started, path != nil, geminiWaitingForAgy || changed else { return }
+        // While a read runs, its end sees the change and asks again itself:
+        // a read queued here as well would ask the new agy twice.
+        guard started, path != nil, !geminiRefreshing, geminiWaitingForAgy || changed else { return }
         Task { await refreshGemini(manual: false) }
     }
 
@@ -199,6 +205,7 @@ public final class UsageMeterModel: ObservableObject {
             // Figures on screen whose agy is gone (uninstalled, a Command
             // now known broken) are aging like any unrefreshed reading.
             if gemini != nil { geminiMissedRefreshes += 1 }
+            if manual { geminiLookAgain() }
             return
         }
         geminiWaitingForAgy = false

@@ -222,7 +222,14 @@ public enum GeminiUsageReader {
             return UsageWindow(pct: (1 - number.doubleValue) * 100)
         }
         let fiveHour = window("5h"), weekly = window("weekly")
-        if malformed { return nil }
+        // A windowless group drops good figures as another account's, so it
+        // must look like one: every bucket an object with a real fraction
+        // (a Workspace account's per-model buckets), not `{}`.
+        let described = buckets.allSatisfy { bucket in
+            guard let number = bucket["remaining_fraction"] as? NSNumber else { return false }
+            return CFGetTypeID(number) != CFBooleanGetTypeID() && (0...1).contains(number.doubleValue)
+        }
+        if malformed || !described { return nil }
         guard fiveHour != nil || weekly != nil else { return .some(nil) }
         return .some(GeminiQuotaGroup(name: (dict["name"] as? String) ?? "Gemini", fiveHour: fiveHour, weekly: weekly))
     }

@@ -74,7 +74,8 @@ final class GeminiUsageTests: XCTestCase {
     /// "No windows" needs well-formed, windowless groups; anything less is a
     /// failed read that keeps the figures.
     func testMalformedGroupsAreFailuresNotNoWindows() {
-        for groups in ["[null]", #"[{"name":"Gemini Models","buckets":"bad"}]"#, #"[{"name":"Gemini Models"}]"#, "[]"] {
+        for groups in ["[null]", #"[{"name":"Gemini Models","buckets":"bad"}]"#, #"[{"name":"Gemini Models"}]"#, "[]",
+                       #"[{"name":"All Models","buckets":[{}]}]"#, #"[{"name":"All Models","buckets":[{"remaining_fraction":true}]}]"#] {
             let answer = #"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":"# + groups + "}}}"
             guard case .failed = GeminiUsageReader.parse(answer) else { return XCTFail("groups \(groups) was not a failure") }
         }

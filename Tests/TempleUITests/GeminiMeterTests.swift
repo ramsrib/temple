@@ -158,6 +158,45 @@ final class GeminiMeterTests: XCTestCase {
         XCTAssertNil(model.gemini, "an answer from before the switches was shown")
     }
 
+    /// A click that finds no agy to ask looks again; a poll does not.
+    func testOnlyAClickWithNoAgyLooksAgain() async {
+        let model = model({ .failed("unused") }, path: nil)
+        var looks = 0
+        model.geminiLookAgain = { looks += 1 }
+        await model.refreshGemini(manual: false)
+        XCTAssertEqual(looks, 0)
+        await model.refreshGemini(manual: true)
+        XCTAssertEqual(looks, 1)
+    }
+
+    /// A change seen while a read runs is asked about once, by that read's end.
+    func testAChangeDuringAReadAsksTheNewAgyOnce() async throws {
+        let asks = GeminiAsks()
+        var path = "/a/agy"
+        let usage = reading(gemini: 10)
+        let model = model({ .usage(usage) }, asks: asks)
+        model.geminiAgyPath = { path }
+        model.start()
+        try await Task.sleep(for: .milliseconds(100))      // start's own poll
+        let before = await asks.paths.count
+        model.geminiFetch = { p in
+            await asks.record(p)
+            if p == "/a/agy" {
+                await MainActor.run {
+                    path = "/b/agy"
+                    model.toolchainChanged()
+                }
+            }
+            return .usage(usage)
+        }
+        path = "/a/agy"
+        model.geminiManualFloor = 0
+        model.manualRefresh()
+        try await Task.sleep(for: .milliseconds(300))
+        let paths = await asks.paths
+        XCTAssertEqual(paths.dropFirst(before).filter { $0 == "/b/agy" }.count, 1, "\(paths)")
+    }
+
     /// Figures dropped as another account's take their time with them.
     func testNoWindowsClearsTheReadTime() async {
         let usage = reading(gemini: 20)

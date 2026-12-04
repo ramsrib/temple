@@ -3370,6 +3370,11 @@ starting a conversation, in a second or two.
   endpoint. An agy whose `--version` says it is older is never run for
   usage at all (what it makes of `usage --json` is unknown; it might take
   "usage" for a prompt); it shows no Gemini meter.
+  The version is the toolchain's, from its last detection. An agy upgraded
+  in place past 1.5.22 is found by the next detection: at launch, in
+  Settings, or on a click on the usage readout, which detects again when
+  the gate is what turned agy away. Polls never re-probe: that would cost
+  a second process each time.
 - **Every classification needs evidence.** `.unsupported` (slows polls) only
   for agy's help or an unknown command; `.noQuotaWindows` (drops figures)
   only for agy's "no quota summary" or well-formed groups that have no

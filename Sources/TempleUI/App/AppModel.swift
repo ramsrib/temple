@@ -957,6 +957,14 @@ public final class AppModel: ObservableObject {
                GeminiUsageReader.supportsUsage(version: version) == false { return nil }
             return path
         }
+        // Only an agy the gate turned away is worth a new detection on a
+        // click: the version it went by may be from before an upgrade.
+        usage.geminiLookAgain = { [weak toolchain] in
+            guard let toolchain, !toolchain.isDetecting, toolchain.runnablePath(for: .antigravity) != nil,
+                  let version = toolchain.runnableVersion(for: .antigravity),
+                  GeminiUsageReader.supportsUsage(version: version) == false else { return }
+            toolchain.detect()
+        }
 
         let hosts = hostRegistry ?? HostRegistry(localLauncher: LocalHostLauncher(
             binaryPath: { toolchain.launchPath(for: $0) },
