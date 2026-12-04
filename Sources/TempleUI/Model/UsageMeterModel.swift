@@ -52,9 +52,11 @@ public final class UsageMeterModel: ObservableObject {
     /// A click that arrived while a read was in flight: one more read after it.
     private var geminiPendingManual = false
     private var geminiLastManual: Date = .distantPast
-    /// The agy the last read asked. Another one (Settings' Command changed,
-    /// detection found a new one) is another source: its answer starts fresh.
+    /// The agy last seen, and a count of every change of it (to another, to
+    /// none, back again). A read's answer stands only if the count has not
+    /// moved since it started: A, then B, then A again is still a change.
     private var geminiSource: String?
+    private var geminiSourceChanges = 0
     /// A poll found no runnable agy yet; the toolchain landing asks again.
     private var geminiWaitingForAgy = false
     private var started = false
@@ -148,8 +150,22 @@ public final class UsageMeterModel: ObservableObject {
     /// The toolchain changed: ask now if a poll found no agy, or the agy
     /// to ask is no longer the one asked last.
     public func toolchainChanged() {
-        guard started, let path = geminiAgyPath(), geminiWaitingForAgy || path != geminiSource else { return }
+        let path = geminiAgyPath()
+        let changed = noteGeminiSource(path)
+        guard started, path != nil, geminiWaitingForAgy || changed else { return }
         Task { await refreshGemini(manual: false) }
+    }
+
+    /// Records the agy now in effect; true if it differs from the last seen.
+    /// Any change, to none included, ends the quiet interval: whatever
+    /// answer earned it was about the agy before.
+    @discardableResult
+    private func noteGeminiSource(_ path: String?) -> Bool {
+        guard path != geminiSource else { return false }
+        geminiSource = path
+        geminiSourceChanges += 1
+        geminiQuietUntil = .distantPast
+        return true
     }
 
     /// A click: asks agy now, whatever the quiet interval, behind its own
@@ -176,7 +192,9 @@ public final class UsageMeterModel: ObservableObject {
             if manual { geminiPendingManual = true }
             return
         }
-        guard let path = geminiAgyPath() else {
+        let path = geminiAgyPath()
+        noteGeminiSource(path)
+        guard let path else {
             geminiWaitingForAgy = true
             // Figures on screen whose agy is gone (uninstalled, a Command
             // now known broken) are aging like any unrefreshed reading.
@@ -184,28 +202,30 @@ public final class UsageMeterModel: ObservableObject {
             return
         }
         geminiWaitingForAgy = false
-        if path != geminiSource {
-            geminiSource = path
-            geminiQuietUntil = .distantPast
-        }
         if !manual, Date() < geminiQuietUntil {
             geminiMissedRefreshes += 1
             return
         }
         geminiRefreshing = true
+        let changesAtStart = geminiSourceChanges
         let outcome = await geminiFetch(path)
         geminiRefreshing = false
+        noteGeminiSource(geminiAgyPath())
+        let superseded = geminiSourceChanges != changesAtStart
+        // One follow-up at most, chosen here: a click's if one waited (it
+        // ignores the quiet interval), else an unattended read for an agy
+        // that changed while this one ran.
         defer {
-            if geminiPendingManual {
-                geminiPendingManual = false
-                Task { await self.refreshGemini(manual: true) }
+            let manualNext = geminiPendingManual
+            geminiPendingManual = false
+            if manualNext || (superseded && started) {
+                Task { await self.refreshGemini(manual: manualNext) }
             }
         }
         // Settings or detection moved to another agy while this one ran: its
         // answer is about the old one, maybe another account.
-        guard geminiAgyPath() == path else {
+        guard !superseded else {
             UsageLog.info("gemini usage: the agy changed during the read; its answer dropped")
-            if started { Task { await self.refreshGemini(manual: false) } }
             return
         }
         let quiet = { self.geminiQuietUntil = Date().addingTimeInterval(self.geminiQuietInterval) }
@@ -232,6 +252,7 @@ public final class UsageMeterModel: ObservableObject {
             // earlier sign-in would be someone else's numbers.
             if gemini != nil { UsageLog.notice("gemini usage: agy's sign-in has no 5-hour or weekly windows; meter hidden") }
             gemini = nil
+            geminiUpdatedAt = nil
             geminiSignedOut = false
             quiet()
             UsageLog.info("gemini usage: no 5-hour or weekly windows for agy's sign-in (a Google Workspace account has none)")

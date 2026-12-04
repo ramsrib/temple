@@ -139,6 +139,36 @@ final class GeminiMeterTests: XCTestCase {
         XCTAssertNil(model.gemini, "the replaced agy's answer was shown")
     }
 
+    /// A, then B, then A again while A's read ran: still a change.
+    func testAnAnswerFromBeforeASwitchAndBackIsDropped() async {
+        var path = "/a/agy"
+        let usage = reading(gemini: 50)
+        let model = model { .usage(usage) }
+        model.geminiAgyPath = { path }
+        model.geminiFetch = { _ in
+            await MainActor.run {
+                path = "/b/agy"
+                model.toolchainChanged()
+                path = "/a/agy"
+                model.toolchainChanged()
+            }
+            return .usage(usage)
+        }
+        await model.refreshGemini(manual: false)
+        XCTAssertNil(model.gemini, "an answer from before the switches was shown")
+    }
+
+    /// Figures dropped as another account's take their time with them.
+    func testNoWindowsClearsTheReadTime() async {
+        let usage = reading(gemini: 20)
+        let model = model { .usage(usage) }
+        await model.refreshGemini(manual: false)
+        XCTAssertNotNil(model.geminiUpdatedAt)
+        model.geminiFetch = { _ in .noQuotaWindows }
+        await model.refreshGemini(manual: true)
+        XCTAssertNil(model.geminiUpdatedAt)
+    }
+
     /// Figures whose agy is gone age like any unrefreshed reading.
     func testFiguresWhoseAgyIsGoneGoStale() async {
         var path: String? = "/opt/agy"

@@ -1053,7 +1053,7 @@ meter. Those answers repeat, so polls slow to every 30 minutes after one
 (a timeout does not slow them); a click on the meter always asks, and so
 does a newly chosen agy. An agy that tries to open a browser sign-in is
 stopped before a browser opens. A demo (`make demo`) reads Gemini only from
-an agy its own settings name, never the installed one.
+an agy its own settings name (Settings, Antigravity, Command).
 
 ## Menu bar
 

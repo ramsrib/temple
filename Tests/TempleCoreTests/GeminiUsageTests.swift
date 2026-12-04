@@ -46,18 +46,40 @@ final class GeminiUsageTests: XCTestCase {
         XCTAssertEqual(GeminiUsageReader.parse(workspace), .noQuotaWindows)
     }
 
-    /// An agy before 1.5.22 has no `usage`: whatever it says is not an answer.
-    func testAnAgyWithoutTheSubcommandIsUnsupported() {
+    /// Only agy's own help or an unknown command says "no `usage` here";
+    /// silence or another reply may not repeat.
+    func testOnlyHelpOrAnUnknownCommandIsUnsupported() {
         guard case .unsupported = GeminiUsageReader.parse("Usage: agy [options]\n  -p, --print  ...\n") else {
-            return XCTFail("help text read as an answer")
+            return XCTFail("help text was not unsupported")
         }
         guard case .unsupported = GeminiUsageReader.parse("Error: unknown command \"usage\" for \"agy\"\n") else {
-            return XCTFail("an unknown command read as something else")
+            return XCTFail("an unknown command was not unsupported")
         }
-        guard case .unsupported = GeminiUsageReader.parse(#"{"status":"SUCCESS","response":"hi","command":{"name":"chat"}}"#) else {
-            return XCTFail("another command's envelope read as usage")
+        for transient in ["", "{\"status\":\"SUC", #"{"status":"SUCCESS","response":"hi","command":{"name":"chat"}}"#, "panic: oops\n"] {
+            guard case .failed = GeminiUsageReader.parse(transient) else {
+                return XCTFail("\(transient.debugDescription) was not a passing failure")
+            }
         }
-        guard case .unsupported = GeminiUsageReader.parse("") else { return XCTFail("silence read as an answer") }
+    }
+
+    func testTheVersionThatHasUsage() {
+        XCTAssertEqual(GeminiUsageReader.supportsUsage(version: "1.5.24"), true)
+        XCTAssertEqual(GeminiUsageReader.supportsUsage(version: "agy 1.5.22"), true)
+        XCTAssertEqual(GeminiUsageReader.supportsUsage(version: "2.0.0"), true)
+        XCTAssertEqual(GeminiUsageReader.supportsUsage(version: "1.5.21"), false)
+        XCTAssertEqual(GeminiUsageReader.supportsUsage(version: "1.4.99"), false)
+        XCTAssertNil(GeminiUsageReader.supportsUsage(version: "dev build"))
+    }
+
+    /// "No windows" needs well-formed, windowless groups; anything less is a
+    /// failed read that keeps the figures.
+    func testMalformedGroupsAreFailuresNotNoWindows() {
+        for groups in ["[null]", #"[{"name":"Gemini Models","buckets":"bad"}]"#, #"[{"name":"Gemini Models"}]"#, "[]"] {
+            let answer = #"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":"# + groups + "}}}"
+            guard case .failed = GeminiUsageReader.parse(answer) else { return XCTFail("groups \(groups) was not a failure") }
+        }
+        let noData = #"{"status":"SUCCESS","command":{"name":"usage"}}"#
+        guard case .failed = GeminiUsageReader.parse(noData) else { return XCTFail("a reply without groups was not a failure") }
     }
 
     /// A window agy names but does not describe is a failed read: it must
@@ -140,6 +162,13 @@ final class GeminiUsageTests: XCTestCase {
         try Self.planAnswer.write(to: answer, atomically: true, encoding: .utf8)
         let agy = try stubAgy("cat '\(answer.path)'\nexit 3\n")
         guard case .failed = GeminiUsageReader.read(agyPath: agy) else { return XCTFail("a failed run's usage was kept") }
+    }
+
+    /// Not even "no windows" from a reply an agy failed behind.
+    func testNoWindowsFromAFailedRunIsNotAnAnswer() throws {
+        let workspace = #"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"All Models","buckets":[{"id":"x","remaining_fraction":0.9}]}]}}}"#
+        let agy = try stubAgy("echo '\(workspace)'\nexit 2\n")
+        guard case .failed = GeminiUsageReader.read(agyPath: agy) else { return XCTFail("a failed run's reply was kept") }
     }
 
     /// agy's own error exits 1 and is still an answer.

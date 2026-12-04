@@ -3363,10 +3363,19 @@ starting a conversation, in a second or two.
   repeat and keeps the five-minute cadence. A click on the meter always
   asks, with its own floor and in-flight check, never Claude's; another agy
   (a new Command, a new detection) is asked at once, and an answer from an
-  agy replaced while it ran is dropped. Figures whose agy is gone count
+  agy replaced while it ran is dropped: every change of agy, to none or back
+  again, is counted, and an answer stands only if the count did not move. Figures whose agy is gone count
   their missed refreshes and go stale like any other.
 - **No `-p /usage` fallback for agy before 1.5.22**, and no reading of the
-  endpoint. An older agy shows no Gemini meter.
+  endpoint. An agy whose `--version` says it is older is never run for
+  usage at all (what it makes of `usage --json` is unknown; it might take
+  "usage" for a prompt); it shows no Gemini meter.
+- **Every classification needs evidence.** `.unsupported` (slows polls) only
+  for agy's help or an unknown command; `.noQuotaWindows` (drops figures)
+  only for agy's "no quota summary" or well-formed groups that have no
+  window; a SUCCESS reply only from a clean exit. Silence, broken JSON, a
+  malformed group or window, a timeout: `.failed`, which keeps the figures
+  and the five-minute cadence (review round 2).
 - **No browser sign-in.** agy 1.5.24 says "Please sign in" and exits; older
   agy, and per ccmeter possibly agy outside ssh, open a Google sign-in in a
   browser and wait. agy opens URLs by running `open` (`xdg-open` on Linux)

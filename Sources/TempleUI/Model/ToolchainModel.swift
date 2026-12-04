@@ -368,6 +368,12 @@ public final class ToolchainModel: ObservableObject {
         return resolutions[agent]?.chosen?.path
     }
 
+    /// What `runnablePath`'s binary said to `--version`, when it has been asked.
+    public func runnableVersion(for agent: Agent) -> String? {
+        if !override(agent).isEmpty { return overrideCheck(for: agent)?.version }
+        return resolutions[agent]?.chosen?.version
+    }
+
     /// Nothing we know of is wrong with *how* we'd launch this agent: the binary we
     /// picked runs, the user's override (if they set one) runs, and the CLI raised no
     /// objection to their arguments.

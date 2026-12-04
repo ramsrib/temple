@@ -951,7 +951,11 @@ public final class AppModel: ObservableObject {
         let demo = ProcessInfo.processInfo.environment["TEMPLE_ANTIGRAVITY_ROOT"] != nil
         usage.geminiAgyPath = { [weak toolchain, weak settings] in
             if demo, settings?.overridePath(for: .antigravity).isEmpty ?? true { return nil }
-            return toolchain?.runnablePath(for: .antigravity)
+            guard let toolchain, let path = toolchain.runnablePath(for: .antigravity) else { return nil }
+            // An agy known to predate `agy usage` is never asked (ADR-047).
+            if let version = toolchain.runnableVersion(for: .antigravity),
+               GeminiUsageReader.supportsUsage(version: version) == false { return nil }
+            return path
         }
 
         let hosts = hostRegistry ?? HostRegistry(localLauncher: LocalHostLauncher(

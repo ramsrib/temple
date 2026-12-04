@@ -60,8 +60,12 @@ enum SupervisedCommand {
         process.standardError = pipe
         let reader = pipe.fileHandleForReading
         let fd = reader.fileDescriptor
-        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
         defer { try? reader.close() }
+        // A blocking read here would hang the loop past every deadline.
+        let flags = fcntl(fd, F_GETFL)
+        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
 
         // Foundation closes our copy of the write end once the child has it
         // (`CommandCapture` relies on the same EOF); closing it again here
@@ -81,24 +85,31 @@ enum SupervisedCommand {
             return data.count >= limit
         }
 
-        let deadline = Date().addingTimeInterval(timeout)
+        // Uptime, not the wall clock: a clock set back must not stretch a deadline.
+        let deadline = now() + timeout
         var timedOut = false, stopped = false, truncated = false
         while process.isRunning {
             if drain() { truncated = true; break }
             if stop() { stopped = true; break }
-            if Date() >= deadline { timedOut = true; break }
+            if now() >= deadline { timedOut = true; break }
             usleep(tick)
         }
         if process.isRunning {
             process.terminate()
             if !waitForExit(process, seconds: 1) {
+                // Foundation reaps the child on its own thread, so this pid
+                // could in principle be reaped between the check and the
+                // kill. It can't be reused until then, and macOS hands out
+                // pids in increasing order: being reused within that gap
+                // would take the whole pid space wrapping around in
+                // microseconds. `CommandCapture` takes the same view.
                 kill(process.processIdentifier, SIGKILL)
                 _ = waitForExit(process, seconds: 1)
             }
         } else {
             // Exited by itself: what it wrote is still in the pipe.
-            let graceEnd = Date().addingTimeInterval(exitGrace)
-            while !eof, !truncated, Date() < graceEnd {
+            let graceEnd = now() + exitGrace
+            while !eof, !truncated, now() < graceEnd {
                 truncated = drain()
                 if !eof { usleep(tick) }
             }
@@ -114,8 +125,10 @@ enum SupervisedCommand {
     }
 
     private static func waitForExit(_ process: Process, seconds: TimeInterval) -> Bool {
-        let end = Date().addingTimeInterval(seconds)
-        while process.isRunning, Date() < end { usleep(tick) }
+        let end = now() + seconds
+        while process.isRunning, now() < end { usleep(tick) }
         return !process.isRunning
     }
+
+    private static func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
 }
