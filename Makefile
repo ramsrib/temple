@@ -40,11 +40,8 @@ demo: build ## Run against a fake session store (screenshots, demos — no real 
 	 TEMPLE_DEFAULTS_SUITE=com.sriramb.temple.demo.settings \
 	 .build/debug/temple-app
 
-demo-clean: ## Remove the demo store, demo state, and any sessions it created
-	@rm -rf /private/tmp/temple-demo
-	@defaults delete com.sriramb.temple.demo.settings >/dev/null 2>&1 || true
-	@rm -rf ~/.claude/projects/-private-tmp-temple-demo-projects-*
-	@echo "✓ demo data removed"
+demo-clean: ## Remove the demo store, demo state, and the sessions it started in the agents' real stores
+	@./Scripts/demo-clean.py
 
 ghostty: ## Build Vendor/GhosttyKit.xcframework (one-time; pins zig + ghostty)
 	./Scripts/build-ghostty.sh

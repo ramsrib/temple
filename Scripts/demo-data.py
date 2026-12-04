@@ -19,7 +19,9 @@ reads nor clobbers real data.
 The seeded sessions are fixtures: they list and search, but they cannot resume
 (no agent ever ran them). To screenshot a live terminal, start a new session in
 a demo project from the app, then `make demo-clean` afterwards -- the agent
-writes that one to the real ~/.claude store, and demo-clean removes it.
+writes that one to its real store (~/.claude, ~/.codex or
+~/.gemini/antigravity-cli), and demo-clean removes it through the agent's own
+delete command (Scripts/demo-clean.py).
 """
 import json
 import os
