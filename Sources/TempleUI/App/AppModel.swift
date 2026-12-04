@@ -1948,9 +1948,10 @@ public final class AppModel: ObservableObject {
         // reading, so nothing leaves under the pointer.
         let quietFills = sidebarOptions.sort == .custom
         for project in fill where !kept.contains(project.key) {
-            guard quietFills || project.sessions.contains(where: inSidebarRecent) else { continue }
             let bucket: HostID? = byMachine ? project.key.host : nil
-            if counts[bucket, default: 0] < Self.projectCap {
+            // The count first: a full machine scans no sessions.
+            if counts[bucket, default: 0] < Self.projectCap,
+               quietFills || project.sessions.contains(where: inSidebarRecent) {
                 kept.insert(project.key)
                 counts[bucket, default: 0] += 1
             }

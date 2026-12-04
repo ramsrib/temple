@@ -735,6 +735,9 @@ final class RowConsumerTests: XCTestCase {
         let remote = HostID(rawValue: "remote")
         let app = try model([Fixture.row("local", project: "/same", title: "Local row"),
             Fixture.row("remote", project: "/same", title: "Remote row", host: remote)])
+        // Fixture times are seconds after 1970: a clock just after them keeps
+        // both projects recent, so both show and the drag below moves one.
+        app.now = { Date(timeIntervalSince1970: 1_000) }
         app.receiveEngineSnapshot(SessionsSnapshot(generation: 1, resolutions: ["local": .confirmedAbsent,
                                                                              SessionKey(id: "remote", host: remote): .confirmedAbsent]))
         app.openSessions.openSession(app.sessions.first { $0.sessionID == "remote" }!)

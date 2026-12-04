@@ -239,7 +239,9 @@ final class SidebarOrderTests: XCTestCase {
         clock = Date(timeIntervalSince1970: 10 * Self.day)
         let model = makeModel(mixedRecency())
         open(model, "q1")
+        open(model, "r0")
         pump()
+        XCTAssertEqual(model.openSessions.activeProjectKey, Fixture.key("/p/r0"), "q1 shows by being open, not active")
         XCTAssertTrue(shownNames(model).contains("q1"))
         XCTAssertFalse(shownNames(model).contains("q0"))
     }
@@ -252,6 +254,15 @@ final class SidebarOrderTests: XCTestCase {
         model.moveProject(Fixture.key("/p/q2"), before: Fixture.key("/p/r0"))
         XCTAssertEqual(model.sidebarOptions.sort, .custom)
         XCTAssertEqual(Set(shownNames(model)), ["q2", "r0", "r1", "r2", "q0", "q1"])
+        XCTAssertEqual(model.hiddenProjectsCount, 0)
+    }
+
+    /// A search lists every match, quiet or not.
+    func testASearchListsQuietProjectsToo() {
+        clock = Date(timeIntervalSince1970: 10 * Self.day)
+        let model = makeModel(mixedRecency())
+        model.searchText = "Title"
+        XCTAssertEqual(Set(shownNames(model)), ["r0", "r1", "r2", "q0", "q1", "q2"])
         XCTAssertEqual(model.hiddenProjectsCount, 0)
     }
 
@@ -282,8 +293,7 @@ final class SidebarOrderTests: XCTestCase {
         clock = Date(timeIntervalSince1970: 17 * Self.day)
         model.requestSidebarRefresh()
         XCTAssertTrue(shownNames(model).contains("r2"), "held under the pointer")
-        model.sidebarPointerInside = false
-        model.requestSidebarRefresh()
+        model.sidebarPointerInside = false  // the pending refresh lands on leaving
         XCTAssertEqual(shownNames(model), [], "all six are quiet now")
         XCTAssertEqual(model.hiddenProjectsCount, 6)
     }
