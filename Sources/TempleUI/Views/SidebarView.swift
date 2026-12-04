@@ -580,15 +580,22 @@ private struct UsageCard: View {
                         },
                         showsRefresh: !claudeShown)
             }
-            if let gemini = usage.gemini {
+            // Signed out shows its advice with or without figures, as
+            // Claude's does: the card is open because another meter has a
+            // number, and this is where the remedy belongs.
+            if usage.gemini != nil || usage.geminiSignedOut {
+                let gemini = usage.gemini ?? GeminiUsage(groups: [])
                 if claudeShown || usage.codex != nil { Divider() }
-                let main = gemini.shownGroups.filter(\.isGemini)
-                let others = gemini.shownGroups.filter { !$0.isGemini }
-                section(agent: .antigravity, name: "Gemini", plan: nil,
-                        rows: main.flatMap(windowRows),
-                        groups: others.map { ("\($0.name), in Antigravity", windowRows($0)) },
+                // Titled by the logo beside it (a "Gemini" heading by the
+                // Antigravity mark read as another app), each quota group a
+                // subheading, so Antigravity's Claude and GPT models are not
+                // taken for the Claude subscription above (cold read, 2026-12).
+                section(agent: .antigravity, name: "Antigravity", plan: nil,
+                        rows: [],
+                        groups: gemini.shownGroups.map { ($0.isGemini ? "Gemini models" : $0.name, windowRows($0)) },
                         footnote: usage.geminiSignedOut
                             ? "Antigravity is signed out. Start an Antigravity session to sign in."
+                                + (usage.geminiUpdatedAt.map { " Read \(RelativeTime.string(from: $0))." } ?? "")
                             : usage.geminiStaleSince.map { "Couldn't refresh. Read \(RelativeTime.string(from: $0))." },
                         showsRefresh: !claudeShown && usage.codex == nil,
                         footnoteWarns: usage.geminiSignedOut || usage.geminiStaleSince != nil)
@@ -675,7 +682,7 @@ private struct UsageCard: View {
             usageRows(rows)
             // A further quota under the same plan (Antigravity's Claude and
             // GPT models): its name, then its own windows.
-            ForEach(groups, id: \.title) { group in
+            ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
                 Text(group.title)
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(.secondary)

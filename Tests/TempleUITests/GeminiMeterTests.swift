@@ -96,6 +96,75 @@ final class GeminiMeterTests: XCTestCase {
         XCTAssertEqual(model.geminiHeadlinePct, 20, "a failure keeps the last reading")
     }
 
+    /// An agy without `usage` repeats its answer: polls slow. A timeout may
+    /// not repeat: polls don't.
+    func testOnlyRepeatingAnswersSlowThePolls() async {
+        let asks = GeminiAsks()
+        let model = model({ .failed("agy usage did not answer within 20s") }, asks: asks)
+        await model.refreshGemini(manual: false)
+        await model.refreshGemini(manual: false)
+        var count = await asks.paths.count
+        XCTAssertEqual(count, 2, "a transient failure slowed the polls")
+        model.geminiFetch = { await asks.record($0); return .unsupported("agy usage gave no JSON") }
+        await model.refreshGemini(manual: false)
+        await model.refreshGemini(manual: false)
+        count = await asks.paths.count
+        XCTAssertEqual(count, 3)
+    }
+
+    /// Another agy is another source: the quiet interval is the old one's.
+    func testADifferentAgyIsAskedAtOnce() async {
+        let asks = GeminiAsks()
+        var path = "/old/agy"
+        let model = model({ .unsupported("no usage") }, asks: asks)
+        model.geminiAgyPath = { path }
+        await model.refreshGemini(manual: false)
+        path = "/new/agy"
+        await model.refreshGemini(manual: false)
+        let paths = await asks.paths
+        XCTAssertEqual(paths, ["/old/agy", "/new/agy"])
+    }
+
+    /// An answer from an agy replaced while it ran is about the old one.
+    func testAnAnswerFromAReplacedAgyIsDropped() async {
+        var path = "/old/agy"
+        let usage = reading(gemini: 50)
+        let model = model { .usage(usage) }
+        model.geminiAgyPath = { path }
+        model.geminiFetch = { _ in
+            await MainActor.run { path = "/new/agy" }
+            return .usage(usage)
+        }
+        await model.refreshGemini(manual: false)
+        XCTAssertNil(model.gemini, "the replaced agy's answer was shown")
+    }
+
+    /// Figures whose agy is gone age like any unrefreshed reading.
+    func testFiguresWhoseAgyIsGoneGoStale() async {
+        var path: String? = "/opt/agy"
+        let usage = reading(gemini: 20)
+        let model = model { .usage(usage) }
+        model.geminiAgyPath = { path }
+        await model.refreshGemini(manual: false)
+        path = nil
+        for _ in 0..<UsageMeterModel.staleAfterMissedRefreshes { await model.refreshGemini(manual: false) }
+        XCTAssertNotNil(model.geminiStaleSince)
+    }
+
+    /// A click reaches Gemini even when it is too soon for Claude, and even
+    /// during the quiet interval.
+    func testAClickReachesGeminiPastClaudesFloor() async throws {
+        let asks = GeminiAsks()
+        let model = model({ .unsupported("no usage") }, asks: asks)
+        await model.refreshNow()                         // Claude's floor starts; Gemini quiets
+        try await Task.sleep(for: .milliseconds(100))
+        let afterPoll = await asks.paths.count
+        model.manualRefresh()
+        try await Task.sleep(for: .milliseconds(200))
+        let afterClick = await asks.paths.count
+        XCTAssertEqual(afterClick, afterPoll + 1, "the click did not reach Gemini")
+    }
+
     /// The Claude and Codex figures don't wait for agy.
     func testARefreshStartsGeminiWithoutWaitingForIt() async {
         let model = UsageMeterModel()

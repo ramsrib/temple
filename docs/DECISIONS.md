@@ -3357,23 +3357,47 @@ starting a conversation, in a second or two.
   moved only when this Mac's agy ran would be wrong without looking wrong.
   It runs beside the Claude and Codex reads on its own task, so a slow agy
   never holds those figures up.
-- **Answers that won't change on their own slow the polls to 30 minutes:**
-  signed out, a sign-in with no windows, an agy that has no `usage` or does
-  not start. A click on the meter always asks.
+- **Answers that repeat slow the polls to 30 minutes:** signed out, a
+  sign-in with no windows, an agy that has no `usage` or does not start
+  (`Outcome.unsupported`). A timeout or odd output (`.failed`) may not
+  repeat and keeps the five-minute cadence. A click on the meter always
+  asks, with its own floor and in-flight check, never Claude's; another agy
+  (a new Command, a new detection) is asked at once, and an answer from an
+  agy replaced while it ran is dropped. Figures whose agy is gone count
+  their missed refreshes and go stale like any other.
 - **No `-p /usage` fallback for agy before 1.5.22**, and no reading of the
   endpoint. An older agy shows no Gemini meter.
 - **No browser sign-in.** agy 1.5.24 says "Please sign in" and exits; older
   agy, and per ccmeter possibly agy outside ssh, open a Google sign-in in a
-  browser and wait. `agy usage` has no reason to open anything, so `open`
-  and `xdg-open` stubs first on its PATH record the attempt and stop it, and
-  that reads as signed out.
+  browser and wait. agy opens URLs by running `open` (`xdg-open` on Linux)
+  from its PATH (Go's pkg/browser, in the 1.5.24 binary), and `agy usage`
+  has no reason to open anything, so stubs first on its PATH only record
+  the attempt (the marker's path comes in the environment) and the runner
+  stops the agy it launched: the first cut had the stub `kill $PPID`, which
+  could kill Temple itself under an `exec open`, or only a shell in
+  between. That reads as signed out. An agy that ran `/usr/bin/open` by
+  path would get past it; none does today.
 - **What shows.** Signed out keeps the last figures and says how to sign in
-  (an Antigravity session signs agy in). A sign-in with no 5-hour or weekly
+  (an Antigravity session signs agy in), in the card even with no figures
+  yet, as Claude's advice does. A sign-in with no 5-hour or weekly
   windows (Google Workspace: per-model fractions only) is another account,
   so earlier figures are dropped and nothing shows. The Gemini group always
   has rows; another group (Claude and GPT models in Antigravity) only once
   used, as in ccmeter. The footer number is the highest shown window. The
-  footer still shows numbers or nothing (no warning glyphs).
-- **`CommandCapture` gained `exitGrace`.** A helper agy leaves behind can
-  hold the output pipe open after agy has exited and answered; waiting for
-  the pipe to close turned a good answer into a twenty-second timeout.
+  footer still shows numbers or nothing (no warning glyphs). The card's
+  section is titled Antigravity, after the logo beside it, with each group
+  a subheading ("Gemini models", "Claude and GPT models"): a cold read took
+  a "Gemini" heading by the Antigravity mark for another app, and an
+  unheaded Claude and GPT group for the Claude subscription.
+- **A runner of its own, `SupervisedCommand`.** `CommandCapture` (the
+  toolchain probes') is untouched. The new one reads the pipe non-blocking
+  in the loop that watches the process, so nothing stays parked on a read
+  when a helper holds the pipe (a thread and a descriptor per poll
+  otherwise); ends on process exit plus a short grace, not on the pipe
+  closing; stops at once on the output cap or the guard's marker; and tears
+  down by waiting on the process, SIGTERM then SIGKILL, each bounded. The
+  first cut's teardown waited on the reader's signal and could hang on a
+  process that closed its output and ignored SIGTERM (review, 2026-12-04).
+  It runs on a dispatch queue, off Swift's cooperative pool.
+- **A demo never reads the real account:** with `TEMPLE_ANTIGRAVITY_ROOT`
+  set, only an agy the demo's own settings name is asked.

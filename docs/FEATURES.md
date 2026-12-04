@@ -700,11 +700,11 @@ things you come to it for, and nothing else
 ([ADR-042](./DECISIONS.md#adr-042--the-sidebar-shows-what-is-open-then-what-is-recent)).
 
 **Start** has a New session row for each agent, named in full (New Claude
-Code session, New Codex session), default agent first as the `+` menu orders
-them, each saying where it starts ("in acme-api", with `@host` for a project
+Code session, New Codex session, New Antigravity session), the default agent
+first and the second agent next, as the `+` menu orders them, each saying where it starts ("in acme-api", with `@host` for a project
 on another machine): the active project, else the last-used one. With no
 project yet the rows end in "…" and ask for a folder. They show `⌘T` and
-`⌥⌘T` while a project is active (the keys' condition). A third row, **New
+`⌥⌘T` while a project is active (the keys' condition). A last row, **New
 session in another project…** (**…or on another host…** with a host
 enabled, `⌘N`), opens the `⌘N` picker, which lists every project, Choose
 folder…, and each host's folders.
@@ -1042,16 +1042,18 @@ footer to click.
 Command), which reads the quota without starting a conversation or spending
 any. agy reads its own sign-in, so Temple never touches agy's Keychain item
 and no prompt appears. The footer shows a third number under the Antigravity
-badge, the most constrained window; the card's **Gemini** section shows the
-five-hour and weekly windows, and Antigravity's Claude and GPT models under
-their own heading once they have been used. It is read with the others and
+badge, the most constrained window; the card's **Antigravity** section shows
+the five-hour and weekly windows under **Gemini models**, and Antigravity's
+Claude and GPT models under their own heading once they have been used. It is read with the others and
 does not hold them up. If agy can't read its sign-in the card says
-"Antigravity is signed out. Start an Antigravity session to sign in." and
-keeps the last figures; a Google Workspace sign-in, which has no five-hour or
+"Antigravity is signed out. Start an Antigravity session to sign in. Read 2
+hours ago." and keeps the last figures; a Google Workspace sign-in, which has no five-hour or
 weekly windows, an agy without `usage`, or no agy at all shows no Gemini
-meter. Those answers do not change on their own, so polls slow to every 30
-minutes after one; a click on the meter always asks. An agy that tries to
-open a browser sign-in is stopped before a browser opens.
+meter. Those answers repeat, so polls slow to every 30 minutes after one
+(a timeout does not slow them); a click on the meter always asks, and so
+does a newly chosen agy. An agy that tries to open a browser sign-in is
+stopped before a browser opens. A demo (`make demo`) reads Gemini only from
+an agy its own settings name, never the installed one.
 
 ## Menu bar
 

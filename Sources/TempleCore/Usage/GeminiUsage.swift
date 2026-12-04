@@ -56,37 +56,50 @@ public enum GeminiUsageReader {
         /// agy can't read its sign-in: signed out, or it tried to open a
         /// browser sign-in and Temple stopped it.
         case notSignedIn
-        /// The sign-in has no 5-hour or weekly windows to show (a Google
-        /// Workspace account), or agy listed none.
+        /// agy says the sign-in has no 5-hour or weekly windows (a Google
+        /// Workspace account): affirmative, not a guess from odd output.
         case noQuotaWindows
-        /// No usable answer: an agy without the subcommand, a timeout, a
-        /// launch failure. The reason is for the log.
+        /// No answer this agy can give: no `usage` subcommand (before
+        /// 1.5.22), or it would not start. Repeats until agy changes.
+        case unsupported(String)
+        /// No usable answer this time: a timeout, a crash, output that did
+        /// not parse. May not repeat.
         case failed(String)
     }
 
     /// agy takes a second or two; a cold start longer.
     static let timeout: TimeInterval = 20
+    /// The stubs' only channel back: where they record an attempt.
+    static let markerVariable = "TEMPLE_AGY_SIGN_IN_ATTEMPT"
 
     /// Run `agy usage --json` with the agy at `agyPath`. Blocks for as long
-    /// as agy takes: call it off the main thread.
+    /// as agy takes: call it from a dispatch queue.
     ///
     /// agy 1.5.24 says "Please sign in" and exits when it can't read its
-    /// sign-in, but older ones, and ccmeter's notes say possibly agy outside
-    /// ssh, start a Google sign-in instead: they `open` a browser tab and
-    /// wait. A poll every five minutes must never do that. `agy usage` has no
-    /// reason to open anything, so `open` and `xdg-open` stubs first on its
-    /// PATH record the attempt and stop agy, and the answer is `.notSignedIn`.
+    /// sign-in, but older ones, and per ccmeter possibly agy outside ssh,
+    /// open a Google sign-in in a browser and wait. A poll must never do
+    /// that. agy opens URLs by running `open` (`xdg-open` on Linux) found on
+    /// its PATH (Go's pkg/browser; seen in the 1.5.24 binary), and `agy
+    /// usage` has no reason to open anything, so stubs first on its PATH
+    /// record the attempt and do nothing else; the runner then stops the agy
+    /// it launched. An agy that ran `/usr/bin/open` by path would get past
+    /// them; none does today.
     public static func read(agyPath: String) -> Outcome {
         let fm = FileManager.default
-        let guardDir = fm.temporaryDirectory.appendingPathComponent("temple-agy-usage-\(UUID().uuidString)", isDirectory: true)
+        // A PATH entry can't hold a colon; the system temporary folder never
+        // does, but a TMPDIR could.
+        var base = fm.temporaryDirectory
+        if base.path.contains(":") { base = URL(fileURLWithPath: "/private/tmp", isDirectory: true) }
+        let guardDir = base.appendingPathComponent("temple-agy-usage-\(UUID().uuidString)", isDirectory: true)
         let marker = guardDir.appendingPathComponent("sign-in-attempted")
         defer { try? fm.removeItem(at: guardDir) }
         do {
             try fm.createDirectory(at: guardDir, withIntermediateDirectories: true)
             for opener in ["open", "xdg-open"] {
                 let stub = guardDir.appendingPathComponent(opener)
-                let script = "#!/bin/sh\n: > '\(marker.path)'\nkill \"$PPID\" 2>/dev/null\nexit 0\n"
-                try script.write(to: stub, atomically: true, encoding: .utf8)
+                // The marker's path comes in the environment, never spliced
+                // into the script.
+                try "#!/bin/sh\n: > \"$\(markerVariable)\"\nexit 0\n".write(to: stub, atomically: true, encoding: .utf8)
                 try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
             }
         } catch {
@@ -94,24 +107,31 @@ public enum GeminiUsageReader {
         }
         var environment = ProcessInfo.processInfo.environment
         environment["PATH"] = guardDir.path + ":" + (environment["PATH"] ?? "/usr/bin:/bin")
+        environment[markerVariable] = marker.path
 
-        let result: CommandCapture.Result
+        let result: SupervisedCommand.Result
         do {
-            result = try CommandCapture.launch(agyPath, ["usage", "--json"], timeout: timeout,
+            result = try SupervisedCommand.run(agyPath, ["usage", "--json"], timeout: timeout,
                                                environment: environment, currentDirectory: guardDir,
-                                               exitGrace: 0.3)
+                                               stop: { fm.fileExists(atPath: marker.path) })
         } catch {
-            return .failed("agy could not be launched: \(error)")
+            return .unsupported("agy could not be started: \(error.localizedDescription)")
         }
-        if fm.fileExists(atPath: marker.path) { return .notSignedIn }
+        if result.stopped { return .notSignedIn }
+        if result.timedOut { return .failed("agy usage did not answer within \(Int(timeout))s") }
+        if result.truncated { return .failed("agy usage wrote more than expected") }
         let outcome = parse(result.output)
-        if result.timedOut, case .failed = outcome { return .failed("agy usage did not answer within \(Int(timeout))s") }
+        // An answer counts only from an agy that ended well; its own errors
+        // (exit 1, "Error: …") are answers too.
+        if case .usage = outcome, result.status != 0 {
+            return .failed("agy usage printed usage but exited \(result.status.map(String.init) ?? "abnormally")")
+        }
         return outcome
     }
 
-    /// What agy's output says. stdout and stderr arrive interleaved
-    /// (`CommandCapture`): the JSON envelope is one line, agy's own errors
-    /// are lines starting "Error:".
+    /// What agy's output says. stdout and stderr arrive interleaved: the
+    /// JSON envelope is one line, agy's own errors are lines starting
+    /// "Error:".
     public static func parse(_ output: String) -> Outcome {
         let lines = output.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
         for line in lines where line.hasPrefix("{") {
@@ -123,13 +143,21 @@ public enum GeminiUsageReader {
             guard let command = object["command"] as? [String: Any], command["name"] as? String == "usage",
                   let data = command["data"] as? [String: Any],
                   let rawGroups = data["groups"] as? [Any] else { continue }
-            let groups = rawGroups.compactMap(group)
+            var groups: [GeminiQuotaGroup] = []
+            for raw in rawGroups {
+                switch group(raw) {
+                case .some(.some(let group)): groups.append(group)
+                case .some(.none): continue                      // no windows: a Workspace group
+                case .none: return .failed("agy usage listed a window it did not describe")
+                }
+            }
             return groups.isEmpty ? .noQuotaWindows : .usage(GeminiUsage(groups: groups))
         }
         if let error = lines.first(where: { $0.lowercased().hasPrefix("error:") }) {
             return classify(error: String(error.dropFirst("error:".count)).trimmingCharacters(in: .whitespaces))
         }
-        return .failed(lines.first.map { "agy usage gave no JSON: \($0.prefix(140))" } ?? "agy usage printed nothing")
+        // Help text, "unknown command": an agy from before `usage`.
+        return .unsupported(lines.first.map { "agy usage gave no JSON: \($0.prefix(140))" } ?? "agy usage printed nothing")
     }
 
     /// agy 1.5.24's words: `agy usage` says "Please sign in to view account
@@ -138,22 +166,33 @@ public enum GeminiUsageReader {
         let lower = error.lowercased()
         if lower.contains("please sign in") || lower.contains("authentication required") { return .notSignedIn }
         if lower.contains("no quota summary") { return .noQuotaWindows }
+        if lower.contains("unknown command") || lower.contains("unknown flag") {
+            return .unsupported("agy usage: \(error)")
+        }
         return .failed("agy usage: \(error.split(whereSeparator: \.isNewline).first.map(String.init) ?? error)")
     }
 
-    /// One group, with a used-percent per window; nil when it has neither a
-    /// 5-hour nor a weekly window (a Workspace account's per-model buckets).
-    static func group(_ any: Any) -> GeminiQuotaGroup? {
-        guard let dict = any as? [String: Any] else { return nil }
+    /// One group, with a used-percent per window. `.some(nil)`: it has
+    /// neither a 5-hour nor a weekly bucket (a Workspace account's per-model
+    /// buckets). `nil`: one of those buckets is malformed (no fraction, a
+    /// boolean, out of 0...1), which is a failed read, not an empty one.
+    static func group(_ any: Any) -> GeminiQuotaGroup?? {
+        guard let dict = any as? [String: Any] else { return .some(nil) }
         let buckets = (dict["buckets"] as? [[String: Any]]) ?? []
+        var malformed = false
         func window(_ name: String) -> UsageWindow? {
-            guard let bucket = buckets.first(where: { $0["window"] as? String == name }),
-                  let remaining = (bucket["remaining_fraction"] as? NSNumber)?.doubleValue,
-                  remaining.isFinite else { return nil }
-            return UsageWindow(pct: min(100, max(0, (1 - remaining) * 100)))
+            guard let bucket = buckets.first(where: { $0["window"] as? String == name }) else { return nil }
+            guard let number = bucket["remaining_fraction"] as? NSNumber,
+                  CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  (0...1).contains(number.doubleValue) else {
+                malformed = true
+                return nil
+            }
+            return UsageWindow(pct: (1 - number.doubleValue) * 100)
         }
         let fiveHour = window("5h"), weekly = window("weekly")
-        guard fiveHour != nil || weekly != nil else { return nil }
-        return GeminiQuotaGroup(name: (dict["name"] as? String) ?? "Gemini", fiveHour: fiveHour, weekly: weekly)
+        if malformed { return nil }
+        guard fiveHour != nil || weekly != nil else { return .some(nil) }
+        return .some(GeminiQuotaGroup(name: (dict["name"] as? String) ?? "Gemini", fiveHour: fiveHour, weekly: weekly))
     }
 }

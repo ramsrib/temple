@@ -47,14 +47,30 @@ final class GeminiUsageTests: XCTestCase {
     }
 
     /// An agy before 1.5.22 has no `usage`: whatever it says is not an answer.
-    func testAnAgyWithoutTheSubcommandFails() {
-        guard case .failed = GeminiUsageReader.parse("Usage: agy [options]\n  -p, --print  ...\n") else {
+    func testAnAgyWithoutTheSubcommandIsUnsupported() {
+        guard case .unsupported = GeminiUsageReader.parse("Usage: agy [options]\n  -p, --print  ...\n") else {
             return XCTFail("help text read as an answer")
         }
-        guard case .failed = GeminiUsageReader.parse(#"{"status":"SUCCESS","response":"hi","command":{"name":"chat"}}"#) else {
+        guard case .unsupported = GeminiUsageReader.parse("Error: unknown command \"usage\" for \"agy\"\n") else {
+            return XCTFail("an unknown command read as something else")
+        }
+        guard case .unsupported = GeminiUsageReader.parse(#"{"status":"SUCCESS","response":"hi","command":{"name":"chat"}}"#) else {
             return XCTFail("another command's envelope read as usage")
         }
-        guard case .failed = GeminiUsageReader.parse("") else { return XCTFail("silence read as an answer") }
+        guard case .unsupported = GeminiUsageReader.parse("") else { return XCTFail("silence read as an answer") }
+    }
+
+    /// A window agy names but does not describe is a failed read: it must
+    /// not clear good figures as "no windows" would, or show a made-up one.
+    func testAMalformedWindowIsAFailureNotNoWindows() {
+        for fraction in ["null", "true", "false", "1.5", "-0.1", "\"0.5\""] {
+            let answer = #"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":"# + fraction + "}]}]}}}"
+            guard case .failed = GeminiUsageReader.parse(answer) else {
+                return XCTFail("remaining_fraction \(fraction) was not a failure")
+            }
+        }
+        let missing = #"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly"}]}]}}}"#
+        guard case .failed = GeminiUsageReader.parse(missing) else { return XCTFail("a missing fraction was not a failure") }
     }
 
     /// A stray stderr line beside the envelope (they arrive interleaved).
@@ -93,16 +109,22 @@ final class GeminiUsageTests: XCTestCase {
         XCTAssertEqual(try String(contentsOfFile: args, encoding: .utf8), "usage\n--json\n")
     }
 
-    /// An agy that goes for a browser sign-in is stopped before any browser opens.
+    /// An agy that goes for a browser sign-in is stopped before any browser
+    /// opens: directly, from a shell it started, or by exec'ing into `open`.
     func testASignInAttemptIsStoppedAndReadAsSignedOut() throws {
-        let agy = try stubAgy("open 'https://accounts.google.com/o/oauth2/auth?redirect=antigravity.google'\nsleep 30\n")
-        let started = Date()
-        XCTAssertEqual(GeminiUsageReader.read(agyPath: agy), .notSignedIn)
-        XCTAssertLessThan(Date().timeIntervalSince(started), 5, "agy was left waiting for the sign-in")
+        let url = "'https://accounts.google.com/o/oauth2/auth?redirect=antigravity.google'"
+        for body in ["open \(url)\nsleep 30\n",
+                     "sh -c \"open \(url)\"\nsleep 30\n",
+                     "exec open \(url)\n"] {
+            let agy = try stubAgy(body)
+            let started = Date()
+            XCTAssertEqual(GeminiUsageReader.read(agyPath: agy), .notSignedIn, body)
+            XCTAssertLessThan(Date().timeIntervalSince(started), 5, "agy was left waiting: \(body)")
+        }
     }
 
     /// A helper agy leaves behind holding the pipe must not turn a good
-    /// answer into a twenty-second timeout.
+    /// answer into a timeout.
     func testAHelperHoldingThePipeDoesNotDelayTheAnswer() throws {
         let answer = dir.appendingPathComponent("answer.json")
         try Self.planAnswer.write(to: answer, atomically: true, encoding: .utf8)
@@ -112,8 +134,22 @@ final class GeminiUsageTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(started), 5)
     }
 
-    func testAnAgyThatCannotStartFails() {
-        guard case .failed = GeminiUsageReader.read(agyPath: dir.appendingPathComponent("missing").path) else {
+    /// Usage printed by an agy that then failed is not an answer.
+    func testUsageFromAFailedRunIsNotAnAnswer() throws {
+        let answer = dir.appendingPathComponent("answer.json")
+        try Self.planAnswer.write(to: answer, atomically: true, encoding: .utf8)
+        let agy = try stubAgy("cat '\(answer.path)'\nexit 3\n")
+        guard case .failed = GeminiUsageReader.read(agyPath: agy) else { return XCTFail("a failed run's usage was kept") }
+    }
+
+    /// agy's own error exits 1 and is still an answer.
+    func testAgysErrorExitIsStillAnAnswer() throws {
+        let agy = try stubAgy("echo 'Error: Please sign in to view account usage.' >&2\nexit 1\n")
+        XCTAssertEqual(GeminiUsageReader.read(agyPath: agy), .notSignedIn)
+    }
+
+    func testAnAgyThatCannotStartIsUnsupported() {
+        guard case .unsupported = GeminiUsageReader.read(agyPath: dir.appendingPathComponent("missing").path) else {
             return XCTFail("a missing agy read as an answer")
         }
     }

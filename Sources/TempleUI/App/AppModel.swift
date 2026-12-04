@@ -946,7 +946,13 @@ public final class AppModel: ObservableObject {
         toolchain.override = { [weak settings] in settings?.overridePath(for: $0) ?? "" }
         toolchain.arguments = { [weak settings] in settings?.extraArgs(for: $0) ?? [] }
         self.toolchain = toolchain
-        usage.geminiAgyPath = { [weak toolchain] in toolchain?.runnablePath(for: .antigravity) }
+        // A demo (`TEMPLE_ANTIGRAVITY_ROOT` set) asks only an agy its own
+        // settings name: the installed one would show the real account's quota.
+        let demo = ProcessInfo.processInfo.environment["TEMPLE_ANTIGRAVITY_ROOT"] != nil
+        usage.geminiAgyPath = { [weak toolchain, weak settings] in
+            if demo, settings?.overridePath(for: .antigravity).isEmpty ?? true { return nil }
+            return toolchain?.runnablePath(for: .antigravity)
+        }
 
         let hosts = hostRegistry ?? HostRegistry(localLauncher: LocalHostLauncher(
             binaryPath: { toolchain.launchPath(for: $0) },

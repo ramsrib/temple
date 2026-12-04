@@ -35,14 +35,26 @@ public final class UsageMeterModel: ObservableObject {
     /// keeps tests from ever running a real agy.
     var geminiAgyPath: @MainActor () -> String? = { nil }
     var geminiFetch: @Sendable (_ agyPath: String) async -> GeminiUsageReader.Outcome = { path in
-        await Task.detached(priority: .utility) { GeminiUsageReader.read(agyPath: path) }.value
+        // A dispatch queue, not the cooperative pool: the read blocks for as
+        // long as agy takes.
+        await withCheckedContinuation { done in
+            DispatchQueue.global(qos: .utility).async { done.resume(returning: GeminiUsageReader.read(agyPath: path)) }
+        }
     }
-    /// An answer that will not change on its own (signed out, a sign-in with
-    /// no windows, an agy without `usage`) slows the unattended polls to
-    /// this; a click on the meter always asks.
+    /// An answer that repeats until something changes (signed out, a
+    /// sign-in with no windows, an agy without `usage`) slows the unattended
+    /// polls to this. A click always asks, and so does a different agy.
     var geminiQuietInterval: TimeInterval = 30 * 60
+    /// The floor between two clicks' reads.
+    var geminiManualFloor: TimeInterval = 5
     private var geminiQuietUntil: Date = .distantPast
     private var geminiRefreshing = false
+    /// A click that arrived while a read was in flight: one more read after it.
+    private var geminiPendingManual = false
+    private var geminiLastManual: Date = .distantPast
+    /// The agy the last read asked. Another one (Settings' Command changed,
+    /// detection found a new one) is another source: its answer starts fresh.
+    private var geminiSource: String?
     /// A poll found no runnable agy yet; the toolchain landing asks again.
     private var geminiWaitingForAgy = false
     private var started = false
@@ -133,27 +145,70 @@ public final class UsageMeterModel: ObservableObject {
         }
     }
 
-    /// The toolchain changed: if a poll went without Gemini because no agy
-    /// was known to run yet, ask now rather than at the next poll.
+    /// The toolchain changed: ask now if a poll found no agy, or the agy
+    /// to ask is no longer the one asked last.
     public func toolchainChanged() {
-        guard started, geminiWaitingForAgy, geminiAgyPath() != nil else { return }
+        guard started, let path = geminiAgyPath(), geminiWaitingForAgy || path != geminiSource else { return }
         Task { await refreshGemini(manual: false) }
+    }
+
+    /// A click: asks agy now, whatever the quiet interval, behind its own
+    /// floor and in-flight check, never Claude's. A click while a read is in
+    /// flight gets one more read after it.
+    func requestGemini() {
+        guard Date().timeIntervalSince(geminiLastManual) > geminiManualFloor else {
+            UsageLog.info("gemini usage: click floored")
+            return
+        }
+        geminiLastManual = Date()
+        guard !geminiRefreshing else {
+            geminiPendingManual = true
+            return
+        }
+        Task { await refreshGemini(manual: true) }
     }
 
     /// Asks agy for the Gemini quota. Its own flag, not `refreshing`: agy
     /// takes a second or two, and the Claude and Codex figures must not wait
     /// for it.
     func refreshGemini(manual: Bool) async {
-        guard !geminiRefreshing else { return }
-        if !manual, Date() < geminiQuietUntil { geminiMissedRefreshes += 1; return }
+        guard !geminiRefreshing else {
+            if manual { geminiPendingManual = true }
+            return
+        }
         guard let path = geminiAgyPath() else {
             geminiWaitingForAgy = true
+            // Figures on screen whose agy is gone (uninstalled, a Command
+            // now known broken) are aging like any unrefreshed reading.
+            if gemini != nil { geminiMissedRefreshes += 1 }
             return
         }
         geminiWaitingForAgy = false
+        if path != geminiSource {
+            geminiSource = path
+            geminiQuietUntil = .distantPast
+        }
+        if !manual, Date() < geminiQuietUntil {
+            geminiMissedRefreshes += 1
+            return
+        }
         geminiRefreshing = true
-        defer { geminiRefreshing = false }
         let outcome = await geminiFetch(path)
+        geminiRefreshing = false
+        defer {
+            if geminiPendingManual {
+                geminiPendingManual = false
+                Task { await self.refreshGemini(manual: true) }
+            }
+        }
+        // Settings or detection moved to another agy while this one ran: its
+        // answer is about the old one, maybe another account.
+        guard geminiAgyPath() == path else {
+            UsageLog.info("gemini usage: the agy changed during the read; its answer dropped")
+            if started { Task { await self.refreshGemini(manual: false) } }
+            return
+        }
+        let quiet = { self.geminiQuietUntil = Date().addingTimeInterval(self.geminiQuietInterval) }
         switch outcome {
         case .usage(let usage):
             gemini = usage
@@ -167,7 +222,7 @@ public final class UsageMeterModel: ObservableObject {
             UsageLog.info("gemini usage: ok — \(Self.summary(usage))")
         case .notSignedIn:
             geminiMissedRefreshes += 1
-            geminiQuietUntil = Date().addingTimeInterval(geminiQuietInterval)
+            quiet()
             if !geminiSignedOut {
                 geminiSignedOut = true
                 UsageLog.notice("gemini usage: agy can't read its sign-in; polling every \(Int(self.geminiQuietInterval / 60)) minutes")
@@ -178,13 +233,14 @@ public final class UsageMeterModel: ObservableObject {
             if gemini != nil { UsageLog.notice("gemini usage: agy's sign-in has no 5-hour or weekly windows; meter hidden") }
             gemini = nil
             geminiSignedOut = false
-            geminiQuietUntil = Date().addingTimeInterval(geminiQuietInterval)
+            quiet()
             UsageLog.info("gemini usage: no 5-hour or weekly windows for agy's sign-in (a Google Workspace account has none)")
+        case .unsupported(let reason):
+            geminiMissedRefreshes += 1
+            quiet()
+            UsageLog.info("gemini usage: \(reason); asking again in \(Int(self.geminiQuietInterval / 60)) minutes")
         case .failed(let reason):
             geminiMissedRefreshes += 1
-            // A failure to launch or a missing subcommand repeats; a timeout
-            // may not. Both are logged; only the first slows the polls.
-            if !reason.contains("did not answer") { geminiQuietUntil = Date().addingTimeInterval(geminiQuietInterval) }
             UsageLog.info("gemini usage: \(reason); keeping the last reading")
         }
     }
@@ -207,6 +263,9 @@ public final class UsageMeterModel: ObservableObject {
         // Re-arm before the floor check: the click re-arms the reader even on
         // the clicks that are too soon to spend a request on.
         if retryingCredentials { claudeCredentialsMissing = false }
+        // Gemini has its own floor and in-flight check: a click that is too
+        // soon for Claude must still reach it.
+        requestGemini()
         // The floor keeps a click from hammering the endpoint. It must not
         // keep the one click that can ask for Keychain permission from
         // asking: opening the card refreshes on the way in, and the button
@@ -220,7 +279,7 @@ public final class UsageMeterModel: ObservableObject {
             UsageLog.info("manual refresh: floored, \(Int(since))s since the last attempt")
             return
         }
-        Task { await refreshNow(interactive: retryingCredentials, manual: true) }
+        Task { await refreshNow(interactive: retryingCredentials, includeGemini: false) }
     }
 
     /// A permission click that arrived mid-refresh, to run once it ends.
@@ -230,8 +289,9 @@ public final class UsageMeterModel: ObservableObject {
 
     /// `interactive`: the Keychain prompt may be raised. Only the explicit
     /// refresh control passes true (see `manualRefresh`).
-    /// `manual`: a click asked, so Gemini's slowed polling is skipped too.
-    func refreshNow(interactive: Bool = false, manual: Bool = false) async {
+    /// `includeGemini`: start an unattended Gemini read too. A click asks
+    /// Gemini itself (`requestGemini`), so its refresh passes false.
+    func refreshNow(interactive: Bool = false, includeGemini: Bool = true) async {
         // The guard lives where the work starts, not where it was queued:
         // two calls in one turn would otherwise both pass a check against
         // state neither has moved yet.
@@ -262,10 +322,10 @@ public final class UsageMeterModel: ObservableObject {
             refreshingInteractively = false
             if pendingInteractiveRefresh {
                 pendingInteractiveRefresh = false
-                Task { await self.refreshNow(interactive: true, manual: true) }
+                Task { await self.refreshNow(interactive: true, includeGemini: false) }
             }
         }
-        Task { await self.refreshGemini(manual: manual) }
+        if includeGemini { Task { await self.refreshGemini(manual: false) } }
         async let codexReading = codexFetch()
         var newClaude: ClaudeUsage?
         if claudeCredentialsMissing {
