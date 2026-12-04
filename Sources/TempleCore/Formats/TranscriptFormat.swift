@@ -231,10 +231,14 @@ enum TranscriptText {
     /// first line is passed over, and no message before the tail is used:
     /// the bytes never read could hold a later one.
     static func lastMessageStamp(_ bytes: TranscriptBytes, isMessage: ([String: Any]) -> Bool) -> String? {
-        var lines = lineData(bytes.head)
+        let lines: [Data]
         if let tail = bytes.tail {
             lines = bytes.head.count + tail.count >= bytes.fileSize ? lineData(bytes.head + tail)
                 : Array(lineData(tail).dropFirst())
+        } else if bytes.head.count >= bytes.fileSize {
+            lines = lineData(bytes.head)
+        } else {
+            return nil // the tail was not read: the head alone can't say what came last
         }
         for line in lines.reversed() {
             guard let record = jsonObject(line), isMessage(record) else { continue }

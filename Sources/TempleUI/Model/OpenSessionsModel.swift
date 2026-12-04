@@ -1227,7 +1227,7 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
         if wasActive {
             if backToLauncher { activeTabID = nil }
             // No save of its own: removeTab's, just below, covers it.
-            else { selectNeighbor(removedIndex: index, removedProject: tab.projectKey, wasUtility: tab.isUtility) }
+            else { selectNeighbor(removedProject: tab.projectKey) }
         }
         persist()
         // After persist: the row must no longer be in a restorable tab.
@@ -1235,7 +1235,7 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
         remoteTabs.tabRemoved(tab)
     }
 
-    private func selectNeighbor(removedIndex: Int, removedProject: ProjectKey, wasUtility: Bool) {
+    private func selectNeighbor(removedProject: ProjectKey) {
         // Go back where you came from (browser MRU): closing Settings or a
         // just-opened tab returns to the previously active tab, wherever it
         // lives — not to the first tab in the row.
@@ -1538,11 +1538,12 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
             return
         }
         let active = tabs[activeIndex]
-        // A saved tab whose row is archived restores as an inert chip, the
-        // active one included: activating it would open it, and an open is
-        // what brings an archived row back. (A tab linked to an archived
-        // Codex row keeps the archive, ADR-036; its chip waits for a click.)
-        if let key = active.sessionKey, sessionRow(key)?.state.archived == true {
+        // A saved tab whose row or project is archived restores as an inert
+        // chip, the active one included: activating it would open it, and an
+        // open is what brings an archived row or project back. (A tab linked
+        // to an archived Codex row keeps the archive, ADR-036; its chip waits
+        // for a click.)
+        if !reachableAutomatically(active) {
             activeTabID = nil
             return
         }

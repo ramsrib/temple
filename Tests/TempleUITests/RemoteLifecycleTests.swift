@@ -2330,6 +2330,20 @@ final class RemoteLifecycleTests: XCTestCase {
         await settle(chip.hasLiveProcess, "a click opens it")
     }
 
+    /// So does the active tab of an archived project: launching would
+    /// unmask the project (ADR-031) by opening it.
+    func testAnArchivedProjectsActiveTabRestoresInert() async throws {
+        rows[SessionKey(id: "s1", host: hostID)] = Fixture.row("s1", project: "/home/u/project", host: hostID)
+        model.isProjectArchived = { _ in true }
+        saveChip(active: true)
+        model.restore()
+        let chip = try XCTUnwrap(model.tabs.first)
+        XCTAssertNil(model.activeTabID, "the active chip stays inert")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(chip.hasSurface)
+        XCTAssertTrue(remote.opens.isEmpty, "nothing attached at launch")
+    }
+
     /// The command line's open, like the sidebar's click, reconnects a tab
     /// on a host whose client ended, instead of only bringing it forward.
     func testFocusOrReconnectReattachesADisconnectedTab() async throws {

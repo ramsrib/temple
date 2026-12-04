@@ -55,6 +55,8 @@ final class FormatTests: XCTestCase {
         XCTAssertEqual(try claudeStamp(joined), "2026-10-01T10:05:00Z")
         let gap = TranscriptBytes(head: head, tail: rest, fileSize: head.count + rest.count + 10, window: head.count)
         XCTAssertNil(try claudeStamp(gap))
+        let tailNotRead = TranscriptBytes(head: Data((message + "\n").utf8), tail: nil, fileSize: 1_000_000)
+        XCTAssertNil(try claudeStamp(tailNotRead), "a head alone, when the tail could not be read")
     }
 
     /// Codex: the last `response_item` of type `message`; events and tool
