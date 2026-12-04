@@ -136,7 +136,7 @@ open tabs; any other session returns the next time it is opened
   top of your order. Under Recent Activity and Name, only a project with a
   session active in the last week fills: a quiet one waits behind
   **N MORE PROJECTS**, so a machine whose projects are all quiet shows its
-  heading and that row. Under Custom your order decides, quiet or not.
+  heading and that row (the project you are in still shows, quiet or not). Under Custom your order decides, quiet or not.
   Grouped by host, each machine gets its own eight. The
   sort only orders what shows. Per project, it shows its open sessions and
   recent ones up to six rows.

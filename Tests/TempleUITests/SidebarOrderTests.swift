@@ -242,6 +242,7 @@ final class SidebarOrderTests: XCTestCase {
         open(model, "r0")
         pump()
         XCTAssertEqual(model.openSessions.activeProjectKey, Fixture.key("/p/r0"), "q1 shows by being open, not active")
+        XCTAssertFalse(model.inSidebarRecent(model.sessions.first { $0.sessionID == "q1" }!), "nor by being recent")
         XCTAssertTrue(shownNames(model).contains("q1"))
         XCTAssertFalse(shownNames(model).contains("q0"))
     }
