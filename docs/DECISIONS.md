@@ -3212,7 +3212,10 @@ it (`/tmp/…`, which the pane resolves to `/private/tmp/…`); the tab's
 recorded folder wins over that fill. Not yet run on a Linux host.
 
 **Known gaps.** `/clear` is still not followed (ADR-043). A host whose
-`find` is busybox's cannot read any agent's transcripts (task 6482421f).
+`find` is busybox's could not read any agent's transcripts (task 6482421f)
+until 2026-12-04: the scripts now stat with `stat -c` where neither GNU
+`find -printf` nor BSD `stat -f` answers, checked under busybox 1.38 in an
+`alpine:3` container, and a busybox host's signatures carry whole seconds.
 
 ## ADR-045 — Files dropped on a tab on a host are copied there first
 

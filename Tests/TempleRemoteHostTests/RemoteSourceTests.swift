@@ -134,6 +134,45 @@ final class RemoteSourceTests: XCTestCase {
         XCTAssertNil(other.summary)
     }
 
+    /// A busybox userland (Alpine): `find` has no `-printf` and `stat -f`
+    /// reports on the filesystem, so files are stat'ed with `stat -c`
+    /// (Mentes 6482421f). Shims stand in for busybox's two tools here; the
+    /// scripts were also run under busybox 1.38 in an `alpine:3` container.
+    func testABusyboxHostListsAndReadsWithStatC() async throws {
+        let box = Box()
+        let shims = box.tree.directory("busybox-bin").path
+        box.tree.write("busybox-bin/find", """
+        #!/bin/sh
+        for a; do [ "$a" = -printf ] && { echo "find: unrecognized: -printf" >&2; exit 1; }; done
+        exec /usr/bin/find "$@"
+        """, executable: true)
+        box.tree.write("busybox-bin/stat", """
+        #!/bin/sh
+        [ "$1" = -c ] || { echo "stat: can't read file system information for '$2'" >&2; exit 1; }
+        fmt=$(printf '%s' "$2" | sed 's/%s/%z/g; s/%Y/%m/g'); shift 2
+        [ "$1" = -- ] && shift
+        exec /usr/bin/stat -f "$fmt" -- "$1"
+        """, executable: true)
+        box.path = shims + ":/usr/bin:/bin"
+        let claudeID = uuid(), codexID = uuid()
+        let claudePath = box.claude(claudeID, lines: claudeLines(claudeID))
+        box.codex(codexID.uppercased(), lines: codexLines(codexID))
+        let source = RemoteSessionSource(host: Self.host, provider: Provider(box.exec))
+        let result = try await source.locate([LocateRequest(id: claudeID, agent: .claude), LocateRequest(id: codexID)])
+        let claude = try XCTUnwrap(result.candidates[claudeID]?.first)
+        XCTAssertEqual(result.candidates[codexID]?.count, 1, "Codex names still match in any case")
+        guard case .present(let listed) = claude.stat else { return XCTFail("\(claude.stat)") }
+        let attributes = try FileManager.default.attributesOfItem(atPath: claudePath)
+        XCTAssertEqual(listed.size, (attributes[.size] as? NSNumber)?.intValue)
+        XCTAssertEqual(listed.modifiedAt.timeIntervalSince1970,
+                       ((attributes[.modificationDate] as? Date)?.timeIntervalSince1970).map { $0.rounded(.down) },
+                       "whole seconds: all stat -c gives")
+        let read = try await source.read(claude.locator, agent: .claude, expecting: claudeID, facts: true)
+        XCTAssertEqual(read.identity, .verified)
+        XCTAssertEqual(.present(read.signature), claude.stat, "the listing and the read agree")
+        XCTAssertEqual(read.summary?.firstPrompt, "Fix the build")
+    }
+
     func testCodexReadTakesTheSessionsSharedLinesAndBothRolloutShapesTitle() async throws {
         let box = Box()
         let tui = uuid(), appServer = uuid(), indexed = uuid()

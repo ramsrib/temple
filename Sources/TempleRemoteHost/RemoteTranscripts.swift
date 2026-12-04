@@ -77,18 +77,30 @@ enum RemoteTranscripts {
     /// no agent writes its transcript as one, so it is unreadable rather
     /// than followed.
     /// GNU `find` on Linux; BSD `stat -f` elsewhere (tested here, not an
-    /// acceptance target).
+    /// acceptance target); `stat -c` where there is neither, as on a
+    /// busybox userland (Alpine), whose `find` has no `-printf` and whose
+    /// `stat -f` reports on the filesystem. `sf` says which, decided once
+    /// by what each answers for `/` (digits, or it is not that one), so
+    /// the listing and every read stat a file the same way. `stat -c`
+    /// gives whole seconds: a busybox host's signatures are coarser, never
+    /// different between a listing and a read.
     static let common = #"""
     NL='
     '
     TAB=$(printf '\t')
     set -f
     if find / -maxdepth 0 -printf '' >/dev/null 2>&1; then gnu=1; else gnu=; fi
+    sf=
+    if [ -z "$gnu" ]; then
+      _t=$(stat -f '%z' / 2>/dev/null) && case $_t in ''|*[!0-9]*) ;; *) sf=bsd ;; esac
+      [ -n "$sf" ] || { _t=$(stat -c '%s' / 2>/dev/null) && case $_t in ''|*[!0-9]*) ;; *) sf=c ;; esac; }
+    fi
     temple_hex() { od -An -v -tx1 | tr -d ' \n'; }
     temple_stat() {
       [ -L "$1" ] && return 2
       [ -e "$1" ] && [ ! -f "$1" ] && return 2
       if [ -n "$gnu" ]; then find "$1" -maxdepth 0 -printf '%s\t%T@\t%i' 2>/dev/null
+      elif [ "$sf" = c ]; then _s=$(stat -c "%s$TAB%Y$TAB%i" -- "$1" 2>/dev/null) || return 1; printf '%s' "$_s"
       else _s=$(stat -f '%z%t%Fm%t%i' -- "$1" 2>/dev/null) || return 1; printf '%s' "$_s"; fi
     }
     temple_gone() {
@@ -129,7 +141,7 @@ enum RemoteTranscripts {
         *) set -- "$_p" \( "$@" \) ;;
       esac
       if [ -n "$gnu" ]; then find -H "$@" -printf '%y\t%s\t%T@\t%i\t%p\0' 2>/dev/null
-      else find -H "$@" -exec sh -c 'for f; do if [ -L "$f" ]; then y=l; elif [ -f "$f" ]; then y=f; else y=o; fi; s=$(stat -f "%z%t%Fm%t%i" -- "$f") || exit 1; printf "%s\t%s\t%s\0" "$y" "$s" "$f"; done' temple-stat {} + 2>/dev/null
+      else find -H "$@" -exec sh -c 'm=$1; shift; T=$(printf "\t"); for f; do if [ -L "$f" ]; then y=l; elif [ -f "$f" ]; then y=f; else y=o; fi; if [ "$m" = c ]; then s=$(stat -c "%s$T%Y$T%i" -- "$f") || exit 1; else s=$(stat -f "%z%t%Fm%t%i" -- "$f") || exit 1; fi; printf "%s\t%s\t%s\0" "$y" "$s" "$f"; done' temple-stat "$sf" {} + 2>/dev/null
       fi
     }
     i=0
