@@ -766,6 +766,11 @@ private struct TabChip: View {
             }
             Divider()
         }
+        if model.openSessions.canRestart(tab) {
+            // Stop and start the same session again here, under a fresh
+            // environment (Mentes 339281ee).
+            Button(RestartCopy.menuItem(tab.agent)) { model.openSessions.requestRestart(tabID: tab.id) }
+        }
         if tab.kind == .session, tab.remote != nil {
             // A tab on a host: Detach leaves the agent running; Close says
             // what it does to it (a working one asks first).

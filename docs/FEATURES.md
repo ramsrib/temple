@@ -360,6 +360,26 @@ Settings tab is the one agent-less exception.
 
 - Closing a live tab gracefully ends its process. Temple asks the CLI to exit,
   terminates and reaps it, and force-kills only after a bounded timeout.
+- **Restart <agent>** (the tab's menu and the sidebar row's menu; on a host
+  also the running-sessions list) stops the agent and starts the same
+  session again in the same tab, through the launch any open uses. On
+  this Mac it reads its saved login and settings afresh (environment
+  variables are not read again, so a change in your shell profile doesn't
+  reach it); on a host it gets the host's login-shell environment as it
+  is now (a changed `CLAUDE_CODE_OAUTH_TOKEN`, an updated PATH). A session
+  you sent something to resumes from its transcript; a new one you sent
+  nothing yet starts again under its id. It asks first
+  ("Restart Claude Code in this tab?") when the agent is working, or has commands
+  running that the restart may end, listed by name (a dev server, a
+  watcher, a background task: any shell under the agent, never its own
+  helpers such as `caffeinate` or an MCP server), or, on a host Temple
+  couldn't ask, saying so (then Return doesn't restart, since the restart
+  needs that host too). On a host the run is stopped, then a new one
+  starts in the same tab; a stop that doesn't happen says so in the tab,
+  as Stop does. In the running-sessions list, a session no tab here shows
+  opens in a tab and restarts once attached. A tab still learning its
+  session id (a new Codex or Antigravity tab) can't restart until it has
+  one.
 - A spawned shell reports `TERM_PROGRAM=Temple` and `TERM_PROGRAM_VERSION`,
   not the terminal library underneath, so tools that ask which terminal they
   are in name the right app. The Ghostty resource variables and
@@ -529,10 +549,11 @@ it. What follows appears for an enabled host only.
   change on the host (a new `CLAUDE_CODE_OAUTH_TOKEN` after the old one was
   revoked, say) reaches the next tab you open. A tab already running keeps
   the environment it started with, as any program does. To give it the new
-  one, close it with **Stop**, not Detach, and open the session again: it
-  resumes from its transcript, and anything it was running in the
-  background ends. Claude Code's `/restart` doesn't help, because it
-  relaunches with the old environment. If the login shell takes more than
+  one, use **Restart <agent>** in the tab's menu: the run is stopped and the
+  session resumes in the same tab under the new environment (anything it
+  was running in the background may end, and Restart lists it first).
+  Claude Code's `/restart` doesn't help, because it relaunches with the old
+  environment. If the login shell takes more than
   about five seconds to answer, the tab gets the environment ssh gives it.
 - **Working and waiting.** An agent on a host is working while it is busy
   with a task and waiting otherwise; only a working one is ever asked about.

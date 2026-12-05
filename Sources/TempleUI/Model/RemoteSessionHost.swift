@@ -266,6 +266,8 @@ public protocol RemoteSessionHost: HostLauncher {
     /// Throws `CancellationError` only when cancelled before any answer.
     func stop(_ handle: String, fromAttachedTab: Bool) async throws -> RemoteStopResult
     func leaveRunning(_ handle: String, reason: RemoteLeftRunningReason) async
+    /// The commands the run's agent has running (Restart's question).
+    func runningCommands(_ handle: String) async -> RunningCommands
     /// ssh's own exit status for the run's last client, if its command
     /// wrote one (the terminal's status is not ssh's), consumed by the
     /// read.
@@ -1239,4 +1241,12 @@ public struct RemoteRunNotTracked: Error, LocalizedError {
     public let message: String
     public init(message: String) { self.message = message }
     public var errorDescription: String? { message }
+}
+
+/// What an agent has running that a restart would end (Mentes 339281ee).
+public enum RunningCommands: Equatable, Sendable {
+    /// One line per command; empty for none.
+    case found([String])
+    /// Temple couldn't look (a host it couldn't reach), and why.
+    case unknown(reason: String)
 }

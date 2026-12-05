@@ -162,6 +162,24 @@ public struct RootView: View {
         } message: {
             Text("Its agent is still working — closing will interrupt it.")
         }
+        // Restart, when the agent is working or has commands running
+        // (Mentes 339281ee): Return restarts (unless the host couldn't be
+        // asked), Esc cancels.
+        .alert(model.openSessions.pendingRestartTab.map { RestartCopy.title($0.agent) } ?? "Restart?",
+               isPresented: Binding(get: { model.openSessions.pendingRestart != nil },
+                                    set: { if !$0 { model.openSessions.cancelRestart() } })) {
+            Button("Cancel", role: .cancel) { model.openSessions.cancelRestart() }
+            if model.openSessions.pendingRestart.map({ RestartCopy.restartIsDefault($0.commands) }) ?? true {
+                Button("Restart") { model.openSessions.confirmRestart() }
+                    .keyboardShortcut(.defaultAction)
+            } else {
+                Button("Restart") { model.openSessions.confirmRestart() }
+            }
+        } message: {
+            if let question = model.openSessions.pendingRestart, let tab = model.openSessions.pendingRestartTab {
+                Text(RestartCopy.message(tab.agent, working: question.working, commands: question.commands, host: tab.host))
+            }
+        }
         // A working agent on a host: Detach (the default; it keeps working
         // there) or Stop, decided in the tab's own prompt.
         .alert(pendingRemoteCloseTitle, isPresented: pendingRemoteCloseBinding) {

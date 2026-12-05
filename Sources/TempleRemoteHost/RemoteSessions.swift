@@ -1101,6 +1101,15 @@ public final class RemoteSessions {
         return liveness
     }
 
+    /// The processes under a run's agent on the host (Restart's question).
+    public func processes(_ handle: String) async -> ProcessListing.Answer {
+        guard let found = await run(handle) else { return .failed("Temple has no record of this session") }
+        let run = await pinned(found)
+        let exec: RemoteExec
+        do { exec = try await queryExec() } catch { return .failed(error.localizedDescription) }
+        return await ProcessListing.run(session: run.sessionName, socket: run.socketPath, using: exec)
+    }
+
     private func markEnded(_ handle: String, evidence: RemoteRun.EndEvidence) async throws {
         let now = now()
         try await write {

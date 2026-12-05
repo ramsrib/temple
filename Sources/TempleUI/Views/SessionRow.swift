@@ -221,6 +221,9 @@ struct SessionRow: View {
         }
         if let tab = openTab {
             Divider()
+            if model.openSessions.canRestart(tab) {
+                Button(RestartCopy.menuItem(tab.agent)) { model.openSessions.requestRestart(tabID: tab.id) }
+            }
             if tab.remote != nil {
                 // A tab on a host: Detach leaves the agent running; Close
                 // says what it does to it (a working one asks first).

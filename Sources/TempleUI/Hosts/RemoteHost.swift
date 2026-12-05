@@ -191,6 +191,14 @@ final class RemoteHostLauncher: RemoteSessionHost {
 
     func attachment(of handle: String) async -> Int? { await sessions.run(handle)?.attachment }
 
+    func runningCommands(_ handle: String) async -> RunningCommands {
+        switch await sessions.processes(handle) {
+        case .listed(let root, let table): .found(BackgroundCommands.under(root, in: table))
+        case .gone: .found([])
+        case .failed(let reason): .unknown(reason: reason)
+        }
+    }
+
     func stop(_ handle: String, fromAttachedTab: Bool) async throws -> RemoteStopResult {
         let record = try await sessions.stop(handle, fromAttachedTab: fromAttachedTab)
         await refreshLiveSessions()

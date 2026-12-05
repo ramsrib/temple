@@ -16,6 +16,12 @@ extension HostRegistry {
 }
 
 extension LocalHostLauncher {
+    /// The commands an agent on this Mac has running under it (Restart's
+    /// question, Mentes 339281ee).
+    public nonisolated static func runningCommands(under pid: Int32) -> [String] {
+        BackgroundCommands.under(pid, in: ProcessTree.descendants(of: pid))
+    }
+
     /// This Mac's folder evidence, the one implementation the local session
     /// source also uses (`LocalFolderEvidence`): `.missing` only for a folder
     /// provably gone on a mounted volume; an unplugged drive, a leftover

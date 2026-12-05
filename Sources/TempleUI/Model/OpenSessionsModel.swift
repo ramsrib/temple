@@ -1128,6 +1128,120 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     /// tab, bypassing the early-exit grace that keeps failed launches visible.
     var closingTabIDs: Set<SessionTab.ID> = []
 
+    // MARK: Restart (Mentes 339281ee)
+
+    /// A restart that asks first: the agent is working, or has commands
+    /// running that the restart may end, or Temple couldn't look.
+    public struct RestartQuestion: Equatable {
+        public let tabID: SessionTab.ID
+        public let working: Bool
+        public let commands: RunningCommands
+    }
+
+    @Published public var pendingRestart: RestartQuestion?
+
+    public var pendingRestartTab: SessionTab? {
+        pendingRestart.flatMap { question in tabs.first { $0.id == question.tabID } }
+    }
+
+    /// This Mac's tabs whose agent is ending to start again in place.
+    var restartingTabIDs: Set<SessionTab.ID> = []
+
+    /// Sessions on a host opened from the running-sessions list to be
+    /// restarted: each restarts once its tab is attached.
+    var restartOnAttach: Set<SessionKey> = []
+
+    /// The commands an agent here has running (tests stand in for it).
+    var runningCommandsHere: (Int32) -> [String] = { LocalHostLauncher.runningCommands(under: $0) }
+
+    /// A tab whose agent runs now, with a session id: it can stop and
+    /// resume the same session in place, under a fresh environment (a new
+    /// login token, for one). A tab still learning its id cannot.
+    public func canRestart(_ tab: SessionTab) -> Bool {
+        guard !isQuitting, tab.kind == .session, tab.sessionID != nil, !tab.isProvisional, tab.hasLiveProcess,
+              !restartingTabIDs.contains(tab.id) else { return false }
+        if let remote = tab.remote { return remote.handle != nil && remote.phase != .stopping }
+        return true
+    }
+
+    /// Restart, asking first when the agent is working or has commands
+    /// running (or, on a host, when Temple couldn't look), as Close asks
+    /// for a working agent.
+    /// `justAttached`: a tab that only now attached to a run, whose
+    /// "working" says nothing yet about its agent.
+    public func requestRestart(tabID: SessionTab.ID, justAttached: Bool = false) {
+        guard let tab = tabs.first(where: { $0.id == tabID }), canRestart(tab) else { return }
+        if isAtRestNow(tab) { settleNow(tab) }
+        if tab.remote != nil {
+            remoteTabs.runningCommands(tab) { [weak self] commands in
+                guard let self, let tab = self.tabs.first(where: { $0.id == tabID }), self.canRestart(tab) else { return }
+                self.askOrRestart(tab, commands: commands, justAttached: justAttached)
+            }
+            return
+        }
+        guard case .running(let pid)? = tab.surface?.processState else { return }
+        askOrRestart(tab, commands: .found(runningCommandsHere(pid)), justAttached: justAttached)
+    }
+
+    /// Restart from the running-sessions list: the session's tab if one is
+    /// open here, else a tab opened for it (as Open does), which restarts
+    /// once attached. Whether anything was started.
+    @discardableResult
+    public func restartFromList(sessionID: String, host: HostID, open: () -> Bool) -> Bool {
+        let key = SessionKey(id: sessionID, host: host)
+        if let tab = sessionTab(for: key), tab.hasLiveProcess {
+            activate(tab)
+            requestRestart(tabID: tab.id)
+            return true
+        }
+        restartOnAttach.insert(key)
+        guard open() else { restartOnAttach.remove(key); return false }
+        return true
+    }
+
+    private func askOrRestart(_ tab: SessionTab, commands: RunningCommands, justAttached: Bool) {
+        let working = !justAttached && tab.activity == .running
+        if !working, commands == .found([]) {
+            restart(tab)
+        } else {
+            pendingRestart = RestartQuestion(tabID: tab.id, working: working, commands: commands)
+        }
+    }
+
+    public func confirmRestart() {
+        guard let question = pendingRestart else { return }
+        pendingRestart = nil
+        guard let tab = tabs.first(where: { $0.id == question.tabID }), canRestart(tab) else { return }
+        restart(tab)
+    }
+
+    public func cancelRestart() { pendingRestart = nil }
+
+    /// Ends the agent; its exit starts it again in the same tab, through
+    /// the same launch as any open (`ensureSurface`), so it gets the
+    /// environment a new tab would. Resumed once the person sent
+    /// something; a tab that sent nothing starts its new session again.
+    private func restart(_ tab: SessionTab) {
+        TempleUILog.launch.notice("restart requested for a tab on \(tab.host.rawValue, privacy: .public)")
+        if tab.inputSubmitted { tab.isResume = true }
+        if tab.remote != nil {
+            remoteTabs.restart(tab)
+            return
+        }
+        guard let surface = tab.surface, case .running = surface.processState else { return }
+        restartingTabIDs.insert(tab.id)
+        runtime.close(surface)
+    }
+
+    /// The restarted agent ended: the tab opens again in place.
+    private func relaunch(_ tab: SessionTab) {
+        tab.dropSurface()
+        tab.launchPreparationError = nil
+        tab.activity = .idle
+        ensureSurface(for: tab)
+        if activeTabID == tab.id { tab.surface?.focus() }
+    }
+
     /// Set once ⌘Q starts draining the agents. From here the open-tab set is
     /// frozen: it is what the next launch restores, and nothing the dying
     /// processes report may change it.
@@ -1582,6 +1696,12 @@ extension OpenSessionsModel: TerminalSurfaceDelegate {
             tab.processAdoption?.cancel(); tab.processAdoption = nil
             tab.launchResult = nil
             let userClosed = closingTabIDs.remove(tab.id) != nil
+            // A restart: the same tab opens again (closing it meanwhile
+            // closed it instead).
+            if restartingTabIDs.remove(tab.id) != nil, !userClosed {
+                relaunch(tab)
+                return
+            }
             // The launcher said the agent never ran: that is the failure to
             // show, however long the process lived, and the command was not
             // at fault.

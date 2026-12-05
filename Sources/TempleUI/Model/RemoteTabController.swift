@@ -357,6 +357,12 @@ public final class RemoteTabController {
         if isPending(tab), !plan.creating { startIdentity(tab, host: host, handle: plan.handle) }
         if let stage = plan.stage { stageAfterSpawn(tab, host: host, stage: stage, creating: plan.creating) }
         watchStartup(tab)
+        // Restart from the running-sessions list, for a session no tab here
+        // showed: opened to restart, it restarts once attached. A run that
+        // ended meanwhile was created anew, which is the restart already.
+        if let key = tab.sessionKey, model.restartOnAttach.remove(key) != nil, !plan.creating {
+            model.requestRestart(tabID: tab.id, justAttached: true)
+        }
     }
 
     /// First contact: no master answered when the open was planned, so the
@@ -1070,6 +1076,54 @@ public final class RemoteTabController {
                 case .unrecorded(let detail):
                     tab.remote?.phase = .stopFailed(RemoteCopy.unrecorded(host.hostName, detail: detail))
                 }
+            }
+        }
+    }
+
+    // MARK: Restart (Mentes 339281ee)
+
+    /// What the tab's agent has running on the host, for Restart's question.
+    func runningCommands(_ tab: SessionTab, completion: @escaping @MainActor (RunningCommands) -> Void) {
+        guard let host = remoteHost(for: tab), let handle = tab.remote?.handle else {
+            completion(.unknown(reason: RemoteCopy.notSetUp(tab.host.rawValue)))
+            return
+        }
+        Task { @MainActor in completion(await host.runningCommands(handle)) }
+    }
+
+    /// Stops the tab's run on the host, then opens the session again in the
+    /// same tab, as a person's Reconnect does after a proven end: a new run
+    /// under the host's current login-shell environment, resumed once
+    /// something was sent. A stop that did not happen says so in the tab,
+    /// as Stop does.
+    func restart(_ tab: SessionTab) {
+        guard let host = remoteHost(for: tab), let handle = tab.remote?.handle, tab.hasLiveProcess, !isQuitting else { return }
+        endRecheck(tab)
+        cancelCopies(tab)
+        let hostID = tab.host, agent = tab.agent
+        tab.remote?.phase = .stopping
+        let ticket = gate.ticket(for: tab)
+        if let surface = tab.surface {
+            model.closingTabIDs.insert(tab.id)
+            surface.terminate()
+        }
+        startStop(host: host, hostID: hostID, handle: handle, fromAttachedTab: true) { [weak self] result in
+            guard let self, self.gate.admit(.explicitStopOutcome, ticket), let tab = ticket.tab else { return }
+            switch result {
+            case .stopped:
+                tab.dropSurface()
+                tab.launchPreparationError = nil
+                tab.activity = .idle
+                tab.remote?.phase = .disconnected
+                self.ensureSurface(for: tab, on: host, resumeAnyway: false)
+                if self.model.activeTabID == tab.id { tab.surface?.focus() }
+            case .leftRunning(let reason, let detail):
+                tab.remote?.phase = .stopFailed(reason == .anotherClientAttached
+                    ? RemoteCopy.notStoppedAttached
+                    : RemoteCopy.couldNotStop(host.hostName, agent: agent,
+                                              reason: detail ?? "the host didn't confirm the stop"))
+            case .unrecorded(let detail):
+                tab.remote?.phase = .stopFailed(RemoteCopy.unrecorded(host.hostName, detail: detail))
             }
         }
     }

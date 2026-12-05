@@ -27,6 +27,9 @@ final class FakeRemoteHost: RemoteSessionHost {
     var collectResult: RemoteLaunchOutcome = .ok(directory: "/home/u/project")
     var liveness: RemoteLiveness = .present
     var stopResult: RemoteStopResult = .stopped
+    /// What `runningCommands` answers (Restart's question).
+    var commands: RunningCommands = .found([])
+    var commandChecks: [String] = []
     /// Per run, over `stopResult`.
     var stopResults: [String: RemoteStopResult] = [:]
     /// Holds a stop until released (a quit's hung query), by handle; a
@@ -223,6 +226,11 @@ final class FakeRemoteHost: RemoteSessionHost {
         case .unrecorded: break
         }
         return stopResult
+    }
+
+    func runningCommands(_ handle: String) async -> RunningCommands {
+        commandChecks.append(handle)
+        return commands
     }
 
     func leaveRunning(_ handle: String, reason: RemoteLeftRunningReason) async {
@@ -1685,6 +1693,38 @@ final class RemoteLifecycleTests: XCTestCase {
         let created = await openRow("s2")
         XCTAssertEqual(remote.runs.last?.handle, created.remote?.handle)
         XCTAssertFalse(model.workingIsUncertain(created), "a spawn that started the agent is not a reattach")
+    }
+
+    /// Restart on a host (Mentes 339281ee): the run is stopped, then the
+    /// session opens again in the same tab as a new run; commands the
+    /// agent has running there ask first, and so does a host Temple
+    /// couldn't ask.
+    func testRestartStopsTheRunAndOpensTheSessionAgainInTheSameTab() async throws {
+        let tab = await openRow()
+        tab.activity = .idle
+        let firstHandle = try XCTUnwrap(tab.remote?.handle)
+        XCTAssertTrue(model.canRestart(tab))
+
+        remote.commands = .found(["npm run dev"])
+        model.requestRestart(tabID: tab.id)
+        await settle(self.model.pendingRestart != nil)
+        XCTAssertEqual(model.pendingRestart?.commands, .found(["npm run dev"]))
+        XCTAssertEqual(remote.commandChecks, [firstHandle])
+        model.cancelRestart()
+        XCTAssertTrue(remote.stops.isEmpty)
+
+        remote.commands = .found([])
+        model.requestRestart(tabID: tab.id)
+        await settle(tab.remote?.handle != nil && tab.remote?.handle != firstHandle && tab.hasLiveProcess,
+                     "a new run in the same tab")
+        XCTAssertEqual(remote.stops.map(\.handle), [firstHandle])
+        XCTAssertTrue(model.tabs.contains { $0 === tab })
+        XCTAssertEqual(model.tabs.filter { $0.kind == .session }.count, 1)
+
+        remote.commands = .unknown(reason: "ssh: connect to host box port 22: Connection refused")
+        model.requestRestart(tabID: tab.id)
+        await settle(self.model.pendingRestart != nil)
+        XCTAssertEqual(model.pendingRestart?.commands, .unknown(reason: "ssh: connect to host box port 22: Connection refused"))
     }
 
     func testClosingAWorkingTabAsksDetachOrStop() async throws {

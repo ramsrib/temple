@@ -149,7 +149,9 @@ public final class SessionTab: ObservableObject, Identifiable {
     /// meaningfully fail with "that session id owns no transcript" — a new
     /// tab's freshly minted id is legitimately unknown to the index, and
     /// blaming its unrelated early exit on id rotation would mislead.
-    public let isResume: Bool
+    /// Set again by a restart, once the person has sent something: the
+    /// relaunch resumes what that started (Mentes 339281ee).
+    public internal(set) var isResume: Bool
 
     public init(kind: TabKind,
                 sessionID: String?,

@@ -163,6 +163,16 @@ struct RemoteSessionsList: View {
                             }
                             .help(RemoteCopy.openTrackedHelp)
                         }
+                        if let id = session.sessionID {
+                            Button(RestartCopy.listButton) {
+                                if model.openSessions.restartFromList(sessionID: id, host: sheet.request.host,
+                                                                      open: { sheet.open(session, rows: model.sessions) }) {
+                                    close()
+                                    model.tabShownFromSessionsSheet()
+                                }
+                            }
+                            .help(RestartCopy.listHelp(host))
+                        }
                         Button("Stop") { stop(session) }
                             .help(RemoteCopy.stopTrackedHelp(host))
                         if Self.offersDismiss(session, dismissed: sheet.dismissedNotes) {

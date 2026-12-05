@@ -3487,3 +3487,49 @@ owner's own complaint about the Settings list).
 - **No polling was added.** With no session on a host Temple makes no
   query there, so the time simply ages; a person who wants "right now"
   presses Test connection.
+
+## ADR-049 — Restart is a stop and an ordinary open, in the same tab
+
+**Date:** 2026-12-04 · **Status:** Accepted
+
+A running agent keeps the environment it started with. Since v0.14.0 only a
+new tab on a host gets the host's current login-shell environment, so a tab
+started with a revoked `CLAUDE_CODE_OAUTH_TOKEN` stayed broken until it was
+stopped and opened again by hand; Claude Code's `/restart` copies its own
+environment and carries the old token over (Mentes 339281ee). The owner
+chose both this Mac's tabs and hosts' tabs, and a warning when the agent has
+child processes running, as Close warns for a working agent.
+
+**Decisions.**
+
+- **No new launch path.** On this Mac the agent is ended as Close ends it
+  and, on its exit, the same tab lets go of its surface and goes through
+  `ensureSurface`, as a restored chip does. On a host the run is stopped
+  (the attached-checked stop, from the tab), then the tab opens as a
+  person's Reconnect after a proven end does: a new run, staged with the
+  host's login-shell environment. A session the person sent something to
+  resumes (`isResume` becomes true); one that sent nothing starts again
+  under its minted id. A tab still learning its id cannot restart.
+- **What it would end is listed, not guessed at.** Agents run every command
+  through a shell and their own helpers are not shells (Claude Code's
+  `caffeinate -i -t 300`, measured under a live session; MCP servers;
+  Codex's native binary under its npm launcher). So a command is a shell
+  under the agent whose parent is not a shell, named by the first program
+  it runs (`BackgroundCommands`, in TempleCore, one rule for both sides).
+  This Mac reads its process table with `sysctl` (`ProcessTree`); a host
+  answers `ps -A -o pid= -o ppid= -o args=` with the pane's pid, the same
+  on Linux and macOS (`ProcessListing`). The question appears when the
+  agent is working, has commands, or the host couldn't be asked; otherwise
+  Restart acts at once. "May stop": a command started to outlive its shell
+  survives, so the question doesn't promise. When the host couldn't be
+  asked, Restart is not the default button: the restart needs that host
+  too. The words say what each side really refreshes: this Mac's agent
+  starts with Temple's own environment (only its login and settings are
+  read anew); a host's gets the login-shell environment as it is now.
+- **One restart at a time, and Close wins.** A tab whose restart waits for
+  its agent to end cannot restart again; closing it meanwhile closes it.
+- **The running-sessions list** restarts the session's tab when one is
+  open here; otherwise it opens the session in a tab, as Open does, and
+  restarts it once attached (`restartOnAttach`). A run that ended in
+  between was created anew by that open, which is the restart already.
+
