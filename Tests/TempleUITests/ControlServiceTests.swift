@@ -305,6 +305,33 @@ final class ControlServiceTests: XCTestCase {
         XCTAssertEqual(behind.session?.state, .running)
     }
 
+    /// What the agent last said about itself, as it sent it; a relaunch
+    /// starts without one.
+    func testTheAgentsOwnStatusIsReported() async throws {
+        let app = model(try TempleDB.inMemory())
+        let tab = app.openSessions.newSession(agent: .claude, project: Fixture.key("/p"))
+        let id = try XCTUnwrap(tab.sessionID)
+        let surface = try XCTUnwrap(tab.surface as? FakeTerminalSurface)
+        let none = await ask(app, ControlRequest(.sessionsGet, id: id))
+        XCTAssertNil(none.session?.programStatus)
+
+        let before = Date()
+        surface.simulateProgramStatus(.init(state: .blocked, kind: .permission, app: "claude-code",
+                                            message: "approve Bash: touch a.txt"))
+        let answer = await ask(app, ControlRequest(.sessionsGet, id: id))
+        let reported = try XCTUnwrap(answer.session?.programStatus)
+        XCTAssertEqual(reported.state, "blocked")
+        XCTAssertEqual(reported.kind, "permission")
+        XCTAssertEqual(reported.app, "claude-code")
+        XCTAssertEqual(reported.message, "approve Bash: touch a.txt")
+        XCTAssertNil(reported.progress)
+        XCTAssertGreaterThanOrEqual(reported.at, before)
+
+        surface.simulateProgramStatus(.init(state: .clear))
+        let cleared = await ask(app, ControlRequest(.sessionsGet, id: id))
+        XCTAssertNil(cleared.session?.programStatus)
+    }
+
     /// An exited process reports the status it exited with.
     func testAnExitedTabReportsItsExitStatus() async throws {
         let app = model(try TempleDB.inMemory())

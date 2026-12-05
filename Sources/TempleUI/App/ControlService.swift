@@ -171,6 +171,11 @@ extension AppModel {
             focused: tab.id == openSessions.activeTabID, exitStatus: exitStatus,
             lastNotification: tab.lastNotification.map {
                 ControlSession.Notification(title: $0.title, body: $0.body, at: $0.at)
+            },
+            programStatus: tab.programStatus.map {
+                ControlSession.ProgramStatus(
+                    state: $0.report.state.rawValue, kind: $0.report.kind?.rawValue, progress: $0.report.progress,
+                    app: $0.report.app, title: $0.report.title, message: $0.report.message, at: $0.at)
             })
     }
 

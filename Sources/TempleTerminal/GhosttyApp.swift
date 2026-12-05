@@ -511,6 +511,11 @@ public final class GhosttyApp {
             view.handleNotification(title: title, body: body)
             return true
 
+        case GHOSTTY_ACTION_PROGRAM_STATUS:
+            guard let report = Self.programStatus(action.action.program_status) else { return false }
+            view.handleProgramStatus(report)
+            return true
+
         case GHOSTTY_ACTION_SHOW_CHILD_EXITED:
             view.handleChildExited(code: Int32(bitPattern: action.action.child_exited.exit_code))
             return true
@@ -538,6 +543,39 @@ public final class GhosttyApp {
         default:
             return false
         }
+    }
+}
+
+extension GhosttyApp {
+    /// A program status action as Temple's report. The text pointers are
+    /// valid only during the callback, so everything is copied here.
+    static func programStatus(_ c: ghostty_action_program_status_s) -> ProgramStatusReport? {
+        let state: ProgramStatusReport.State
+        switch c.state {
+        case GHOSTTY_PROGRAM_STATUS_IDLE: state = .idle
+        case GHOSTTY_PROGRAM_STATUS_WORKING: state = .working
+        case GHOSTTY_PROGRAM_STATUS_DONE: state = .done
+        case GHOSTTY_PROGRAM_STATUS_BLOCKED: state = .blocked
+        case GHOSTTY_PROGRAM_STATUS_ERROR: state = .error
+        case GHOSTTY_PROGRAM_STATUS_CLEAR: state = .clear
+        default: return nil
+        }
+        let kind: ProgramStatusReport.Kind?
+        switch c.kind {
+        case GHOSTTY_PROGRAM_STATUS_KIND_PERMISSION: kind = .permission
+        case GHOSTTY_PROGRAM_STATUS_KIND_QUESTION: kind = .question
+        case GHOSTTY_PROGRAM_STATUS_KIND_AUTH: kind = .auth
+        default: kind = nil
+        }
+        func text(_ p: UnsafePointer<CChar>?) -> String? {
+            guard let p else { return nil }
+            let s = String(cString: p)
+            return s.isEmpty ? nil : s
+        }
+        let t = c.text?.pointee
+        return ProgramStatusReport(
+            state: state, kind: kind, progress: c.progress >= 0 ? Int(c.progress) : nil,
+            id: text(t?.id) ?? "", app: text(t?.app), title: text(t?.title), message: text(t?.message))
     }
 }
 

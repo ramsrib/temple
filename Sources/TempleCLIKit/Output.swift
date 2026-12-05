@@ -146,6 +146,14 @@ enum Output {
             + " at " + notification.at.formatted(.iso8601)
     }
 
+    private static func programStatus(_ status: ControlSession.ProgramStatus) -> String {
+        var words = [status.state]
+        if let kind = status.kind { words.append("(\(kind))") }
+        if let progress = status.progress { words.append("\(progress)%") }
+        return (words + [status.title, status.message].compactMap { $0 }.map(json)).joined(separator: " ")
+            + " at " + status.at.formatted(.iso8601)
+    }
+
     static func session(_ session: ControlSession) -> String {
         fields([
             ("id", session.id ?? "pending (Codex has not written it yet)"),
@@ -156,6 +164,7 @@ enum Output {
             ("state", state(session)),
             ("last message", session.lastMessageAt),
             ("notification", session.lastNotification.map(notification)),
+            ("agent report", session.programStatus.map(programStatus)),
             ("resume", command(session.resumeCommand)),
             ("transcript", session.transcript),
         ])

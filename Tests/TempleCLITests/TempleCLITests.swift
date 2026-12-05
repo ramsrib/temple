@@ -208,9 +208,13 @@ final class TempleCLITests: XCTestCase {
         let session = ControlSession(id: "abc", host: "box", cli: .claude, project: "/p", title: "t", state: .exited,
                                      focused: true, resumeCommand: ["claude", "--resume", "abc"], transcript: "/t.jsonl",
                                      exitStatus: 1, lastMessageAt: "2026-11-27T10:00:00Z",
-                                     lastNotification: .init(title: "Claude Code", body: "Done", at: Date(timeIntervalSince1970: 0)))
+                                     lastNotification: .init(title: "Claude Code", body: "Done", at: Date(timeIntervalSince1970: 0)),
+                                     programStatus: .init(state: "blocked", kind: "permission", progress: 40, app: "claude-code",
+                                                          title: "Bash", message: "approve Bash: ls",
+                                                          at: Date(timeIntervalSince1970: 0)))
         let sessionKeys: Set = ["id", "host", "cli", "project", "title", "state", "focused", "resume_command",
-                                "transcript", "exit_status", "last_message_at", "last_notification", "body", "at"]
+                                "transcript", "exit_status", "last_message_at", "last_notification", "body", "at",
+                                "program_status", "kind", "progress", "app", "message"]
         let project = ControlProject(path: "/p", name: "p", sessions: 1, focused: true)
         let projectKeys: Set = ["path", "name", "sessions", "focused"]
         let cases: [([String], ControlResponse, Set<String>)] = [
@@ -282,10 +286,32 @@ final class TempleCLITests: XCTestCase {
             #"notification: "Claude Code" "Claude needs your permission" at 2027-01-15T08:00:00Z"#), Output.session(session))
         XCTAssertEqual(fields["last_message_at"] as? String, "2026-11-27T10:00:00.123-06:00", "as recorded")
         XCTAssertTrue(Output.session(session).contains("last message: 2026-11-27T10:00:00.123-06:00"))
+        XCTAssertNil(fields["program_status"], "an agent that never reported has none")
         XCTAssertEqual(Output.opened(session), #"Opened abc · "fix coredns spread" · running, on screen"#)
         let exited = ControlSession(id: "abc", cli: .claude, project: "/p", title: "t", state: .exited, focused: false,
                                     exitStatus: 1)
         XCTAssertEqual(Output.opened(exited), #"Opened abc · "t" · exited (status 1)"#)
+    }
+
+    /// The agent's own report, as it sent it; absent values are left out.
+    func testTheAgentsStatusIsReportedAsSent() async throws {
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        let session = ControlSession(id: "abc", cli: .claude, project: "/p", title: "t", state: .running, focused: false,
+                                     programStatus: .init(state: "blocked", kind: "permission", app: "claude-code",
+                                                          message: "approve Bash: touch a.txt", at: at))
+        _ = await run(["sessions", "get", "abc", "--json"], answer: ControlResponse(session: session))
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data((out.last ?? "").utf8)) as? [String: Any])
+        XCTAssertEqual(fields["program_status"] as? [String: String], [
+            "state": "blocked", "kind": "permission", "app": "claude-code", "message": "approve Bash: touch a.txt",
+            "at": "2027-01-15T08:00:00Z",
+        ])
+        XCTAssertTrue(Output.session(session).contains(
+            #"agent report: blocked (permission) "approve Bash: touch a.txt" at 2027-01-15T08:00:00Z"#),
+                      Output.session(session))
+        let working = ControlSession(id: "abc", cli: .codex, project: "/p", title: "t", state: .running, focused: false,
+                                     programStatus: .init(state: "working", progress: 40, at: at))
+        XCTAssertTrue(Output.session(working).contains("agent report: working 40% at 2027-01-15T08:00:00Z"),
+                      Output.session(working))
     }
 
     func testTheTableMarksTheSessionOnScreen() async {

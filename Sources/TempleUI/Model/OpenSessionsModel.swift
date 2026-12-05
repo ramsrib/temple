@@ -560,8 +560,10 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
             if saving && (projectChanged || tabChanged) { persist() }
             // Viewing a tab that was waiting for you clears its attention. The
             // agent already stopped working (that's what rang), so it settles to
-            // idle rather than back to running (Item E).
-            if tab.activity == .needsAttention { tab.activity = .idle }
+            // idle rather than back to running (Item E). An agent that reports
+            // itself blocked still can't go on without you (ADR-052).
+            if tab.programStatus?.report.state == .blocked { blockedSeen.insert(tab.id) }
+            if tab.activity == .needsAttention, tab.programStatus?.report.state != .blocked { tab.activity = .idle }
         }
         tab.surface?.focus()
     }
@@ -910,6 +912,14 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     /// no wake, and the settle timer's first reading not taken. A close
     /// meanwhile says the agent may still be working, not that it is.
     var unsettledReattach: Set<SessionTab.ID> = []
+    /// Tabs whose agent has reported its own state (OSC 7501) since its
+    /// process spawned. For them the reports decide the activity, and the
+    /// inference (title, Return, bell, settle timer) stands aside until the
+    /// next spawn (ADR-052).
+    var statusReportingTabs: Set<SessionTab.ID> = []
+    /// Reporting tabs whose current `blocked` you have looked at: once the
+    /// agent moves on, nothing about it is unseen.
+    var blockedSeen: Set<SessionTab.ID> = []
     /// The last title each terminal reported, shown or not, for recency.
     var lastReportedTitle: [SessionTab.ID: String] = [:]
     /// Last bell/notification per tab — guards the idle→running promotion.
@@ -970,6 +980,8 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     /// taken as at rest early.
     func markSpawned(_ tab: SessionTab, startsAgent: Bool = true) {
         inputSinceSpawn.remove(tab.id)
+        statusReportingTabs.remove(tab.id)
+        blockedSeen.remove(tab.id)
         if startsAgent { activeSinceSpawn.remove(tab.id) } else { activeSinceSpawn.insert(tab.id) }
         if startsAgent || tab.remote == nil { unsettledReattach.remove(tab.id) } else { unsettledReattach.insert(tab.id) }
     }
@@ -1007,7 +1019,8 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
         unsettledReattach.remove(tab.id)
         // Only a still-booting/working session decays; a bell (→ idle/attention),
         // input (→ running, reschedules), or exit will have moved it on already.
-        guard tab.activity == .running else { return }
+        // An agent that reports its own state is never decayed by a guess.
+        guard tab.activity == .running, !statusReportingTabs.contains(tab.id) else { return }
         let sinceTitle = lastTitleChange[tab.id].map { Date().timeIntervalSince($0) } ?? .infinity
         if sinceTitle >= titleQuietWindow {
             tab.activity = .idle
@@ -1463,6 +1476,8 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
         activeSinceSpawn.remove(tabID)
         inputSinceSpawn.remove(tabID)
         unsettledReattach.remove(tabID)
+        statusReportingTabs.remove(tabID)
+        blockedSeen.remove(tabID)
         lastReportedTitle.removeValue(forKey: tabID)
         // Nothing a closed tab's launch reports later can reach anyone.
         tab.launchResult?.cancel()
@@ -1941,7 +1956,7 @@ extension OpenSessionsModel: TerminalSurfaceDelegate {
         // agent's own finishing retitle, not new work; and `.needsAttention`
         // stays sticky — it means "wants you", and a title twitch must not
         // clear a prompt you haven't seen.
-        if tab.activity == .idle,
+        if tab.activity == .idle, !statusReportingTabs.contains(tab.id),
            Date().timeIntervalSince(lastRing[tab.id] ?? .distantPast) > ringGraceSeconds {
             tab.activity = .running
             activeSinceSpawn.insert(tab.id)
@@ -1978,12 +1993,54 @@ extension OpenSessionsModel: TerminalSurfaceDelegate {
         tab.inputSubmitted = true
         if tab.remote != nil { remoteTabs.inputSubmitted(tab) }
         if let key = tab.sessionKey { touchHandler?(key, nil) }
+        activeSinceSpawn.insert(tab.id)
+        unsettledReattach.remove(tab.id)
+        // An agent that reports its own state says when it starts working.
+        guard !statusReportingTabs.contains(tab.id) else { return }
         tab.activity = .running
         // Restart the settle clock so it can decay again once work finishes.
         lastTitleChange[tab.id] = Date()
-        activeSinceSpawn.insert(tab.id)
-        unsettledReattach.remove(tab.id)
         scheduleSettle(for: tab)
+    }
+
+    /// The agent reported its own state (OSC 7501). Its root record, the
+    /// agent itself, decides the tab's activity from now until the next
+    /// spawn; records beneath it (subagents) are not shown. Tabs on a host
+    /// never get one: tmux drops the sequence, and they keep the inference.
+    public func surface(_ surface: TerminalSurface, didReportProgramStatus report: ProgramStatusReport) {
+        guard !isQuitting, let tab = tab(for: surface), tab.kind == .session, tab.remote == nil,
+              report.isRoot else { return }
+        // A clear on its own says nothing about the agent's state; it takes
+        // over from the guesses only with a report of one.
+        guard report.state != .clear || statusReportingTabs.contains(tab.id) else { return }
+        statusReportingTabs.insert(tab.id)
+        cancelSettle(for: tab.id)
+        let previous = tab.programStatus?.report.state
+        let seen = blockedSeen.remove(tab.id) != nil
+        tab.programStatus = report.state == .clear ? nil : .init(report: report, at: now())
+        let onScreen = tab.id == activeTabID
+        switch report.state {
+        case .working:
+            tab.activity = .running
+        case .blocked:
+            // It can't go on without you, whichever tab you are on.
+            tab.activity = .needsAttention
+            if onScreen || seen && previous == .blocked { blockedSeen.insert(tab.id) }
+        case .done, .error:
+            // Finished, or failed: attention unless you're watching.
+            tab.activity = onScreen ? .idle : .needsAttention
+        case .idle, .clear:
+            if onScreen || tab.activity == .running && previous != .working {
+                tab.activity = .idle
+            } else if previous == .working {
+                // A turn that ended out of sight without saying done.
+                tab.activity = .needsAttention
+            } else if previous == .blocked && seen {
+                // The prompt you saw is gone.
+                tab.activity = .idle
+            }
+            // Otherwise attention stays until you look: its work is unseen.
+        }
     }
 
     // Find in terminal: the surface counts, the tab's find model shows.
@@ -2009,7 +2066,11 @@ extension OpenSessionsModel: TerminalSurfaceDelegate {
         // settle; this decides the resting state directly.
         cancelSettle(for: tab.id)
         lastRing[tab.id] = Date()
-        if tab.id == activeTabID {
+        if statusReportingTabs.contains(tab.id) {
+            // The agent's reports decide its activity; the notification it
+            // asked for is still posted.
+            if tab.id != activeTabID { attentionHandler?(tab, title, body) }
+        } else if tab.id == activeTabID {
             // You're already looking at it — no attention, just at rest.
             tab.activity = .idle
         } else {

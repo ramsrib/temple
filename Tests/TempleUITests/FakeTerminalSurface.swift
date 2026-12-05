@@ -94,6 +94,7 @@ final class FakeTerminalSurface: TerminalSurface {
         delegate?.surface(self, didPostNotification: title, body: body)
     }
     func simulateTitle(_ t: String) { delegate?.surface(self, didUpdateTitle: t) }
+    func simulateProgramStatus(_ report: ProgramStatusReport) { delegate?.surface(self, didReportProgramStatus: report) }
     /// libghostty's pwd stand-in for a title (what the real view reports
     /// when the title is exactly the terminal's pwd).
     func simulateStandInTitle(_ t: String) { delegate?.surface(self, didUpdateStandInTitle: t) }

@@ -95,7 +95,13 @@ The artifact *shape* is identical either way, so nothing downstream changes.
 on `main` that Temple needs before a tagged release carries them. Each file is
 the upstream commit verbatim (`git format-patch` form), so its header says
 where it came from. Temple still owns checking that each one works on the
-pinned tag; upstream tested it on upstream's tree.
+pinned tag; upstream tested it on upstream's tree. The one exception is
+Temple's own `0001-temple-forward-program-status` (ADR-052), a plain diff
+whose header says why it exists and when to drop it.
+
+To change it, edit `Vendor/ghostty` with the patch applied, then regenerate
+the file: its header lines, then `git -C Vendor/ghostty diff`. Rebuild, and
+run `GhosttyProgramStatusTests`.
 
 `build-ghostty.sh` applies them in name order on top of the tag. A patch that
 already reverse-applies is taken as in and skipped, so re-running the script
@@ -106,11 +112,10 @@ otherwise, without resetting anything (it may be someone's work). Files git
 ignores are outside that check; in a ghostty checkout those are build output
 (`zig-out`, `.zig-cache`), plus anything in your global excludes.
 
-The series is empty on v1.4.0, which carries the one patch Temple had:
-
 | Patch | Upstream | Why | Dropped |
 |---|---|---|---|
-| `0001-renderer-skip-updateFrame-when-surface-is-not-visible` | `14d9e600ac` | hidden tabs stopped costing CPU: ~39% → ~5% of a core with 21 busy surfaces, 1 visible | v1.4.0 has it |
+| `0001-renderer-skip-updateFrame-when-surface-is-not-visible` (v1.3.1) | `14d9e600ac` | hidden tabs stopped costing CPU: ~39% → ~5% of a core with 21 busy surfaces, 1 visible | v1.4.0 has it |
+| `0001-temple-forward-program-status` (v1.4.0) | none: Temple's own (ADR-052) | answers `OSC 7501 ; ?` and forwards each report as `GHOSTTY_ACTION_PROGRAM_STATUS`; the app runtime drops them | when upstream forwards program status to the apprt |
 
 **Stale artifacts are refused.** `Vendor/` is git-ignored and nothing else
 rebuilds it, so a checkout that gains a patch would keep linking the old

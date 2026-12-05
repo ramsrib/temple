@@ -19,6 +19,44 @@ public enum TerminalProcessState: Sendable, Equatable {
     case exited(status: Int32)
 }
 
+/// A program status report (OSC 7501) for one record, as the program sent
+/// it: what it says it is doing. The terminal checked it against the
+/// specification; `title` and `message` are still untrusted program text,
+/// shown as text and never read for meaning.
+public struct ProgramStatusReport: Sendable, Equatable {
+    public enum State: String, Sendable, Equatable {
+        case idle, working, done, blocked, error
+        /// Not a state: removes the record and every record beneath it
+        /// (all records, for the root).
+        case clear
+    }
+
+    /// What a blocked program needs from you.
+    public enum Kind: String, Sendable, Equatable {
+        case permission, question, auth
+    }
+
+    public var state: State
+    public var kind: Kind?
+    /// 0 to 100.
+    public var progress: Int?
+    /// The record, a `/`-separated path; empty for the root record, the
+    /// program itself.
+    public var id: String
+    /// The program's own stable name, such as `claude-code`.
+    public var app: String?
+    public var title: String?
+    public var message: String?
+
+    public init(state: State, kind: Kind? = nil, progress: Int? = nil, id: String = "", app: String? = nil,
+                title: String? = nil, message: String? = nil) {
+        self.state = state; self.kind = kind; self.progress = progress; self.id = id
+        self.app = app; self.title = title; self.message = message
+    }
+
+    public var isRoot: Bool { id.isEmpty }
+}
+
 /// Settings (U9) + theme (U10) → surface. System theme resolves to light/dark
 /// before it reaches a surface.
 public struct TerminalAppearance: Sendable, Equatable {
@@ -109,6 +147,8 @@ public protocol TerminalSurfaceDelegate: AnyObject {
     func surfaceDidRing(_ surface: TerminalSurface)
     /// OSC 9 / OSC 777.
     func surface(_ surface: TerminalSurface, didPostNotification title: String, body: String)
+    /// OSC 7501: the program reported its own state. Defaults to nothing.
+    func surface(_ surface: TerminalSurface, didReportProgramStatus report: ProgramStatusReport)
 
     /// The user submitted input in the surface (pressed Return with no
     /// modifiers) — a strong signal the agent is now working (Item E). Default
@@ -147,6 +187,7 @@ public protocol TerminalSurfaceDelegate: AnyObject {
 }
 
 public extension TerminalSurfaceDelegate {
+    func surface(_ surface: TerminalSurface, didReportProgramStatus report: ProgramStatusReport) {}
     func surfaceDidSubmitInput(_ surface: TerminalSurface) {}
     func surface(_ surface: TerminalSurface, didUpdateStandInTitle title: String) {}
     func surfaceDidReceiveInput(_ surface: TerminalSurface) {}

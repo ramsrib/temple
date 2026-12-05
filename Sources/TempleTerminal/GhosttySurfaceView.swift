@@ -21,6 +21,8 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
     var onTitle: ((String) -> Void)?
     var onBell: (() -> Void)?
     var onNotification: ((String, String) -> Void)?
+    /// OSC 7501: the program reported its own state.
+    var onProgramStatus: ((ProgramStatusReport) -> Void)?
     /// The user pressed Return (no modifiers) — a submit signal (Item E).
     var onSubmitInput: (() -> Void)?
     /// Any input toward the terminal (every key press, committed or
@@ -488,6 +490,7 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
     }
     func handleBell() { onBell?() }
     func handleNotification(title: String, body: String) { onNotification?(title, body) }
+    func handleProgramStatus(_ report: ProgramStatusReport) { onProgramStatus?(report) }
 
     func handleChildExited(code: Int32) {
         guard !childHasExited else { return }

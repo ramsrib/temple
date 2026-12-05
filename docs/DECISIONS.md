@@ -997,6 +997,12 @@ the SDK and libtool shims and the `macos-15` engine job are gone (ADR-051).
 The patch mechanism and the stamp stay for the next backport;
 `fetch-engine.sh` stays as the fast path.
 
+**Amended 2026-12-05: one patch of Temple's own.** The owner approved one
+exception to "only upstream commits": forwarding program status (OSC 7501)
+to the apprt, which upstream hasn't done (ADR-052). It is held to the same
+rules otherwise: applied by the same script, in the stamp, checked on every
+bump, and dropped once upstream does the same.
+
 ## ADR-027 — Temple indexes only its own sessions, and hears about them through FSEvents
 **Date:** 2026-10-02 · **Status:** Accepted; the launch cache and per-write parsing are superseded by ADR-029
 
@@ -3697,8 +3703,94 @@ decide whether to notify.
   which is the agent only while nothing else is in the foreground; Temple's
   launch wrapper knows the agent's pid exactly.
 - OSC 7501 agent status, the protocol Claude Code reports through. Now that
-  the engine can carry it, it is its own decision: Mentes 4f6f0224.
+  the engine can carry it, it is its own decision: Mentes 4f6f0224, taken
+  in ADR-052.
 
 Unchanged and accepted: scrollback defaults to 50 MB per surface, compressed
 (it was 10 MB); Temple sets no limit of its own.
 
+
+## ADR-052 — Agents report their own state (OSC 7501), through a patch of Temple's own
+
+**Date:** 2026-12-05 · **Status:** Accepted
+
+Temple guesses a tab's state from what the terminal shows it (Item E): a
+title change or Return means working, a bell or OSC 9/777 means stopped,
+15 s of quiet means idle. Each is a guess about a program that knows its
+own state. Claude Code, Codex and Antigravity report it with the program
+status protocol (OSC 7501, revision 0.4); research in
+docs/designs/program-status-osc7501.md. Mentes 4f6f0224.
+
+**What stood in the way.** Ghostty v1.4.0 parses OSC 7501, but only
+libghostty-vt hands reports to an embedder (its `program_status` effect).
+The app runtime Temple embeds leaves `.program_status` unimplemented in
+`termio/stream_handler.zig`: reports are dropped and `OSC 7501 ; ?` gets no
+answer. Claude Code and Antigravity report only after that answer. Upstream
+`main` is the same, with no PR or issue to change it.
+
+**Decisions.**
+
+- **Carry a patch of Temple's own:** `Patches/ghostty/0001-temple-forward-program-status.patch`,
+  the one exception to ADR-026's upstream-only rule, approved by the owner.
+  It is kept to the plumbing libghostty-vt already has: the stream handler
+  answers the query with libghostty's own fixed reply (`query_reply`) and
+  passes each valid report, copied, to the surface; the surface turns it
+  into a new apprt action, `GHOSTTY_ACTION_PROGRAM_STATUS` (state, kind,
+  progress, and the id, app, title and message text, decoded exactly as
+  libghostty-vt's C API does). The action logs no text. It adds no parsing
+  or policy: records, lifetime and display stay the embedder's, as the
+  library intends. GTK lists it as unimplemented. Drop the patch when
+  upstream forwards program status to the apprt, and move to its API.
+- **The agent's root record decides the tab's activity** once one has
+  arrived, for the rest of that spawn: `working` → running; `blocked` →
+  needs attention in any tab, kept while you look at it (it can't go on
+  without you) until the agent moves on; `done` and `error` → needs
+  attention in a background tab, idle in the tab you're on; `idle` and a
+  root `clear` → idle in the tab you're on. In a background tab, `idle`
+  right after `working` is a turn that ended out of sight without saying
+  done, so it needs attention too; attention a background tab already had
+  is kept until you look (its work is still unseen), except a `blocked` you
+  had looked at, which clears when the agent moves on. A `clear` before any
+  state report leaves the inference in charge.
+- **The inference stands aside for that spawn**, as the specification asks
+  a terminal to do for OSC 9;4: the settle timer doesn't decay it, a title
+  doesn't promote it, Return doesn't mark it running, and a bell doesn't
+  change it. A bell or OSC 9/777 still posts the notification the agent
+  asked for; the reports post none themselves, so a turn that ends with
+  both a report and a notification is announced once. A new spawn starts
+  with no record and the inference back.
+- **Only the root record counts.** Child records (Claude's subagents,
+  Antigravity's background work) are ignored for now.
+- **Tabs on a host are unchanged.** tmux drops the sequence, and a report
+  that did arrive there is ignored, so remote tabs keep the inference.
+- **The command line reports the record as sent:** `program_status`
+  (`state`, `kind`, `progress`, `app`, `title`, `message`, `at`) on
+  `sessions get/open/ls`, in memory only, like `last_notification`. No
+  protocol bump: the field is optional both ways.
+- **No new words in the window.** The dot and its tooltip are unchanged; a
+  blocked agent's kind is on the record (and the command line) and could
+  later say why a tab wants you.
+
+**Measured.** Captured 2026-12-05 through a pty that answered the query:
+Claude Code 2.1.337 probes, then sends `idle`, `working` (with a message),
+`blocked kind=permission` ("approve Bash: …"), `idle` after Esc, ended
+with BEL. Codex 0.174.0 reports without asking (ST-terminated) and sends
+`clear` on exit. Antigravity 1.5.25 probes and reports `blocked` on its own
+folder-trust prompt. All three end a finished turn with `working` → `done`. Those bytes are replayed
+through the real engine (`GhosttyProgramStatusTests`) and the model
+(`ProgramStatusTests`).
+
+**Known limit.** Claude Code sends nothing while
+`CLAUDE_CODE_DISABLE_TERMINAL_TITLE` is set, in its settings' `env` or the
+environment: its capability check treats tab writes as off. Temple doesn't
+override a person's setting (AGENTS.md: a user override wins).
+
+**Accepted.** A report longer than 255 bytes travels to the app thread on
+the heap, and Ghostty drops a message whose surface has closed without
+freeing it (as it does `pwd_change` and clipboard writes): a few KB leak if
+a tab closes with such a report still queued. Fixing it means patching
+`App.zig` too. The spec's other lifetime ends (a new shell prompt, a full
+reset) don't arise: a Temple tab is one agent process (ADR-010), and its
+exit ends the record with the tab.
+
+**Amends ADR-026:** its patches are upstream commits, except this one.

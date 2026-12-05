@@ -61,6 +61,9 @@ public final class StubTerminalSurface: TerminalSurface {
     public func simulateNotification(title: String, body: String) {
         delegate?.surface(self, didPostNotification: title, body: body)
     }
+    public func simulateProgramStatus(_ report: ProgramStatusReport) {
+        delegate?.surface(self, didReportProgramStatus: report)
+    }
     public func simulateTitle(_ title: String) {
         delegate?.surface(self, didUpdateTitle: title)
     }

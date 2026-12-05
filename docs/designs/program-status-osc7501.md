@@ -1,8 +1,14 @@
 # Program status (OSC 7501): research for Temple
 
-Mentes 0b4feb15. Researched 2026-12-04. Nothing here is built yet: this note
-says what the protocol is, what the agents Temple hosts already send, what
-stands between them and Temple, and how Temple could use it.
+Mentes 0b4feb15. Researched 2026-12-04. This note says what the protocol is,
+what the agents Temple hosts already send, what stands between them and
+Temple, and how Temple could use it.
+
+**Built 2026-12-05 (ADR-052, Mentes 4f6f0224).** Two findings since: upstream
+has no apprt action for it, so the forwarding patch is Temple's own, not a
+backport; and Claude Code also turns reports off while
+`CLAUDE_CODE_DISABLE_TERMINAL_TITLE` is set, in its settings' `env` too. The
+captured reports of all three agents are in ADR-052.
 
 ## The problem it answers
 

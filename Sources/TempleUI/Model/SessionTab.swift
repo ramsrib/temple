@@ -253,10 +253,20 @@ public final class SessionTab: ObservableObject, Identifiable {
     /// held in memory only.
     public internal(set) var lastNotification: AgentNotification?
 
+    /// The agent's own report on itself (OSC 7501's root record) since
+    /// this tab's process launched, and when it came; held in memory only.
+    /// Once there is one, it decides the tab's activity (ADR-052).
+    public struct ProgramStatus: Equatable, Sendable {
+        public let report: ProgramStatusReport
+        public let at: Date
+    }
+    public internal(set) var programStatus: ProgramStatus?
+
     func attach(surface: TerminalSurface, at: Date = Date()) {
         self.surface = surface
         self.spawnedAt = at
         lastNotification = nil
+        programStatus = nil
         find.surface = surface
     }
 }

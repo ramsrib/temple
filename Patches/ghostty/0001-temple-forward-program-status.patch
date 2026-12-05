@@ -1,0 +1,356 @@
+Temple's own patch, not an upstream commit (ADR-026 exception, ADR-052).
+
+Forward program status reports (OSC 7501) to the apprt and answer the
+support query. libghostty-vt has this as its program_status effect; the
+app runtime's stream handler left it unimplemented, so reports were
+dropped and Claude Code and Antigravity, which only report after a reply
+to `OSC 7501 ; ?`, never sent any. Drop this once upstream forwards
+program status to the apprt.
+
+diff --git a/include/ghostty.h b/include/ghostty.h
+index 9a12b9c..eafc816 100644
+--- a/include/ghostty.h
++++ b/include/ghostty.h
+@@ -914,6 +914,44 @@ typedef struct {
+   int8_t progress;
+ } ghostty_action_progress_report_s;
+ 
++// apprt.action.ProgramStatus.State
++typedef enum {
++  GHOSTTY_PROGRAM_STATUS_IDLE,
++  GHOSTTY_PROGRAM_STATUS_WORKING,
++  GHOSTTY_PROGRAM_STATUS_DONE,
++  GHOSTTY_PROGRAM_STATUS_BLOCKED,
++  GHOSTTY_PROGRAM_STATUS_ERROR,
++  GHOSTTY_PROGRAM_STATUS_CLEAR,
++} ghostty_action_program_status_state_e;
++
++// apprt.action.ProgramStatus.Kind
++typedef enum {
++  GHOSTTY_PROGRAM_STATUS_KIND_NONE,
++  GHOSTTY_PROGRAM_STATUS_KIND_PERMISSION,
++  GHOSTTY_PROGRAM_STATUS_KIND_QUESTION,
++  GHOSTTY_PROGRAM_STATUS_KIND_AUTH,
++} ghostty_action_program_status_kind_e;
++
++// apprt.action.ProgramStatus.Text
++// Absent values are empty strings; id is empty for the root record.
++// title and message are decoded UTF-8 without control characters, and
++// untrusted program output. Valid only during the action callback.
++typedef struct {
++  const char* id;
++  const char* app;
++  const char* title;
++  const char* message;
++} ghostty_action_program_status_text_s;
++
++// apprt.action.ProgramStatus.C
++typedef struct {
++  ghostty_action_program_status_state_e state;
++  ghostty_action_program_status_kind_e kind;
++  // -1 if no progress was reported, otherwise 0-100.
++  int8_t progress;
++  const ghostty_action_program_status_text_s* text;
++} ghostty_action_program_status_s;
++
+ // apprt.action.CommandFinished.C
+ typedef struct {
+   // -1 if no exit code was reported, otherwise 0-255
+@@ -1016,6 +1054,7 @@ typedef enum {
+   GHOSTTY_ACTION_COPY_TITLE_TO_CLIPBOARD,
+   GHOSTTY_ACTION_MOVE_TAB_TO_NEW_WINDOW,
+   GHOSTTY_ACTION_RESIZE_WINDOW,
++  GHOSTTY_ACTION_PROGRAM_STATUS,
+ } ghostty_action_tag_e;
+ 
+ typedef union {
+@@ -1054,6 +1093,7 @@ typedef union {
+   ghostty_action_close_tab_mode_e close_tab_mode;
+   ghostty_surface_message_childexited_s child_exited;
+   ghostty_action_progress_report_s progress_report;
++  ghostty_action_program_status_s program_status;
+   ghostty_action_command_finished_s command_finished;
+   ghostty_action_start_search_s start_search;
+   ghostty_action_search_total_s search_total;
+diff --git a/src/Surface.zig b/src/Surface.zig
+index 369bb23..128afef 100644
+--- a/src/Surface.zig
++++ b/src/Surface.zig
+@@ -1186,6 +1186,11 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
+             };
+         },
+ 
++        .program_status => |v| {
++            defer v.data.deinit();
++            self.programStatus(v.state, v.data.slice());
++        },
++
+         .selection_scroll_tick => |active| {
+             self.selection_scroll_active = active;
+             try self.selectionScrollTick();
+@@ -1454,6 +1459,70 @@ fn childExitedAbnormally(
+ }
+ 
+ /// Called when the terminal detects there is a password input prompt.
++/// Pass a program status report (OSC 7501) to the apprt. `data` is the
++/// report's pairs as the parser validated them.
++fn programStatus(
++    self: *Surface,
++    state: terminal.osc.Command.ProgramStatus.State,
++    data: []const u8,
++) void {
++    const program_status = terminal.osc.program_status;
++    const report: terminal.osc.Command.ProgramStatus.Report = .{
++        .state = state,
++        .data = data,
++    };
++
++    // Each buffer holds the longest value the parser accepts, plus the
++    // sentinel, so none of these can fail.
++    var id_buf: [program_status.max_id_bytes + 1]u8 = undefined;
++    const id = copyZ(&id_buf, report.readOption(.id) orelse "");
++    var app_buf: [program_status.max_app_bytes + 1]u8 = undefined;
++    const app = copyZ(&app_buf, report.readOption(.app) orelse "");
++    var title_buf: [program_status.max_title_bytes + 1]u8 = undefined;
++    var title_writer: std.Io.Writer = .fixed(title_buf[0..program_status.max_title_bytes]);
++    report.writeText(.title, &title_writer) catch unreachable;
++    const title_len = title_writer.buffered().len;
++    title_buf[title_len] = 0;
++    var message_buf: [program_status.max_msg_bytes + 1]u8 = undefined;
++    var message_writer: std.Io.Writer = .fixed(message_buf[0..program_status.max_msg_bytes]);
++    report.writeText(.msg, &message_writer) catch unreachable;
++    const message_len = message_writer.buffered().len;
++    message_buf[message_len] = 0;
++
++    const Action = apprt.action.ProgramStatus;
++    const text: Action.Text = .{
++        .id = id.ptr,
++        .app = app.ptr,
++        .title = title_buf[0..title_len :0].ptr,
++        .message = message_buf[0..message_len :0].ptr,
++    };
++
++    _ = self.rt_app.performAction(
++        .{ .surface = self },
++        .program_status,
++        .{
++            .state = switch (state) {
++                inline else => |tag| @field(Action.State, @tagName(tag)),
++            },
++            .kind = if (report.readOption(.kind)) |kind| switch (kind) {
++                inline else => |tag| @field(Action.Kind, @tagName(tag)),
++            } else .none,
++            .progress = if (report.readOption(.progress)) |value| @intCast(value) else -1,
++            .text = &text,
++        },
++    ) catch |err| {
++        log.warn("apprt failed to report program status err={}", .{err});
++    };
++}
++
++/// Copy `src` into `buf` and end it with a sentinel. `buf` must be
++/// longer than `src`.
++fn copyZ(buf: []u8, src: []const u8) [:0]const u8 {
++    @memcpy(buf[0..src.len], src);
++    buf[src.len] = 0;
++    return buf[0..src.len :0];
++}
++
+ fn passwordInput(self: *Surface, v: bool) !void {
+     {
+         self.renderer_state.mutex.lockUncancelable(global.io());
+diff --git a/src/apprt/action.zig b/src/apprt/action.zig
+index 708898e..7455a24 100644
+--- a/src/apprt/action.zig
++++ b/src/apprt/action.zig
+@@ -364,6 +364,12 @@ pub const Action = union(Key) {
+     /// split or the window is fullscreen.
+     resize_window: ResizeWindow,
+ 
++    /// A program status report (OSC 7501) for one record: what the
++    /// program in the surface says it is doing. Only valid reports
++    /// arrive here; the apprt keeps the records and decides what to show.
++    /// The text is untrusted program output.
++    program_status: ProgramStatus,
++
+     /// Sync with: ghostty_action_tag_e
+     pub const Key = enum(c_int) {
+         quit,
+@@ -436,6 +442,7 @@ pub const Action = union(Key) {
+         copy_title_to_clipboard,
+         move_tab_to_new_window,
+         resize_window,
++        program_status,
+ 
+         test "ghostty.h Action.Key" {
+             try lib.checkGhosttyHEnum(Key, "GHOSTTY_ACTION_");
+@@ -799,6 +806,79 @@ pub const Pwd = struct {
+ };
+ 
+ /// The desktop notification to show.
++pub const ProgramStatus = struct {
++    state: State,
++    kind: Kind,
++
++    /// 0-100, or -1 if the report carried no progress.
++    progress: i8,
++
++    /// Valid while the action is being performed.
++    text: *const Text,
++
++    // Sync with: ghostty_action_program_status_state_e
++    pub const State = enum(c_int) {
++        idle,
++        working,
++        done,
++        blocked,
++        @"error",
++        clear,
++    };
++
++    // Sync with: ghostty_action_program_status_kind_e
++    pub const Kind = enum(c_int) {
++        none,
++        permission,
++        question,
++        auth,
++    };
++
++    /// Absent values are empty strings. `id` is empty for the root
++    /// record. `title` and `message` are decoded UTF-8 with no control
++    /// characters.
++    ///
++    /// Sync with: ghostty_action_program_status_text_s
++    pub const Text = extern struct {
++        id: [*:0]const u8,
++        app: [*:0]const u8,
++        title: [*:0]const u8,
++        message: [*:0]const u8,
++    };
++
++    // Sync with: ghostty_action_program_status_s
++    pub const C = extern struct {
++        state: State,
++        kind: Kind,
++        progress: i8,
++        text: *const Text,
++    };
++
++    pub fn cval(self: ProgramStatus) C {
++        return .{
++            .state = self.state,
++            .kind = self.kind,
++            .progress = self.progress,
++            .text = self.text,
++        };
++    }
++
++    /// Leaves out the text, which is program output.
++    pub fn format(
++        value: @This(),
++        comptime _: []const u8,
++        _: std.fmt.Options,
++        writer: *std.Io.Writer,
++    ) !void {
++        try writer.print("{s}{{ state: {t}, kind: {t}, progress: {d} }}", .{
++            @typeName(@This()),
++            value.state,
++            value.kind,
++            value.progress,
++        });
++    }
++};
++
+ pub const DesktopNotification = struct {
+     title: [:0]const u8,
+     body: [:0]const u8,
+diff --git a/src/apprt/gtk/class/application.zig b/src/apprt/gtk/class/application.zig
+index 08d5d7c..a6db7ad 100644
+--- a/src/apprt/gtk/class/application.zig
++++ b/src/apprt/gtk/class/application.zig
+@@ -818,6 +818,7 @@ pub const Application = extern struct {
+             .check_for_updates,
+             .undo,
+             .redo,
++            .program_status,
+             => {
+                 log.warn("unimplemented action={}", .{action});
+                 return false;
+diff --git a/src/apprt/surface.zig b/src/apprt/surface.zig
+index 3b1a04d..8a3d712 100644
+--- a/src/apprt/surface.zig
++++ b/src/apprt/surface.zig
+@@ -140,6 +140,10 @@ pub const Message = union(enum) {
+     /// Report the progress of an action using a GUI element
+     progress_report: terminal.osc.Command.ProgressReport,
+ 
++    /// A program status report (OSC 7501). `data` holds the report's
++    /// pairs as the parser validated them; the receiver frees it.
++    program_status: ProgramStatus,
++
+     /// A command has started in the shell, start a timer.
+     start_command,
+ 
+@@ -160,6 +164,11 @@ pub const Message = union(enum) {
+     /// Renderer pushed a new frame, redraw this surface.
+     redraw,
+ 
++    pub const ProgramStatus = struct {
++        state: terminal.osc.Command.ProgramStatus.State,
++        data: WriteReq,
++    };
++
+     pub const ReportTitleStyle = enum {
+         csi_21_t,
+ 
+diff --git a/src/termio/stream_handler.zig b/src/termio/stream_handler.zig
+index 0f1ee50..378bbfe 100644
+--- a/src/termio/stream_handler.zig
++++ b/src/termio/stream_handler.zig
+@@ -385,8 +385,9 @@ pub const StreamHandler = struct {
+             .title_pop,
+             .kitty_dnd,
+             .osc_unknown,
+-            .program_status,
+             => {},
++
++            .program_status => self.programStatus(value),
+         }
+     }
+ 
+@@ -1947,6 +1948,35 @@ pub const StreamHandler = struct {
+     fn progressReport(self: *StreamHandler, report: terminal.osc.Command.ProgressReport) void {
+         self.surfaceMessageWriter(.{ .progress_report = report });
+     }
++
++    /// Program status (OSC 7501): answer the support query and pass each
++    /// report to the apprt, which keeps the records. The reply is fixed
++    /// bytes; the specification never allows echoing a report back.
++    fn programStatus(self: *StreamHandler, cmd: terminal.osc.Command.ProgramStatus) void {
++        switch (cmd) {
++            .query => |terminator| switch (terminator) {
++                inline else => |t| self.messageWriter(.{
++                    .write_stable = "\x1b]7501;" ++
++                        terminal.osc.program_status.query_reply ++
++                        comptime t.string(),
++                }),
++            },
++
++            .report => |report| {
++                const data = apprt.surface.Message.WriteReq.init(
++                    self.alloc,
++                    report.data,
++                ) catch |err| {
++                    log.warn("error passing program status to surface err={}", .{err});
++                    return;
++                };
++                self.surfaceMessageWriter(.{ .program_status = .{
++                    .state = report.state,
++                    .data = data,
++                } });
++            },
++        }
++    }
+ };
+ 
+ test "kitty clipboard read: targets-only never consumes a one-time grant" {

@@ -940,6 +940,21 @@ desktop-notification escape (OSC 9 or OSC 777) marks the focused session idle or
 a background session as needing attention. Without a stronger signal, roughly
 15 seconds of quiet settles a running session to idle.
 
+An agent that reports its own state takes over from those guesses for the
+rest of its run (OSC 7501, the program status protocol; ADR-052). Temple
+answers the agents' check for support, so Claude Code, Codex and Antigravity
+send their reports. Working is running. Blocked (a permission prompt, a
+question, a login) needs attention in any tab, and stays orange while you look
+at it, until the agent moves on. Done, an error, or a turn that ends without
+saying done need attention in a background tab and are idle in the tab you're
+on; idle is idle. Viewing a tab clears attention, except for blocked. A title change, Return, a bell or the
+settle timer no longer changes that tab's state; a bell or OSC 9/777 still
+posts its notification. A new run starts on the guesses again until the
+agent reports. Only the agent's own record counts, not its subagents'. Tabs
+on a host keep the guesses: tmux drops these reports. Claude Code sends none
+while `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` is set, in its settings or the
+environment.
+
 A background bell or OSC signal also produces a native macOS notification with
 the project, session, and supplied message. Clicking the notification focuses
 that session and switches project context.
@@ -1212,6 +1227,13 @@ it ships in, the same number About shows.
   tab launched, as it sent it: `{"title", "body", "at"}`, whether or not
   the tab was on screen (a terminal bell is not one). It is kept in memory
   only.
+  `program_status` is what the agent last reported about itself (OSC 7501)
+  since the tab launched, as it sent it: `{"state", "kind", "progress",
+  "app", "title", "message", "at"}`, each left out when the agent didn't
+  send it. `state` is `idle`, `working`, `done`, `blocked` or `error`;
+  `kind` says what a blocked agent needs (`permission`, `question`,
+  `auth`); `message` and `title` are the agent's text. Left out when the
+  agent has reported nothing, or cleared its report; kept in memory only.
   `last_message_at` is the time of the transcript's last message, as the
   agent recorded it (Claude: its last `user` or `assistant` record; Codex:
   its last message item). It is left out when that record has no time that
@@ -1283,7 +1305,7 @@ and System / Light / Dark appearance.
 | Area | Planned work |
 |---|---|
 | Distribution | Notarized `.dmg` releases; auto-update; additional menu-bar and Dock integration. |
-| Activity | Replace or strengthen the 15-second settle-timer heuristic; per-session and per-project mute; Do Not Disturb; Dock and sidebar badge counts. |
+| Activity | Strengthen the 15-second settle-timer heuristic for agents that don't report their own state (OSC 7501 replaced it for those that do); say why a tab wants you (a blocked agent's kind); subagent records; per-session and per-project mute; Do Not Disturb; Dock and sidebar badge counts. |
 | Sidebar & discovery | Project pinning; agent, time-range, and active-only filters; richer project/agent/content search; configurable scan roots and excluded paths; rich metadata such as message count, model, and git branch in the sidebar. A History tab over every session on disk shipped as `⌘Y`; a preview on Space is reserved there. |
 | Session management | Delete; duplicate/fork; grouping by git repository. Archive, rename, pin/unpin, color marks, and context menus are already shipped. |
 | Session lineage | Follow a Temple session that Claude continues under a new id (`←` / `/bg` writes `continued-in` into the old transcript) and hand its row and tab to the child; open live background sessions with `claude attach`; optionally show subagents under their parent. Each becomes Temple's through the same `join`, with lineage kept apart from how it joined (ADR-023); on-disk hooks in [SESSION-FORMATS](./SESSION-FORMATS.md). |

@@ -47,6 +47,10 @@ public final class GhosttyTerminalSurface: TerminalSurface {
             guard let self else { return }
             self.delegate?.surface(self, didPostNotification: title, body: body)
         }
+        ghosttyView.onProgramStatus = { [weak self] report in
+            guard let self else { return }
+            self.delegate?.surface(self, didReportProgramStatus: report)
+        }
         ghosttyView.onSubmitInput = { [weak self] in
             guard let self else { return }
             self.delegate?.surfaceDidSubmitInput(self)

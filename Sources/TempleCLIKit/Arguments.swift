@@ -210,6 +210,15 @@ public enum ArgumentParser {
               notification [last_notification]
                                  The agent's last notification, as sent: title,
                                  body and when it came (at)
+              agent report [program_status]
+                                 What the agent last reported about its own work,
+                                 as sent. State is idle (at rest), working (with
+                                 optional progress), done (finished, not yet
+                                 seen), blocked (needs you) or error (failed).
+                                 When blocked, kind (permission, question, auth)
+                                 says what it needs. May also include app, title,
+                                 message and when it came (at). Absent when the
+                                 agent has reported nothing.
             """
         case .history:
             return """

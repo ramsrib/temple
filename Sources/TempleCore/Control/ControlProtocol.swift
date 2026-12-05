@@ -93,6 +93,25 @@ public struct ControlSession: Codable, Equatable, Sendable {
         public init(title: String, body: String, at: Date) { self.title = title; self.body = body; self.at = at }
     }
 
+    /// The agent's own report on its state (OSC 7501's root record), as it
+    /// sent it. `message` and `title` are the agent's text, unread.
+    public struct ProgramStatus: Codable, Equatable, Sendable {
+        /// `idle`, `working`, `done`, `blocked` or `error`.
+        public var state: String
+        /// What a blocked agent needs: `permission`, `question` or `auth`.
+        public var kind: String?
+        public var progress: Int?
+        public var app: String?
+        public var title: String?
+        public var message: String?
+        public var at: Date
+        public init(state: String, kind: String? = nil, progress: Int? = nil, app: String? = nil,
+                    title: String? = nil, message: String? = nil, at: Date) {
+            self.state = state; self.kind = kind; self.progress = progress; self.app = app
+            self.title = title; self.message = message; self.at = at
+        }
+    }
+
     /// The CLI's own session id; nil while a new Codex session has none yet
     /// (it is pending until Codex writes its rollout).
     public var id: String?
@@ -108,6 +127,8 @@ public struct ControlSession: Codable, Equatable, Sendable {
     public var lastMessageAt: String?
     /// The agent's last desktop notification since the tab launched.
     public var lastNotification: Notification?
+    /// The agent's last report on its own state since the tab launched.
+    public var programStatus: ProgramStatus?
     /// The tab on screen.
     public var focused: Bool
     /// The command that resumes it in a terminal (`get` and `open`).
@@ -116,18 +137,20 @@ public struct ControlSession: Codable, Equatable, Sendable {
 
     public init(id: String?, host: String = "", cli: Agent, project: String, title: String, state: State, focused: Bool,
                 resumeCommand: [String]? = nil, transcript: String? = nil, exitStatus: Int? = nil,
-                lastMessageAt: String? = nil, lastNotification: Notification? = nil) {
+                lastMessageAt: String? = nil, lastNotification: Notification? = nil,
+                programStatus: ProgramStatus? = nil) {
         self.id = id; self.host = host; self.cli = cli; self.project = project; self.title = title
         self.state = state; self.focused = focused
         self.resumeCommand = resumeCommand; self.transcript = transcript
         self.exitStatus = exitStatus; self.lastMessageAt = lastMessageAt; self.lastNotification = lastNotification
+        self.programStatus = programStatus
     }
 
     /// The command line's `--json` derives its snake_case names from these
     /// (`Output.json`).
     private enum CodingKeys: String, CodingKey {
         case id, host, cli, project, title, state, focused, resumeCommand, transcript, exitStatus, lastMessageAt
-        case lastNotification
+        case lastNotification, programStatus
     }
 
     /// A pending session says `"id": null` rather than leaving the key out,
@@ -146,6 +169,7 @@ public struct ControlSession: Codable, Equatable, Sendable {
         try container.encodeIfPresent(transcript, forKey: .transcript)
         try container.encodeIfPresent(lastMessageAt, forKey: .lastMessageAt)
         try container.encodeIfPresent(lastNotification, forKey: .lastNotification)
+        try container.encodeIfPresent(programStatus, forKey: .programStatus)
     }
 }
 
