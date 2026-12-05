@@ -128,27 +128,27 @@ than flattened to "can't be launched", and every verdict is logged at notice
 records a failure without a reason, and don't cache a detection result past
 the retry schedule without a way back.
 
-## The split view's titlebar inset is fragile — the detail pane can break the sidebar
+## The split view is pinned to the window — the detail pane used to break the sidebar
 
-`NavigationSplitView` gives the sidebar an automatic titlebar inset. Certain layout
-modifiers **in the detail pane** make SwiftUI rewrap the split view, and the sidebar
-silently loses that inset: its rows then scroll up under the title bar and collide
-with the traffic lights. The sidebar code is not involved and nothing errors — you
-only find it by scrolling the sidebar and looking.
+For a long time this read as "the sidebar loses its titlebar inset": layout modifiers
+**in the detail pane** left the sidebar's rows under the title bar and the traffic
+lights, with nothing erroring and the sidebar code not involved. Measured (Mentes
+085c868a, `SidebarTitlebarInsetTests`): the inset was never lost. A modifier that asks
+for a view's ideal size, `.fixedSize(horizontal: false, vertical: true)` on a wrapping
+banner, made SwiftUI size the **whole split view** to its columns' ideal height, the
+sidebar's full list (4,796 pt in a 652 pt window), and the window showed its middle.
 
-Known triggers, each found by bisection after it shipped a bug:
+`TempleSplitView` (RootView.swift) fixes that at the root: it gives each column the
+window's height as its ideal height, so a pane asked for ideal sizes answers with the
+window. A fixed `.frame` on the split view does not work (the representable reports its
+own size). `RootView` and every window test build the split view through it; build a
+new window test through it too, or it tests a layout that doesn't ship.
 
-- **`.fixedSize(horizontal: false, vertical: true)`** — the idiomatic way to let a
-  `Text` wrap inside an `HStack`. Broke the sidebar from the launcher's warning
-  banner. Wrap text with `.frame(maxWidth: .infinity, alignment: .leading)` instead.
-- **`.allowsHitTesting`** — broke it from the overlay panels; an environment value
-  (`\.overlayActive`) is used instead. See the comment in `RootView`.
-
-Rule of thumb: if a change to the **detail** pane makes the **sidebar** look wrong,
-you have found another one. Before adding a layout modifier that forces measurement
-(`fixedSize`, `layoutPriority`, intrinsic-size tricks) to anything under
-`MainContentView`, scroll the sidebar and check the traffic lights. The real fix is to
-stop depending on the implicit inset — until someone does that, this list will grow.
+The old workarounds stay, harmless: the launcher's banner wraps text with
+`.frame(maxWidth: .infinity, alignment: .leading)`, and the overlay panels use an
+environment value (`\.overlayActive`), not `.allowsHitTesting` (which, on the detail
+pane alone, does not reproduce the bug today). If a change to the **detail** pane makes
+the **sidebar** look wrong, add the trigger to `SidebarTitlebarInsetTests` first.
 
 ## Title-bar double-click has one owner, and it is not AppKit
 

@@ -95,12 +95,7 @@ final class TitleBandDoubleClickTests: XCTestCase {
                          database: try TempleDB.inMemory(),
                          settings: SettingsStore(defaults: Fixture.uniqueDefaults()))
         model.history.catalog = { AsyncStream { $0.finish() } }
-        let root = NavigationSplitView(columnVisibility: .constant(.all)) {
-            SidebarView().navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 360)
-        } detail: {
-            MainContentView()
-        }
-        .navigationSplitViewStyle(.balanced)
+        let root = TempleSplitView(columnVisibility: .constant(.all)) { MainContentView() }
         .environmentObject(model)
         .frame(minWidth: 900, minHeight: 600)
         let controller = NSHostingController(rootView: AnyView(root))

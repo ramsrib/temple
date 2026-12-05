@@ -53,12 +53,7 @@ final class TitleBandHeightTests: XCTestCase {
                          hostRegistry: Fixture.hostsWithoutFolderEvidence())
         model.history.catalog = { AsyncStream { $0.finish() } }
         // AppStartup's root, minus its launch side effects.
-        let root = NavigationSplitView(columnVisibility: .constant(.all)) {
-            SidebarView().navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 360)
-        } detail: {
-            MainContentView()
-        }
-        .navigationSplitViewStyle(.balanced)
+        let root = TempleSplitView(columnVisibility: .constant(.all)) { MainContentView() }
         .environmentObject(model)
         .frame(minWidth: 900, minHeight: 600)
         let controller = NSHostingController(rootView: AnyView(root))

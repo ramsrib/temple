@@ -11,13 +11,9 @@ public struct RootView: View {
         // A window-level ZStack so the ⌘K palette centers over the WHOLE window
         // (Spotlight-style), not just the detail pane.
         ZStack {
-            NavigationSplitView(columnVisibility: $model.sidebarVisibility) {
-                SidebarView()
-                    .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 360)
-            } detail: {
+            TempleSplitView(columnVisibility: $model.sidebarVisibility) {
                 MainContentView()
             }
-            .navigationSplitViewStyle(.balanced)
             .background(KeyCatcher())
             // AppKit spring-loads sidebar items: a drag hovering the collapsed
             // edge, or a force click on it, pops the sidebar open behind the
@@ -831,6 +827,42 @@ struct KeyCatcher: NSViewRepresentable {
                 copyToPasteboard(text)
                 return true
             }
+        }
+    }
+}
+
+/// The window's split view: the sidebar and `detail`, at the window's size
+/// whatever the panes ask for. `RootView` and the window tests build it.
+///
+/// A layout modifier that asks for a view's ideal size anywhere in the
+/// detail pane (`.fixedSize(horizontal: false, vertical: true)` on a
+/// wrapping banner; `.allowsHitTesting` on the overlay panels once too)
+/// made SwiftUI size the whole split view to its columns' ideal height:
+/// the sidebar's full list, 4,796 pt for twenty rows in a 652 pt window
+/// (measured, `SidebarTitlebarInsetTests`). The window showed the middle
+/// of it, so the sidebar's rows sat under the title bar and the traffic
+/// lights. It was read for a long time as the split view losing its
+/// titlebar inset (Mentes 085c868a). A fixed frame on the split view does
+/// not help (the representable reports its own size); giving each column
+/// the window's height as its IDEAL height does: asked for ideal sizes,
+/// the columns answer with the window.
+struct TempleSplitView<Detail: View>: View {
+    @Binding var columnVisibility: NavigationSplitViewVisibility
+    @ViewBuilder var detail: () -> Detail
+
+    var body: some View {
+        GeometryReader { proxy in
+            let height = proxy.size.height
+            NavigationSplitView(columnVisibility: $columnVisibility) {
+                SidebarView()
+                    .frame(minHeight: 0, idealHeight: height, maxHeight: .infinity)
+                    .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 360)
+            } detail: {
+                detail()
+                    .frame(minHeight: 0, idealHeight: height, maxHeight: .infinity)
+            }
+            .navigationSplitViewStyle(.balanced)
+            .frame(width: proxy.size.width, height: height)
         }
     }
 }
