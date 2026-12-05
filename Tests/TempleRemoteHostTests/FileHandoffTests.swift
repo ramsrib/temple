@@ -110,28 +110,37 @@ final class FileHandoffTests: XCTestCase {
     }
 
     /// A file on a volume that stops answering (Mentes 8f14ab47): the read
-    /// is given up once nothing has arrived for the stall limit, so the
-    /// tab's later drops are not held behind it; a slow read that keeps
-    /// moving is read whole, however long it takes; a cancelled copy ends
-    /// its wait at once.
+    /// is given up once nothing has arrived for the stall limit (or, before
+    /// the first byte, the longer first-byte limit), so the tab's later
+    /// drops are not held behind it; a slow read that keeps moving is read
+    /// whole, however long it takes; a cancelled copy ends its wait at once
+    /// and a read still moving stops at its next chunk.
     func testAStalledReadIsGivenUpAndASlowOneIsNot() async throws {
         let url = tree.url.appendingPathComponent("on-the-share.png")
         let stuck = DispatchSemaphore(value: 0)
         defer { stuck.signal() }
         let started = Date()
-        let stalled = await FileHandoff.readLocal(url, stallLimit: 0.3) { _, _ in
+        let stalled = await FileHandoff.readLocal(url, stallLimit: 0.3, firstByteLimit: 0.3) { _, _ in
             stuck.wait()
             return .data(Data("late".utf8))
         }
         XCTAssertEqual(stalled, .failed("on-the-share.png couldn't be read on this Mac: the disk it's on stopped responding. "
-                                        + "Check that the disk or server is still connected, then try again."))
+                                        + "Check that the disk or server is still connected, then drop or paste the file again."))
         XCTAssertLessThan(Date().timeIntervalSince(started), 2)
 
-        let slow = await FileHandoff.readLocal(url, stallLimit: 0.3) { _, progress in
-            for _ in 0..<8 { Thread.sleep(forTimeInterval: 0.1); progress() }
+        let stalledLater = await FileHandoff.readLocal(url, stallLimit: 0.3, firstByteLimit: 60) { _, race in
+            race.touch()
+            stuck.wait()
+            return .data(Data("late".utf8))
+        }
+        XCTAssertEqual(stalledLater, stalled, "after the first byte, the stall limit applies")
+
+        let slow = await FileHandoff.readLocal(url, stallLimit: 0.3, firstByteLimit: 2) { _, race in
+            Thread.sleep(forTimeInterval: 0.6)   // a disk spinning up: longer than the stall limit
+            for _ in 0..<8 { Thread.sleep(forTimeInterval: 0.1); race.touch() }
             return .data(Data("all of it".utf8))
         }
-        XCTAssertEqual(slow, .data(Data("all of it".utf8)), "0.8 s in all, never 0.3 s without a byte")
+        XCTAssertEqual(slow, .data(Data("all of it".utf8)), "never 0.3 s without a byte once bytes came")
 
         let blocked = DispatchSemaphore(value: 0)
         defer { blocked.signal() }
@@ -140,6 +149,31 @@ final class FileHandoffTests: XCTestCase {
         task.cancel()
         let cancelled = await task.value
         XCTAssertEqual(cancelled, .failed("The copy was stopped."))
+
+        // A read still moving when the copy is cancelled stops reading.
+        let chunks = Counter()
+        let moving = Task {
+            await FileHandoff.readLocal(url, stallLimit: 60) { _, race in
+                while !race.isFinished { chunks.add(); race.touch(); Thread.sleep(forTimeInterval: 0.01) }
+                return .data(Data())
+            }
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        moving.cancel()
+        _ = await moving.value
+        try await Task.sleep(for: .milliseconds(100))
+        let after = chunks.value
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(chunks.value, after, "nothing read after the cancel")
+    }
+
+    /// A real file, read through the watch, chunk by chunk.
+    func testAWatchedReadOfARealFileIsWhole() async throws {
+        let bytes = Data((0..<(200 << 10)).map { UInt8(truncatingIfNeeded: $0 &* 7) })
+        let url = tree.url.appendingPathComponent("real.bin")
+        try bytes.write(to: url)
+        let read = await FileHandoff.readLocal(url)
+        XCTAssertEqual(read, .data(bytes))
     }
 
     /// A link is copied as what it points at; a pipe is never read (it
@@ -193,4 +227,11 @@ final class FileHandoffTests: XCTestCase {
                        .failed("Only 4 bytes of 10 bytes arrived, so the partial copy on box was removed. Try again."))
         XCTAssertEqual(parse(""), .failed("Temple couldn't confirm the copy reached box. Try again."))
     }
+}
+
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func add() { lock.withLock { count += 1 } }
+    var value: Int { lock.withLock { count } }
 }

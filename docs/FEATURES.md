@@ -485,8 +485,9 @@ it. What follows appears for an enabled host only.
   drop) and a note names the file, why, and what to do, until you click **OK**.
   Folders, and files over 100 MB, are not copied. A file on a disk or server
   that stops responding (a network share gone away) fails after 10 seconds
-  without a byte, so it doesn't hold up the tab's later drops; a slow share
-  that keeps answering is copied whole.
+  without a byte (30 before the first, so a sleeping disk can wake), so it
+  doesn't hold up the tab's later drops; a slow share that keeps answering
+  is copied whole.
   The host clears its temporary folder as it always does; Temple deletes
   nothing there ([ADR-045](./DECISIONS.md#adr-045--files-dropped-on-a-tab-on-a-host-are-copied-there-first)).
 - **It keeps running.** The agent runs inside a hidden tmux server of

@@ -24,7 +24,7 @@ struct FileCopyNote: View {
             case .failed(let reason):
                 failure(RemoteCopy.copyFailed(status.names.first ?? "", of: status.total, to: host), reason)
             case .imageNotSaved(let error):
-                failure(RemoteCopy.imageNotSaved, error)
+                failure(RemoteCopy.imageNotSaved, error + " " + RemoteCopy.imageNotSavedNext)
             }
         }
         .font(.system(size: 12))

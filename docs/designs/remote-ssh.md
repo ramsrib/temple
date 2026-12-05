@@ -576,7 +576,9 @@ frame: `/bin/sh -c 'export -p'` inside `$SHELL -lic`) and applies them in
 the client's subshell, keeping the launch's PATH, `TMUX_TMPDIR` and an
 unset `TMUX` (they choose the server, and every other query runs in ssh's
 environment: a login file exporting `TMUX_TMPDIR` would otherwise start a
-second `temple` server), so a variable only
+second `temple` server; so the pane, too, gets ssh's `TMUX_TMPDIR`, and
+an agent's own `tmux ls` there looks where ssh's environment says, not
+where the login files would), so a variable only
 `.zprofile`, `.zshrc` or `.profile` exports (`LANG` on a macOS host) is
 the tab's as it is at that moment. A login shell that does not answer
 within the budget, or exports a set `sh` cannot read back, leaves the tab

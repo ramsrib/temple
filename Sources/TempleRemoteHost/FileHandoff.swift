@@ -134,33 +134,40 @@ public enum FileHandoff {
     }
 
     /// How long a read of a file on this Mac may go without a byte before
-    /// the copy is given up; a test shortens it.
+    /// the copy is given up, once bytes have started to arrive; a test
+    /// shortens it.
     nonisolated(unsafe) static var readStallLimit: TimeInterval = 10
+    /// The same, before the first byte: a sleeping disk (a NAS's, a USB
+    /// drive spinning up) can take half a minute to answer at all, and is
+    /// not a disk that stopped responding.
+    nonisolated(unsafe) static var firstByteLimit: TimeInterval = 30
 
     /// The file's bytes, read on a thread of its own and watched: a file on
     /// a network volume that stops answering (SMB, NFS) blocks the read in
     /// the kernel, and drops on a tab type in order, so one stalled read
     /// held every later drop and paste on that tab behind its "Copying…"
-    /// line for good. The copy fails once `stallLimit` passes with no byte
-    /// read (a slow volume that keeps answering is read whole), and when
-    /// the copy is cancelled; the blocked thread is left to finish on its
-    /// own, its bytes dropped.
-    static func readLocal(_ url: URL, stallLimit: TimeInterval? = nil,
-                          reader: @escaping @Sendable (URL, _ progress: @escaping @Sendable () -> Void) -> LocalRead = readBlocking)
+    /// line for good. The copy fails once `firstByteLimit` passes before
+    /// the first byte or `stallLimit` between bytes (a slow volume that
+    /// keeps answering is read whole), and when the copy is cancelled; a
+    /// read still blocked is left to finish on its own, its bytes dropped,
+    /// and one still moving stops at its next chunk.
+    static func readLocal(_ url: URL, stallLimit: TimeInterval? = nil, firstByteLimit: TimeInterval? = nil,
+                          reader: @escaping @Sendable (URL, ReadRace) -> LocalRead = readBlocking)
         async -> LocalRead {
-        let limit = stallLimit ?? readStallLimit
+        let between = stallLimit ?? readStallLimit
+        let first = firstByteLimit ?? Self.firstByteLimit
         let race = ReadRace()
         let name = url.lastPathComponent
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 guard race.start(continuation) else { return }
                 Thread.detachNewThread {
-                    race.finish(reader(url) { race.touch() })
+                    race.finish(reader(url, race))
                 }
                 Task.detached {
                     while !race.isFinished {
                         try? await Task.sleep(for: .milliseconds(100))
-                        if race.idle >= limit { race.finish(.failed(Reason.stalled(name))) }
+                        if race.overdue(first: first, between: between) { race.finish(.failed(Reason.stalled(name))) }
                     }
                 }
             }
@@ -172,14 +179,15 @@ public enum FileHandoff {
     /// The read itself, blocking: a link is copied as what it points at,
     /// and only a regular file is read (a pipe would never end), at most
     /// one byte past the limit, into memory of its own (a mapped log
-    /// truncated meanwhile would crash the read), a chunk at a time so the
-    /// watch sees it move.
-    @Sendable static func readBlocking(_ url: URL, progress: @escaping @Sendable () -> Void) -> LocalRead {
+    /// truncated meanwhile would crash the read), 64 KB at a time so the
+    /// watch sees it move on a slow share (a read waits for its whole
+    /// count, so a 1 MB chunk on a 100 KB/s share looked stalled), and no
+    /// further once the race is decided.
+    @Sendable static func readBlocking(_ url: URL, race: ReadRace) -> LocalRead {
         let name = url.lastPathComponent
         do {
             let target = url.resolvingSymlinksInPath()
             let values = try target.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .fileSizeKey])
-            progress()
             if values.isDirectory == true { return .failed(Reason.folder(name)) }
             guard values.isRegularFile == true else { return .failed(Reason.unreadable(name)) }
             if let size = values.fileSize, size > maximumBytes { return .failed(Reason.tooLarge(name)) }
@@ -191,13 +199,12 @@ public enum FileHandoff {
             var info = stat()
             guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return .failed(Reason.unreadable(name)) }
             _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK)
-            progress()
             var data = Data()
-            while data.count <= maximumBytes {
-                let chunk = try handle.read(upToCount: min(1 << 20, maximumBytes + 1 - data.count)) ?? Data()
+            while data.count <= maximumBytes, !race.isFinished {
+                let chunk = try handle.read(upToCount: min(64 << 10, maximumBytes + 1 - data.count)) ?? Data()
                 if chunk.isEmpty { break }
                 data.append(chunk)
-                progress()
+                race.touch()
             }
             return .data(data)
         } catch {
@@ -206,12 +213,14 @@ public enum FileHandoff {
     }
 
     /// One answer for a watched read, from whichever comes first: the read,
-    /// the watch, or a cancel.
+    /// the watch, or a cancel. The reader calls `touch()` as bytes arrive
+    /// and stops once `isFinished`.
     final class ReadRace: @unchecked Sendable {
         private let lock = NSLock()
         private var continuation: CheckedContinuation<LocalRead, Never>?
         private var result: LocalRead?
-        private var lastProgress = ProcessInfo.processInfo.systemUptime
+        private var started = ProcessInfo.processInfo.systemUptime
+        private var lastProgress: TimeInterval?
 
         /// False when the race was already decided (cancelled first): the
         /// continuation is answered here and nothing should start.
@@ -223,14 +232,21 @@ public enum FileHandoff {
                 return false
             }
             self.continuation = continuation
-            lastProgress = ProcessInfo.processInfo.systemUptime
+            started = ProcessInfo.processInfo.systemUptime
             lock.unlock()
             return true
         }
 
         func touch() { lock.withLock { lastProgress = ProcessInfo.processInfo.systemUptime } }
 
-        var idle: TimeInterval { lock.withLock { ProcessInfo.processInfo.systemUptime - lastProgress } }
+        /// Past `first` with no byte yet, or past `between` since the last.
+        func overdue(first: TimeInterval, between: TimeInterval) -> Bool {
+            lock.withLock {
+                let now = ProcessInfo.processInfo.systemUptime
+                guard let lastProgress else { return now - started >= first }
+                return now - lastProgress >= between
+            }
+        }
 
         var isFinished: Bool { lock.withLock { result != nil } }
 
@@ -296,7 +312,7 @@ public enum FileHandoff {
         static func unreadable(_ name: String) -> String { "\(name) couldn't be read on this Mac." }
         static func stalled(_ name: String) -> String {
             "\(name) couldn't be read on this Mac: the disk it's on stopped responding. "
-                + "Check that the disk or server is still connected, then try again."
+                + "Check that the disk or server is still connected, then drop or paste the file again."
         }
         static func untrusted(_ folder: String, _ host: String) -> String {
             "\(folder) on \(host) can be changed by other accounts, so Temple won't put your files there. "

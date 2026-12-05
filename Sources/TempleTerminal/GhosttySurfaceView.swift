@@ -975,19 +975,21 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
         } else {
             return .none
         }
-        guard let png else { return .failed("The image on the clipboard couldn't be converted to PNG.") }
+        guard let png else { return .failed("The image couldn't be converted to PNG.") }
 
         // A folder of its own, so the file can be called what it is: a tab
         // copying it to another machine shows its name.
+        let directory = spillRoot()
+            .appendingPathComponent("Temple/\(TerminalHandoff.spilledImagesFolder)/\(UUID().uuidString)",
+                                    isDirectory: true)
         do {
-            let directory = spillRoot()
-                .appendingPathComponent("Temple/\(TerminalHandoff.spilledImagesFolder)/\(UUID().uuidString)",
-                                        isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let file = directory.appendingPathComponent("image.png")
             try png.write(to: file)
             return .file(file)
         } catch {
+            // Nothing half-written is left behind for a path nobody was given.
+            try? FileManager.default.removeItem(at: directory)
             GhosttyApp.logger.error("dropped image could not be written: \(String(describing: error), privacy: .public)")
             return .failed(error.localizedDescription)
         }
