@@ -172,7 +172,7 @@ final class RemoteHostsTests: XCTestCase {
         hosts.recordSummary(HostTestSummary(failure: .other(firstLine: "ssh: connect to host 10.0.0.2 port 2222: Connection refused")),
                             for: "added-box")
         XCTAssertEqual(hosts.availability(of: "added-box", agent: .claude), .available, "couldn't connect proves nothing")
-        XCTAssertEqual(hosts.statusLine(for: "added-box"), "Couldn't connect: ssh: connect to host 10.0.0.2 port 2222: Connection refused.")
+        XCTAssertTrue(hosts.statusLine(for: "added-box").hasSuffix(": Couldn't connect: ssh: connect to host 10.0.0.2 port 2222: Connection refused."))
         hosts.recordSummary(HostTestSummary(connectedAs: "me@10.0.0.2", claude: .missing, tmux: .missing), for: "added-box")
         XCTAssertEqual(hosts.availability(of: "added-box", agent: .claude), .unavailable(reason: "No claude command on PATH."))
         XCTAssertEqual(hosts.availability(of: "added-box", agent: .codex),
@@ -180,6 +180,107 @@ final class RemoteHostsTests: XCTestCase {
         hosts.save(added, editing: "added-box")
         XCTAssertEqual(hosts.availability(of: "added-box", agent: .claude), .available)
         XCTAssertEqual(hosts.statusLine(for: "added-box"), HostTestSummary.notTested)
+    }
+
+    /// Between tests, what the host's own queries found (Mentes 5255d7f7):
+    /// the newer of the two decides the dot, and each fact says where it
+    /// came from and when. A test's warning stands until the next test; its
+    /// failure does not, once a query got through. Late reports are
+    /// dropped; an edit or removal forgets them.
+    func testTheStatusIsTheNewerOfTheTestAndTheHostsQueries() throws {
+        let defaults = enabledDefaults([added])
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        let hosts = RemoteHostsModel(defaults: defaults, readConfigAliases: { [] }, now: { clock })
+        let name = "added-box"
+        func status() -> HostStatus { hosts.status(for: name, now: clock) }
+        func at(_ date: Date) -> String { HostStatus.clock(date, now: clock) }
+
+        // Never tested, never reached.
+        XCTAssertEqual(status().tone, .untested)
+        XCTAssertEqual(status().label, "Not tested since Temple started")
+        XCTAssertEqual(status().line, HostTestSummary.notTested)
+        let notTested = "Not tested since Temple started: test the connection to check what's installed there."
+        let tries = " Temple doesn't retry on a schedule: it tries again the next time a tab or session from this host "
+            + "needs the host, or when you test the connection."
+
+        // Reached by the sessions, never tested.
+        hosts.recordReachability(HostReachability(lastReached: clock, updatedAt: clock), for: name)
+        clock += 240
+        XCTAssertEqual(status().tone, .ok)
+        XCTAssertEqual(status().label, "Temple reached it 4 min ago")
+        XCTAssertEqual(status().line, "Temple last reached it 4 min ago, while updating your tabs and sessions from this host.\n"
+                       + notTested)
+
+        // A test with a warning, then a query that got through: the warning
+        // stands, and each line keeps its own time.
+        let warned = HostTestSummary(connectedAs: "me@10.0.0.2", claude: .missing)
+        hosts.recordSummary(warned, for: name)
+        let testedAt = clock
+        XCTAssertEqual(status().tone, .advisory)
+        XCTAssertEqual(warned.warningNames, "Claude Code not found, login shell's PATH not read")
+        XCTAssertEqual(status().label, "Tested at \(at(testedAt)): Claude Code not found, login shell's PATH not read")
+        XCTAssertEqual(status().line, "Tested at \(at(testedAt)): \(warned.statusLine)")
+        clock += 30
+        hosts.recordReachability(HostReachability(lastReached: clock, updatedAt: clock), for: name)
+        clock += 150
+        XCTAssertEqual(status().tone, .advisory)
+        XCTAssertEqual(status().line, "Temple last reached it 2 min ago, while updating your tabs and sessions from this host.\n"
+                       + "Tested at \(at(testedAt)): \(warned.statusLine)")
+
+        // Queries fail after the test: since when, the latest, and why.
+        let failedAt = clock
+        let failure = "ssh: connect to host 10.0.0.2 port 2222: Connection refused"
+        hosts.recordReachability(HostReachability(lastReached: clock - 150, failingSince: failedAt,
+                                                  lastFailure: failure, updatedAt: failedAt), for: name)
+        XCTAssertEqual(status().line, "Temple's attempts to reach it have failed since \(at(failedAt)): \(failure)." + tries
+                       + "\nTested at \(at(testedAt)): \(warned.statusLine)")
+        clock += 600
+        hosts.recordReachability(HostReachability(lastReached: failedAt - 150, failingSince: failedAt,
+                                                  lastFailure: failure, updatedAt: clock), for: name)
+        XCTAssertEqual(status().tone, .failure)
+        XCTAssertEqual(status().label, "Couldn't reach it since \(at(failedAt))")
+        XCTAssertTrue(status().line.hasPrefix("Temple's attempts to reach it have failed since \(at(failedAt)), "
+                      + "most recently at \(at(clock)): \(failure)." + tries + "\n"), status().line)
+        // A late report from before the failure changes nothing.
+        hosts.recordReachability(HostReachability(lastReached: failedAt - 5, updatedAt: failedAt - 5), for: name)
+        XCTAssertEqual(status().tone, .failure)
+
+        // A test after the failure wins again.
+        clock += 1
+        let retest = HostTestSummary(connectedAs: "me@10.0.0.2", claude: .runs(path: "/usr/bin/claude", version: "2.1.300", output: ""))
+        hosts.recordSummary(retest, for: name)
+        XCTAssertEqual(status().tone, retest.isAdvisory ? .advisory : .ok)
+        XCTAssertEqual(status().line, "Tested at \(at(clock)): \(retest.statusLine)")
+
+        // A failed test, then a query that got through: reached, the
+        // test's reason kept.
+        clock += 60
+        let failedTest = HostTestSummary(failure: .other(firstLine: "ssh: Could not resolve hostname"))
+        hosts.recordSummary(failedTest, for: name)
+        let failedTestAt = clock
+        XCTAssertEqual(status().tone, .failure)
+        XCTAssertEqual(status().label, "Tested at \(at(failedTestAt)): couldn't connect")
+        clock += 60
+        hosts.recordReachability(HostReachability(lastReached: clock, updatedAt: clock), for: name)
+        XCTAssertEqual(status().tone, .ok)
+        XCTAssertEqual(status().label, "Temple reached it just now")
+        XCTAssertEqual(status().line, "Temple last reached it just now, while updating your tabs and sessions from this host.\n"
+                       + "Tested at \(at(failedTestAt)): \(failedTest.statusLine)")
+
+        // An edit forgets it all.
+        hosts.save(added, editing: name)
+        XCTAssertEqual(status().tone, .untested)
+        XCTAssertNil(hosts.reachability[name])
+    }
+
+    func testRelativeTimesStayShort() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertEqual(HostStatus.when(now - 20, now: now), "just now")
+        XCTAssertEqual(HostStatus.when(now - 125, now: now), "2 min ago")
+        XCTAssertEqual(HostStatus.when(now - 3 * 3_600, now: now), "3 hr ago")
+        XCTAssertTrue(HostStatus.when(now - 8 * 3_600, now: now).hasPrefix("at "))
+        XCTAssertFalse(HostStatus.clock(now - 86_400 * 2, now: now) == HostStatus.clock(now, now: now),
+                       "another day names its date")
     }
 
     /// Writes are read-modify-write of one key: an entry stored after this

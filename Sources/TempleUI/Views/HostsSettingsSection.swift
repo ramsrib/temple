@@ -66,8 +66,11 @@ struct HostsSettingsSection: View {
                             if index > 0 {
                                 Rectangle().fill(Palette.hairline).frame(height: 1).padding(.leading, 32)
                             }
-                            SettingsHostRow(record: record, tone: HostsManagerSheet.tone(hosts.summaries[record.name])) {
-                                model.showHostsManager(selecting: record.name)
+                            // Ticks, so "Reached 2 min ago" stays true.
+                            TimelineView(.periodic(from: .now, by: 30)) { context in
+                                SettingsHostRow(record: record, status: hosts.status(for: record.name, now: context.date)) {
+                                    model.showHostsManager(selecting: record.name)
+                                }
                             }
                         }
                         if records.count > Self.listed {
@@ -307,19 +310,20 @@ struct HostLink: View {
 /// news (tertiary read too faint in dark), orange when a test proved
 /// something wrong, red when it could not connect.
 struct HostStatusLine: View {
-    let text: String
-    let summary: HostTestSummary?
+    let status: HostStatus
 
     enum Tone: Equatable { case caption, advisory, failure }
 
     var tone: Tone {
-        guard let summary else { return .caption }
-        if summary.failure != nil { return .failure }
-        return summary.isAdvisory ? .advisory : .caption
+        switch status.tone {
+        case .failure: .failure
+        case .advisory: .advisory
+        case .untested, .ok: .caption
+        }
     }
 
     var body: some View {
-        Text(text)
+        Text(status.line)
             .font(.system(size: 11))
             .foregroundStyle(tone == .failure ? AnyShapeStyle(Color.red)
                              : tone == .advisory ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
@@ -680,19 +684,19 @@ private struct CheckRowView: View {
     }
 }
 
-/// One host in Settings' list: its last test's dot, name and address, the
+/// One host in Settings' list: its status dot, name and address, the
 /// dot in words at the trailing edge, and a chevron: the row opens the
 /// hosts manager on it.
 private struct SettingsHostRow: View {
     let record: RemoteHostRecord
-    let tone: HostsManagerSheet.Tone
+    let status: HostStatus
     let open: () -> Void
     @State private var hovering = false
 
     var body: some View {
         Button(action: open) {
             HStack(spacing: 10) {
-                HostStatusDot(tone: tone)
+                HostStatusDot(status: status)
                     .frame(width: 12)
                 Text(record.name)
                     .font(.system(size: 13, weight: .medium))
@@ -704,16 +708,22 @@ private struct SettingsHostRow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 8)
-                Text(HostsManagerSheet.toneLabel(tone))
+                // Up to two lines, never cut short: a warning says what it
+                // is ("Tested at 10:02: Codex not found").
+                Text(status.label)
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.trailing)
+                    .frame(maxWidth: 240, alignment: .trailing)
+                    .layoutPriority(1)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.tertiary)
             }
             .padding(.horizontal, 12)
-            .frame(height: 40)
+            .padding(.vertical, 4)
+            .frame(minHeight: 40)
             .background(hovering ? Palette.hoverFill : Color.clear)
             .contentShape(Rectangle())
         }

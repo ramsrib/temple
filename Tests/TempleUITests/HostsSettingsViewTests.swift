@@ -135,7 +135,7 @@ final class HostsSettingsViewTests: XCTestCase {
         while test.phase == .connecting, Date() < deadline { spin(0.05) }
         XCTAssertEqual(test.phase, .failed, "exit 0 is not a connection: no master, no checks")
         XCTAssertEqual(test.failure?.message, "Couldn't connect. See ssh's message above.")
-        XCTAssertEqual(app.remoteHosts.statusLine(for: "box"), "Couldn't connect. Test the connection to see ssh's message.")
+        XCTAssertTrue(app.remoteHosts.statusLine(for: "box").hasSuffix(": Couldn't connect. Test the connection to see ssh's message."))
         XCTAssertFalse(closed)
 
         window.contentView = nil
@@ -160,7 +160,7 @@ final class HostsSettingsViewTests: XCTestCase {
         XCTAssertEqual(surface.appliedAppearances.first, light)
         XCTAssertEqual(ConnectionTestSheet.terminalHeight, 160)
         XCTAssertEqual(RemoteCopy.sessionsOnMenuItem("box"), "Running sessions on box\u{2026}")
-        XCTAssertEqual(HostStatusLine(text: "Not tested yet.", summary: nil).tone, .caption)
+        XCTAssertEqual(HostStatusLine(status: HostStatus(summary: nil, testedAt: nil, reach: nil, now: Date())).tone, .caption)
         window.contentView = nil
         window.close()
         app.remoteHosts.endTest(test)
@@ -186,7 +186,7 @@ final class HostsSettingsViewTests: XCTestCase {
         while test.phase == .connecting, Date() < deadline { spin(0.05) }
         XCTAssertNil(factory.created.last?.startedCommand, "no ssh was started")
         XCTAssertEqual(test.phase, .failed)
-        XCTAssertTrue(hosts.statusLine(for: "box").hasPrefix("Temple couldn't prepare the test: "))
+        XCTAssertTrue(hosts.statusLine(for: "box").contains(": Temple couldn't prepare the test: "))
         window.close()
     }
 

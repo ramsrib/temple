@@ -975,8 +975,21 @@ Changes apply live where applicable.
   when you log out (`KillUserProcesses`), each with **Show output**. The
   status line says what it found ("Connected as <user@address>. Found
   Claude Code 2.1.283, Codex 0.48.0, tmux 3.4."), each problem in a
-  sentence; until a test runs it says "Not tested since Temple started."
-  (results are kept for this run only). A host that was never tested can
+  sentence, after the time it ran ("Tested at 10:02: …"); until a test
+  runs it says "Not tested since Temple started." (results are kept for
+  this run only). Between tests the status also says what Temple's own
+  connections to the host found, the ones it makes while updating your
+  tabs and sessions from that host: when it last reached it ("Temple last
+  reached it 4 min ago, …"), or, once they fail, since when, the latest
+  try and why ("Temple's attempts to reach it have failed since 11:40,
+  most recently at 11:52: ssh: … Connection refused."), and that it tries
+  again only when a tab or session from the host needs it, or on a test.
+  The newest fact comes first. It sets the dot, whose tooltip, and
+  Settings' list, say it in a few words that name the source and the time
+  ("Temple reached it 4 min ago", "Tested at 10:02: Codex not found",
+  "Couldn't reach it since 11:40"). A connection getting through clears
+  a failed test's red, but not a test's warning: it proves the host
+  answers, not what is installed. A host that was never tested can
   still start sessions; only a test that ran and found a CLI unusable, or
   tmux missing or too old, rules it out. The Settings section is always
   there, with no host yet too (it is how one is added); its notes, folded

@@ -443,7 +443,8 @@ public struct HostTestSummary: Sendable, Equatable {
         }
     }
 
-    public static let notTested = "Not tested since Temple started. Test the connection to check this host."
+    public static let notTested = "Not tested since Temple started. Test the connection to see whether Temple can log in "
+        + "and what's installed there."
 
     /// One status line: how it connected and what it found there, then each
     /// problem in its own sentence, then what was not checked. Prose names
@@ -533,6 +534,23 @@ public struct HostTestSummary: Sendable, Equatable {
         case .missing?, .tooOld?: failure == nil
         default: false
         }
+    }
+
+    /// What made the test advisory, in a few words each, for a label
+    /// ("Codex not found"); nil when it is not advisory.
+    public var warningNames: String? {
+        guard isAdvisory else { return nil }
+        var names: [String] = Agent.allCases.compactMap { agent in
+            switch check(agent) {
+            case .missing?: "\(agent.displayName) not found"
+            case .fails?: "\(agent.displayName) won't start"
+            default: nil
+            }
+        }
+        if tmux?.provesUnavailable == true { names.append("tmux missing or too old") }
+        if environment?.path == nil { names.append("login shell's PATH not read") }
+        if logind == .killsUserProcesses(true) { names.append("sessions end at logout") }
+        return names.isEmpty ? nil : names.joined(separator: ", ")
     }
 
     /// The line the tmux rule shows with it.

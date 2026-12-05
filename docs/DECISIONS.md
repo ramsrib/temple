@@ -3437,3 +3437,53 @@ starting a conversation, in a second or two.
   It runs on a dispatch queue, off Swift's cooperative pool.
 - **A demo never reads the real account:** with `TEMPLE_ANTIGRAVITY_ROOT`
   set, only an agy the demo's own settings name is asked.
+
+## ADR-048 — A host's status follows Temple's own queries between tests
+
+**Date:** 2026-12-04 · **Status:** Accepted
+
+Until now the Hosts manager's dot and status line showed only the last
+**Test connection**. A host Temple had been reaching all session long, for
+its open tabs and its sidebar rows, read "Not tested since Temple started"
+beside a hollow dot until the person ran a test (Mentes 5255d7f7, from the
+owner's own complaint about the Settings list).
+
+**Decisions.**
+
+- **Every query records whether it reached the host.** `RemoteSessions`
+  wraps the exec it makes for every query (`ReachabilityExec`): a query
+  whose marker arrived reached the host; one where ssh, the master or the
+  network failed first did not, with ssh's own line (its known-hosts
+  warning skipped) as the reason. A cancelled query says nothing. The
+  record (`HostReachability`: last reached, failing since, last failure)
+  is memory only, like a test's findings, and an edit or removal of the
+  host forgets it. The connection test is untouched and records nothing
+  here; the breaker in `RemoteTranscriptAccess` stays private.
+- **The newer evidence wins, with one exception.** A failure after the
+  last test makes the host red; a test after it decides again. A query
+  that gets through after a failed test makes it green. A test's warning
+  (a CLI or tmux unusable, the PATH unread, logind) stands until the next
+  test, since a query proves the host answers, not what is installed.
+- **Every fact says where it came from and when, newest first.** Four
+  cold reads shaped the words. The first took "Connected" for a live
+  connection and one "Last reached" time for the age of the test's tool
+  list; the second took "Reached 4 min ago" for a test and could not tell
+  whether Temple was still trying; the third read an older test's
+  "Couldn't connect" above a newer success as the verdict. So each fact
+  has a line of its own, newest first: the test's starts "Tested at
+  10:02:" (or says no test ran), and Temple's own connections say when
+  they last got through ("Temple last reached it 4 min ago, while
+  updating your tabs and sessions from this host.") or since when they
+  fail, the latest try, why, and when Temple tries again (only when a tab
+  or session from the host needs it, or on a test; there is no schedule).
+  The dot's tooltip and Settings' label name the source and the time, and
+  a warning by what it is ("Temple reached it 4 min ago", "Tested at
+  10:02: Codex not found", "Couldn't reach it since 11:40"). The
+  relative times tick every 30 seconds. A fourth read sorted "not found"
+  from "won't start" and dropped "Failing", which sounded like retrying.
+  "Not tested since Temple started"
+  now says what a test finds out (whether Temple can log in, and what is
+  installed).
+- **No polling was added.** With no session on a host Temple makes no
+  query there, so the time simply ages; a person who wants "right now"
+  presses Test connection.

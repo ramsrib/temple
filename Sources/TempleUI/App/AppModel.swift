@@ -1472,7 +1472,12 @@ public final class AppModel: ObservableObject {
             let entry = HostRegistry.Entry.remote(record, availability: { [weak remoteHosts] agent in
                 remoteHosts?.availability(of: name, agent: agent) ?? .available
             }, extraArgs: { [weak settings] agent in settings?.extraArgs(for: agent) ?? [] },
-               stateDirectory: databaseDirectory ?? TempleState.directory)
+               stateDirectory: databaseDirectory ?? TempleState.directory,
+               onReachability: { [weak self] value in
+                // An edited host's old connection says nothing of the new one.
+                guard let self, self.managedRemoteHosts[record.host] == record else { return }
+                self.remoteHosts.recordReachability(value, for: name)
+            })
             hostBox.value = hostBox.value.adding(entry)
             engineSet.add(makeEngine(entry.source))
             managedRemoteHosts[record.host] = record

@@ -223,7 +223,8 @@ final class HostChecksTests: XCTestCase {
         let unreachable = HostTestSummary(failure: .other(firstLine: "ssh: connect to host box port 22: Operation timed out"))
         XCTAssertEqual(unreachable.statusLine, "Couldn't connect: ssh: connect to host box port 22: Operation timed out.")
         XCTAssertNil(unreachable.unavailableReason(for: .claude), "couldn't connect proves nothing")
-        XCTAssertEqual(HostTestSummary.notTested, "Not tested since Temple started. Test the connection to check this host.")
+        XCTAssertEqual(HostTestSummary.notTested, "Not tested since Temple started. Test the connection to see whether Temple "
+                       + "can log in and what's installed there.")
         XCTAssertNil(unreachable.tmuxProblem)
     }
 

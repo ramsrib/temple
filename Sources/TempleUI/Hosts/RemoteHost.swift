@@ -18,6 +18,7 @@ typealias SSHFailure = TempleRemoteHost.SSHFailure
 typealias RemoteHostFormField = TempleRemoteHost.RemoteHostForm.Field
 typealias ConnectionCheckRow = TempleRemoteHost.ConnectionTest.Row
 typealias SSHConfigHost = TempleRemoteHost.SSHConfigHost
+typealias HostReachability = TempleRemoteHost.HostReachability
 
 extension HostRegistry.Entry {
     /// An enabled host's entry, registered whether or not it was tested.
@@ -27,11 +28,16 @@ extension HostRegistry.Entry {
     @MainActor static func remote(_ record: RemoteHostRecord,
                                   availability: @escaping (Agent) -> LaunchAvailability,
                                   extraArgs: @escaping (Agent) -> [String] = { _ in [] },
-                                  stateDirectory: URL = TempleState.directory) -> HostRegistry.Entry {
+                                  stateDirectory: URL = TempleState.directory,
+                                  onReachability: @escaping @MainActor (HostReachability) -> Void = { _ in })
+        -> HostRegistry.Entry {
         let sessions = RemoteSessions(record: record, stateDirectory: stateDirectory,
                                       sshPath: RemoteHostComposition.sshPath,
                                       store: { try RemoteHostComposition.store(in: stateDirectory) },
                                       storeExists: { RemoteHostComposition.storeExists(in: stateDirectory) })
+        // Whether the host's queries reach it, for the Hosts manager
+        // (Mentes 5255d7f7). Hops are unordered: the model keeps the newest.
+        sessions.reachability.onChange = { value in Task { @MainActor in onReachability(value) } }
         return HostRegistry.Entry(source: RemoteSessionSource(sessions: sessions),
                                   launcher: RemoteHostLauncher(sessions: sessions, availability: availability,
                                                                extraArgs: extraArgs))

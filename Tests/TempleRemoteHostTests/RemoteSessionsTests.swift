@@ -1183,3 +1183,25 @@ private struct StubExec: RemoteExec {
     var triggered = false
     var second: RemoteSessions.OpenOutcome?
 }
+
+/// Every query a host's sessions make goes through the recording exec
+/// (Mentes 5255d7f7).
+extension RemoteSessionsTests {
+    func testAHostsQueriesRecordWhetherTheyReachedIt() async throws {
+        let host = StandIn()
+        let store = try RemoteStateStore()
+        try insertRun(store) {
+            $0.conversation = .unconfirmed; $0.endedAt = Date(); $0.endEvidence = .killed
+            $0.claudeConfig = .unset; $0.directory = host.home
+        }
+        let failing = controller(host, store: store, failing: true)
+        _ = try await failing.open(request(.resume))
+        XCTAssertTrue(failing.reachability.value.isFailing)
+        XCTAssertEqual(failing.reachability.value.lastFailure, "ssh: connect to host box port 22: Operation timed out")
+
+        let working = controller(host, store: store)
+        _ = await working.conversation(sessionID: "sess-1")
+        XCTAssertNotNil(working.reachability.value.lastReached)
+        XCTAssertFalse(working.reachability.value.isFailing)
+    }
+}

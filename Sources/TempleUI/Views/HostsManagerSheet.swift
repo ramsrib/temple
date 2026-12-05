@@ -122,7 +122,7 @@ struct HostsManagerSheet: View {
             ScrollView {
                 VStack(spacing: 1) {
                     ForEach(records) { record in
-                        HostListRow(record: record, tone: Self.tone(hosts.summaries[record.name]),
+                        HostListRow(record: record, status: hosts.status(for: record.name),
                                     selected: record.name == selected?.name) {
                             selection = record.name
                         }
@@ -152,23 +152,7 @@ struct HostsManagerSheet: View {
     }
 
     /// A host's dot: what Temple last learned about reaching it.
-    enum Tone: Equatable { case untested, ok, advisory, failure }
-
-    /// The dot's meaning in a few words, beside it in Settings' list.
-    static func toneLabel(_ tone: Tone) -> String {
-        switch tone {
-        case .untested: "Not tested"
-        case .ok: "Connected"
-        case .advisory: "Connected, with a warning"
-        case .failure: "Couldn't connect"
-        }
-    }
-
-    static func tone(_ summary: HostTestSummary?) -> Tone {
-        guard let summary else { return .untested }
-        if summary.failure != nil { return .failure }
-        return summary.isAdvisory ? .advisory : .ok
-    }
+    typealias Tone = HostStatus.Tone
 
     // MARK: Detail
 
@@ -224,7 +208,10 @@ struct HostsManagerSheet: View {
                             }
                         }
                         detailRow("Status") {
-                            HostStatusLine(text: hosts.statusLine(for: record.name), summary: hosts.summaries[record.name])
+                            // Ticks, so "Last reached 2 min ago" stays true.
+                            TimelineView(.periodic(from: .now, by: 30)) { context in
+                                HostStatusLine(status: hosts.status(for: record.name, now: context.date))
+                            }
                         } trailing: {
                             Button("Test connection") { startTest(record.name) }
                         }
@@ -409,14 +396,14 @@ struct HostsManagerSheet: View {
 /// came from.
 private struct HostListRow: View {
     let record: RemoteHostRecord
-    let tone: HostsManagerSheet.Tone
+    let status: HostStatus
     let selected: Bool
     let select: () -> Void
 
     var body: some View {
         Button(action: select) {
             HStack(spacing: 8) {
-                HostStatusDot(tone: tone)
+                HostStatusDot(status: status)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(record.name)
                         .font(.system(size: 13, weight: selected ? .medium : .regular))
@@ -440,18 +427,21 @@ private struct HostListRow: View {
 
 }
 
-/// A host's last test, as a dot: green connected, orange with a warning,
-/// red couldn't connect, hollow not tested. The manager's list and
-/// Settings' Hosts section both show it.
+/// A host's status as a dot: green connected, orange with a warning from
+/// the last test, red couldn't connect, hollow not tested and not reached
+/// yet. The newer of the last test and Temple's own queries to the host
+/// decides it (`HostStatus`). The manager's list and Settings' Hosts
+/// section both show it.
 struct HostStatusDot: View {
-    let tone: HostsManagerSheet.Tone
+    let status: HostStatus
+    private var tone: HostStatus.Tone { status.tone }
 
     var body: some View {
         Circle()
             .fill(color)
             .overlay(Circle().strokeBorder(Color.secondary.opacity(tone == .untested ? 0.6 : 0), lineWidth: 1))
             .frame(width: 8, height: 8)
-            .help(help)
+            .help(status.label)
     }
 
     private var color: Color {
@@ -460,15 +450,6 @@ struct HostStatusDot: View {
         case .ok: .green
         case .advisory: .orange
         case .failure: .red
-        }
-    }
-
-    private var help: String {
-        switch tone {
-        case .untested: "Not tested since Temple started"
-        case .ok: "Last test connected"
-        case .advisory: "Last test connected, with a warning"
-        case .failure: "Last test could not connect"
         }
     }
 }

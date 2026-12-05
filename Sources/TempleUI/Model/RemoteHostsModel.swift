@@ -29,6 +29,11 @@ public final class RemoteHostsModel: ObservableObject {
     var configAliases: [String]? { configHosts?.map(\.alias) }
     /// Each host's last Test connection, by name; memory only.
     @Published private(set) var summaries: [String: HostTestSummary] = [:]
+    /// When each of those tests ended.
+    private(set) var testedAt: [String: Date] = [:]
+    /// What Temple's own queries to each host last found, between tests
+    /// (Mentes 5255d7f7); memory only.
+    @Published private(set) var reachability: [String: HostReachability] = [:]
 
     /// The enabled list changed: the registry is rebuilt from it.
     var onChange: (() -> Void)?
@@ -44,13 +49,17 @@ public final class RemoteHostsModel: ObservableObject {
     /// The test in progress, per host, so Remove, Disable and Edit can stop it.
     private var running: [String: ConnectionTest] = [:]
 
+    private let now: () -> Date
+
     init(defaults: UserDefaults,
          readConfigAliases: @escaping @Sendable () -> [SSHConfigHost] = { RemoteHostComposition.configHosts() },
          stateDirectory: @escaping () -> URL = { TempleState.directory },
          makeTest: @escaping @MainActor (RemoteHostRecord, URL) -> ConnectionTest = {
              RemoteHostComposition.connectionTest(for: $0, stateDirectory: $1)
-         }) {
+         },
+         now: @escaping () -> Date = { Date() }) {
         self.defaults = defaults
+        self.now = now
         self.readConfigAliases = readConfigAliases
         self.stateDirectory = stateDirectory
         self.makeTest = makeTest
@@ -102,7 +111,7 @@ public final class RemoteHostsModel: ObservableObject {
     func save(_ record: RemoteHostRecord, editing: String?) {
         if let editing {
             stopTest(editing)
-            summaries[editing] = nil
+            forget(editing)
             mutate { list in
                 if let index = list.firstIndex(where: { $0.name == editing }) { list[index] = record }
             }
@@ -116,7 +125,7 @@ public final class RemoteHostsModel: ObservableObject {
     /// engine and entry go. Its master, if any, is left to expire.
     func remove(_ name: String) {
         stopTest(name)
-        summaries[name] = nil
+        forget(name)
         mutate { $0.removeAll { $0.name == name } }
     }
 
@@ -139,6 +148,21 @@ public final class RemoteHostsModel: ObservableObject {
     func recordSummary(_ summary: HostTestSummary, for name: String) {
         guard record(named: name) != nil else { return }
         summaries[name] = summary
+        testedAt[name] = now()
+    }
+
+    /// What a host's queries found. An older report that arrives late is
+    /// dropped.
+    func recordReachability(_ value: HostReachability, for name: String) {
+        guard record(named: name) != nil else { return }
+        if let known = reachability[name]?.updatedAt, let incoming = value.updatedAt, incoming < known { return }
+        reachability[name] = value
+    }
+
+    private func forget(_ name: String) {
+        summaries[name] = nil
+        testedAt[name] = nil
+        reachability[name] = nil
     }
 
     /// The sheet closed.
@@ -151,8 +175,14 @@ public final class RemoteHostsModel: ObservableObject {
         running.removeValue(forKey: name)?.cancel()
     }
 
-    func statusLine(for name: String) -> String {
-        summaries[name]?.statusLine ?? HostTestSummary.notTested
+    func statusLine(for name: String) -> String { status(for: name).line }
+
+    /// A host's status: its last test, or what its sessions' queries found
+    /// since, whichever is newer. A test's warning stands until the next
+    /// test (a query proves the host answers, not what is installed); its
+    /// failure does not, once a query got through.
+    func status(for name: String, now: Date = Date()) -> HostStatus {
+        HostStatus(summary: summaries[name], testedAt: testedAt[name], reach: reachability[name], now: now)
     }
 
     /// `.unavailable` only when a test connected and the CLI or tmux did not
@@ -183,5 +213,91 @@ public final class RemoteHostsModel: ObservableObject {
         case let text as String: return RemoteHostList.decode(Data(text.utf8))
         default: return RemoteHostList()
         }
+    }
+}
+
+/// One host's dot, its few words (the dot's tooltip, Settings' list) and
+/// its status line (Mentes 5255d7f7). Each fact says where it came from
+/// and when: a cold read took a bare "Connected" for a live connection,
+/// and one time for both the test and the sessions' queries for the age of
+/// the tool list.
+struct HostStatus: Equatable {
+    enum Tone: Equatable { case untested, ok, advisory, failure }
+
+    let tone: Tone
+    /// A few words with a time: "Reached 4 min ago".
+    let label: String
+    /// The whole status, the test's findings and the queries' on lines of
+    /// their own.
+    let line: String
+
+    init(summary: HostTestSummary?, testedAt: Date?, reach: HostReachability?, now: Date) {
+        let tested = testedAt ?? .distantPast
+        let at = Self.clock(tested, now: now)
+        // Temple's own contact, when it is newer than the test.
+        var failing: (since: Date, last: Date, why: String?)?
+        var reached: Date?
+        if let reach, let since = reach.failingSince, (reach.updatedAt ?? since) > tested {
+            failing = (since, reach.updatedAt ?? since, reach.lastFailure)
+        } else if let last = reach?.lastReached, last > tested {
+            reached = last
+        }
+        // The newest fact first: Temple's contact when it is newer than the
+        // test (it is only kept when it is), the test's line after it.
+        let testPart = summary.map { "Tested at \(at): \($0.statusLine)" }
+            ?? "Not tested since Temple started: test the connection to check what's installed there."
+        let contactPart = failing.map { Self.unreachable(since: $0.since, last: $0.last, why: $0.why, now: now) }
+            ?? reached.map { Self.reached($0, now: now) }
+        line = summary == nil && contactPart == nil
+            ? HostTestSummary.notTested
+            : [contactPart, testPart].compactMap { $0 }.joined(separator: "\n")
+
+        if let failing {
+            tone = .failure
+            label = "Couldn't reach it since \(Self.clock(failing.since, now: now))"
+        } else if let summary, summary.failure == nil, summary.isAdvisory {
+            tone = .advisory
+            label = "Tested at \(at): " + (summary.warningNames ?? "a warning")
+        } else if let reached {
+            tone = .ok
+            label = "Temple reached it \(Self.when(reached, now: now))"
+        } else if let summary {
+            tone = summary.failure == nil ? .ok : .failure
+            label = summary.failure == nil ? "Tested at \(at): connected" : "Tested at \(at): couldn't connect"
+        } else {
+            tone = .untested
+            label = "Not tested since Temple started"
+        }
+    }
+
+    static func reached(_ date: Date, now: Date) -> String {
+        "Temple last reached it \(when(date, now: now)), while updating your tabs and sessions from this host."
+    }
+
+    static func unreachable(since: Date, last: Date, why: String?, now: Date) -> String {
+        var text = "Temple's attempts to reach it have failed since \(clock(since, now: now))"
+        if last > since { text += ", most recently at \(clock(last, now: now))" }
+        if let why, !why.isEmpty { text += ": " + why + (why.hasSuffix(".") ? "" : ".") } else { text += "." }
+        return text + " Temple doesn't retry on a schedule: it tries again the next time a tab or session from this host "
+            + "needs the host, or when you test the connection."
+    }
+
+    /// "just now", "4 min ago", "2 hr ago", then a clock time.
+    static func when(_ date: Date, now: Date) -> String {
+        let seconds = max(0, now.timeIntervalSince(date))
+        switch seconds {
+        case ..<60: return "just now"
+        case ..<3_600: return "\(Int(seconds / 60)) min ago"
+        case ..<(6 * 3_600): return "\(Int(seconds / 3_600)) hr ago"
+        default: return "at " + clock(date, now: now)
+        }
+    }
+
+    /// "11:40", or "Dec 3, 11:40" on another day.
+    static func clock(_ date: Date, now: Date) -> String {
+        let style: Date.FormatStyle = Calendar.current.isDate(date, inSameDayAs: now)
+            ? .dateTime.hour().minute()
+            : .dateTime.month(.abbreviated).day().hour().minute()
+        return date.formatted(style)
     }
 }

@@ -169,6 +169,8 @@ public final class RemoteSessions {
     private let sshPath: () -> String
     private let resolve: ([String]) async -> ConnectionTest.Resolution
     private let makeExec: (SSHConnection, String?, SSHConnection.Purpose) -> RemoteExec
+    /// Whether this host's queries reach it, between connection tests.
+    public nonisolated let reachability = ReachabilityRecorder()
     private let masterCheck: ([String]) async -> Bool
     private let now: () -> Date
     private let token: () -> String
@@ -244,7 +246,9 @@ public final class RemoteSessions {
         self.storeExists = storeExists
         self.keepAlive = keepAlive
         self.resolve = resolve
-        self.makeExec = makeExec
+        let recorder = reachability
+        let clock: @Sendable () -> Date = { Date() }
+        self.makeExec = { ReachabilityExec(base: makeExec($0, $1, $2), recorder: recorder, now: clock) }
         self.masterCheck = masterCheck
         self.now = now
         self.token = token
