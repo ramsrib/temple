@@ -109,6 +109,39 @@ final class FileHandoffTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: tmp), [], "nothing reached the host")
     }
 
+    /// A file on a volume that stops answering (Mentes 8f14ab47): the read
+    /// is given up once nothing has arrived for the stall limit, so the
+    /// tab's later drops are not held behind it; a slow read that keeps
+    /// moving is read whole, however long it takes; a cancelled copy ends
+    /// its wait at once.
+    func testAStalledReadIsGivenUpAndASlowOneIsNot() async throws {
+        let url = tree.url.appendingPathComponent("on-the-share.png")
+        let stuck = DispatchSemaphore(value: 0)
+        defer { stuck.signal() }
+        let started = Date()
+        let stalled = await FileHandoff.readLocal(url, stallLimit: 0.3) { _, _ in
+            stuck.wait()
+            return .data(Data("late".utf8))
+        }
+        XCTAssertEqual(stalled, .failed("on-the-share.png couldn't be read on this Mac: the disk it's on stopped responding. "
+                                        + "Check that the disk or server is still connected, then try again."))
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+
+        let slow = await FileHandoff.readLocal(url, stallLimit: 0.3) { _, progress in
+            for _ in 0..<8 { Thread.sleep(forTimeInterval: 0.1); progress() }
+            return .data(Data("all of it".utf8))
+        }
+        XCTAssertEqual(slow, .data(Data("all of it".utf8)), "0.8 s in all, never 0.3 s without a byte")
+
+        let blocked = DispatchSemaphore(value: 0)
+        defer { blocked.signal() }
+        let task = Task { await FileHandoff.readLocal(url, stallLimit: 60) { _, _ in blocked.wait(); return .data(Data()) } }
+        try await Task.sleep(for: .milliseconds(100))
+        task.cancel()
+        let cancelled = await task.value
+        XCTAssertEqual(cancelled, .failed("The copy was stopped."))
+    }
+
     /// A link is copied as what it points at; a pipe is never read (it
     /// would never end).
     func testALinkCopiesItsTargetAndAPipeIsRefused() async throws {

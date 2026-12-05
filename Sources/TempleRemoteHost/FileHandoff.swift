@@ -121,15 +121,65 @@ public enum FileHandoff {
     /// Copies the file at `url` (on this Mac) to the host. Folders, and
     /// files over `maximumBytes`, are refused before anything is sent.
     public static func copy(_ url: URL, host: String, using exec: RemoteExec) async -> Result {
+        switch await readLocal(url) {
+        case .data(let data): return await copy(data, named: url.lastPathComponent, host: host, using: exec)
+        case .failed(let reason): return .failed(reason)
+        }
+    }
+
+    /// A file on this Mac, read for a copy, or why not.
+    enum LocalRead: Sendable, Equatable {
+        case data(Data)
+        case failed(String)
+    }
+
+    /// How long a read of a file on this Mac may go without a byte before
+    /// the copy is given up; a test shortens it.
+    nonisolated(unsafe) static var readStallLimit: TimeInterval = 10
+
+    /// The file's bytes, read on a thread of its own and watched: a file on
+    /// a network volume that stops answering (SMB, NFS) blocks the read in
+    /// the kernel, and drops on a tab type in order, so one stalled read
+    /// held every later drop and paste on that tab behind its "Copying…"
+    /// line for good. The copy fails once `stallLimit` passes with no byte
+    /// read (a slow volume that keeps answering is read whole), and when
+    /// the copy is cancelled; the blocked thread is left to finish on its
+    /// own, its bytes dropped.
+    static func readLocal(_ url: URL, stallLimit: TimeInterval? = nil,
+                          reader: @escaping @Sendable (URL, _ progress: @escaping @Sendable () -> Void) -> LocalRead = readBlocking)
+        async -> LocalRead {
+        let limit = stallLimit ?? readStallLimit
+        let race = ReadRace()
         let name = url.lastPathComponent
-        let data: Data
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard race.start(continuation) else { return }
+                Thread.detachNewThread {
+                    race.finish(reader(url) { race.touch() })
+                }
+                Task.detached {
+                    while !race.isFinished {
+                        try? await Task.sleep(for: .milliseconds(100))
+                        if race.idle >= limit { race.finish(.failed(Reason.stalled(name))) }
+                    }
+                }
+            }
+        } onCancel: {
+            race.finish(.failed(Reason.cancelled))
+        }
+    }
+
+    /// The read itself, blocking: a link is copied as what it points at,
+    /// and only a regular file is read (a pipe would never end), at most
+    /// one byte past the limit, into memory of its own (a mapped log
+    /// truncated meanwhile would crash the read), a chunk at a time so the
+    /// watch sees it move.
+    @Sendable static func readBlocking(_ url: URL, progress: @escaping @Sendable () -> Void) -> LocalRead {
+        let name = url.lastPathComponent
         do {
-            // A link is copied as what it points at, and only a regular file
-            // is read (a pipe would never end), at most one byte past the
-            // limit, into memory of its own (a mapped log truncated
-            // meanwhile would crash the read).
             let target = url.resolvingSymlinksInPath()
             let values = try target.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .fileSizeKey])
+            progress()
             if values.isDirectory == true { return .failed(Reason.folder(name)) }
             guard values.isRegularFile == true else { return .failed(Reason.unreadable(name)) }
             if let size = values.fileSize, size > maximumBytes { return .failed(Reason.tooLarge(name)) }
@@ -141,11 +191,58 @@ public enum FileHandoff {
             var info = stat()
             guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return .failed(Reason.unreadable(name)) }
             _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK)
-            data = try handle.read(upToCount: maximumBytes + 1) ?? Data()
+            progress()
+            var data = Data()
+            while data.count <= maximumBytes {
+                let chunk = try handle.read(upToCount: min(1 << 20, maximumBytes + 1 - data.count)) ?? Data()
+                if chunk.isEmpty { break }
+                data.append(chunk)
+                progress()
+            }
+            return .data(data)
         } catch {
             return .failed(Reason.unreadable(name))
         }
-        return await copy(data, named: name, host: host, using: exec)
+    }
+
+    /// One answer for a watched read, from whichever comes first: the read,
+    /// the watch, or a cancel.
+    final class ReadRace: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<LocalRead, Never>?
+        private var result: LocalRead?
+        private var lastProgress = ProcessInfo.processInfo.systemUptime
+
+        /// False when the race was already decided (cancelled first): the
+        /// continuation is answered here and nothing should start.
+        func start(_ continuation: CheckedContinuation<LocalRead, Never>) -> Bool {
+            lock.lock()
+            if let result {
+                lock.unlock()
+                continuation.resume(returning: result)
+                return false
+            }
+            self.continuation = continuation
+            lastProgress = ProcessInfo.processInfo.systemUptime
+            lock.unlock()
+            return true
+        }
+
+        func touch() { lock.withLock { lastProgress = ProcessInfo.processInfo.systemUptime } }
+
+        var idle: TimeInterval { lock.withLock { ProcessInfo.processInfo.systemUptime - lastProgress } }
+
+        var isFinished: Bool { lock.withLock { result != nil } }
+
+        func finish(_ answer: LocalRead) {
+            lock.lock()
+            guard result == nil else { lock.unlock(); return }
+            result = answer
+            let continuation = self.continuation
+            self.continuation = nil
+            lock.unlock()
+            continuation?.resume(returning: answer)
+        }
     }
 
     public static func copy(_ data: Data, named name: String, host: String, using exec: RemoteExec) async -> Result {
@@ -197,6 +294,10 @@ public enum FileHandoff {
             "\(name) is larger than \(maximumBytes >> 20) MB. Temple copies files up to \(maximumBytes >> 20) MB."
         }
         static func unreadable(_ name: String) -> String { "\(name) couldn't be read on this Mac." }
+        static func stalled(_ name: String) -> String {
+            "\(name) couldn't be read on this Mac: the disk it's on stopped responding. "
+                + "Check that the disk or server is still connected, then try again."
+        }
         static func untrusted(_ folder: String, _ host: String) -> String {
             "\(folder) on \(host) can be changed by other accounts, so Temple won't put your files there. "
                 + "On \(host), set TMPDIR to a folder only you can write to, then try again."
