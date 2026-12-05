@@ -487,6 +487,47 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
         return joined
     }
 
+    enum FollowResult: Equatable { case followed, failed, declined }
+
+    /// ADR-050: a bound Antigravity tab whose process loaded another
+    /// conversation (`/clear`, an in-TUI `/resume`) is moved to that
+    /// conversation's row. The old row keeps everything it had and stops
+    /// being this tab's: titles and activity from then on go to the new one.
+    /// Joined first, as `adopt` does; a conversation another agent holds on
+    /// this host, or another tab here shows, is declined and the tab stays
+    /// where it was.
+    func follow(sessionID: String, for tabID: SessionTab.ID, locator: TranscriptLocator?,
+                via: JoinedVia) -> FollowResult? {
+        guard !isQuitting, let tab = tabs.first(where: { $0.id == tabID }), !tab.isProvisional,
+              let old = tab.sessionKey, old.id != sessionID else { return nil }
+        let key = SessionKey(id: sessionID, host: tab.host)
+        if tabs.contains(where: { $0.id != tabID && $0.sessionKey == key }) {
+            TempleUILog.launch.notice("Antigravity tab not moved to \(sessionID, privacy: .public): another tab shows it")
+            return .declined
+        }
+        let open = SessionOpen(id: sessionID, host: tab.host, via: via, agent: tab.agent,
+                               locator: locator?.host == tab.host ? locator : nil)
+        switch openedHandler?(open) ?? .joined {
+        case .joined: break
+        case .refused(let conflict):
+            TempleUILog.launch.notice("Antigravity tab not moved to \(sessionID, privacy: .public): \(conflict.message, privacy: .public)")
+            return .declined
+        case .failed(let error):
+            TempleUILog.launch.error("Antigravity tab's move to \(sessionID, privacy: .public) not recorded: \(error.localizedDescription, privacy: .public)")
+            return .failed
+        }
+        registry.unregister(session: old)
+        tab.sessionID = sessionID
+        if let directory = tab.launchObservation?.directory { launchDirectoryHandler?(key, directory) }
+        if !isQuitting { touchHandler?(key, now()) }
+        if case .running(let pid) = tab.surface?.processState ?? .notStarted {
+            registry.register(pid: pid, session: key)
+        }
+        TempleUILog.launch.notice("Antigravity tab moved from \(old.id, privacy: .public) to \(sessionID, privacy: .public)")
+        persist()
+        return .followed
+    }
+
     // MARK: Activation & lazy surface spawn
 
     public func activate(_ tab: SessionTab) {
@@ -717,7 +758,10 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
             TempleUILog.launch.notice("launch failed before the agent ran: \(category.rawValue, privacy: .public)")
             tab.launchFailure = LaunchFailure(category: category, message: message)
         case .agentProcess(let pid):
-            if tab.isProvisional, tab.sessionID == nil, tab.agent == .antigravity { watchProcess(tab, pid: pid) }
+            // Every Antigravity launch, new or resumed, is watched for its
+            // life: the lock moves on `/clear` and an in-TUI `/resume`
+            // (ADR-050).
+            if tab.agent == .antigravity, tab.host.isLocal { watchProcess(tab, pid: pid) }
         case .finished:
             break
         }
@@ -728,9 +772,14 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     /// prompt, which may be minutes after the launch, or never.
     var processAdoptionInterval: TimeInterval = 1
 
-    /// Ask the tab's host, until the process names a conversation, ends, or
-    /// the tab stops being provisional (ADR-043). Only the launch's own
-    /// process is asked about, by pid and start time.
+    /// How often a bound Antigravity tab asks again, to follow its process
+    /// to the conversation a `/clear` or an in-TUI `/resume` loaded.
+    var processFollowInterval: TimeInterval = 2
+
+    /// Ask the tab's host which conversation the launch's process has
+    /// loaded, for as long as it runs (ADR-043, ADR-050): a provisional tab
+    /// adopts the first one; a bound tab follows a later one. Only the
+    /// launch's own process is asked about, by pid and start time.
     private func watchProcess(_ tab: SessionTab, pid: Int32) {
         tab.processAdoption?.cancel()
         let launchedAt = tab.launchObservation?.at ?? now()
@@ -743,34 +792,56 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
             // answer is about that same process and never a reused pid.
             var started: ProcessStart?
             var lastReason: String?
+            // A conversation this tab declined to follow: not tried again
+            // while the process keeps it loaded.
+            var declined: String?
             var first = true
             while !Task.isCancelled {
                 if !first {
-                    guard let interval = self?.processAdoptionInterval else { return }
+                    guard let model = self,
+                          let tab = model.tabs.first(where: { $0.id == tabID }) else { return }
+                    let interval = tab.isProvisional ? model.processAdoptionInterval : model.processFollowInterval
                     try? await Task.sleep(for: .seconds(interval))
                 }
                 first = false
-                guard !Task.isCancelled, let model = self,
-                      let tab = model.tabs.first(where: { $0.id == tabID }), tab.isProvisional else { return }
+                // The tab set is frozen once quitting starts.
+                guard !Task.isCancelled, let model = self, !model.isQuitting,
+                      let tab = model.tabs.first(where: { $0.id == tabID }) else { return }
                 let answer = await model.reconciler.identifyProcess(
-                    host: host, ProcessIdentityRequest(agent: agent, pid: pid, started: started))
-                guard !Task.isCancelled else { return }
+                    host: host, ProcessIdentityRequest(agent: agent, pid: pid, started: started, current: tab.sessionID))
+                guard !Task.isCancelled, !model.isQuitting else { return }
                 switch answer {
-                case .session(let id, let locator, let createdAt, let processStart):
+                case .session(let id, let locator, let createdAt, let processStart, let begun):
                     started = started ?? processStart
+                    // Declined while loaded: once the process has moved on,
+                    // coming back to it is asked about afresh.
+                    if id != declined { declined = nil }
+                    // Nothing asked in it yet (a `/clear`, a lone slash
+                    // command): not this tab's until something is, or an
+                    // empty row would stay behind (ADR-050).
+                    guard begun else { continue }
                     // A conversation older than the launch was loaded (an
                     // in-TUI resume), not created by it; one whose creation
                     // can't be told is not claimed as created either.
                     let loaded = createdAt.map { $0 < launchedAt.addingTimeInterval(-2) } ?? true
-                    switch model.adopt(sessionID: id, for: tabID, locator: locator, via: loaded ? .opened : .created,
-                                       requireWrittenJoin: true) {
-                    case .joined:
-                        TempleUILog.launch.notice("Antigravity tab adopted \(id, privacy: .public)\(loaded ? " (loaded)" : "", privacy: .public)")
-                        return
-                    case .failed:
-                        continue // the write failed: ask again, and join again
-                    case .refused, nil:
-                        return
+                    if tab.isProvisional {
+                        switch model.adopt(sessionID: id, for: tabID, locator: locator, via: loaded ? .opened : .created,
+                                           requireWrittenJoin: true) {
+                        case .joined:
+                            TempleUILog.launch.notice("Antigravity tab adopted \(id, privacy: .public)\(loaded ? " (loaded)" : "", privacy: .public)")
+                            continue // and keep following it
+                        case .failed:
+                            continue // the write failed: ask again, and join again
+                        case .refused, nil:
+                            return
+                        }
+                    }
+                    guard id != tab.sessionID, id != declined else { continue }
+                    switch model.follow(sessionID: id, for: tabID, locator: locator, via: loaded ? .opened : .created) {
+                    case .followed, .failed, nil:
+                        continue // a failed write is asked again
+                    case .declined:
+                        declined = id
                     }
                 case .none(let processStart):
                     started = started ?? processStart

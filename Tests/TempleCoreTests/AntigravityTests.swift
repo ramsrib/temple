@@ -316,7 +316,7 @@ final class ProcessLocksTests: XCTestCase {
     }
 
     func testTheAnswers() {
-        guard case .session(let found, let locator, _, let started) = identify(["/s/agy/presence/\(id).lock"]) else { return XCTFail() }
+        guard case .session(let found, let locator, _, let started, _) = identify(["/s/agy/presence/\(id).lock"]) else { return XCTFail() }
         XCTAssertEqual(found, id)
         XCTAssertEqual(locator.path, "/s/agy/conversations/\(id).db")
         XCTAssertEqual(started, start)
@@ -328,6 +328,26 @@ final class ProcessLocksTests: XCTestCase {
         XCTAssertEqual(identify([], started: ProcessStart(seconds: 99, microseconds: 0)), .ended, "the pid is another process's now")
         XCTAssertEqual(identify(["/s/agy/presence/\(id).lock"], starts: [start, ProcessStart(seconds: 101, microseconds: 0)]), .ended,
                        "replaced while its files were read")
+    }
+
+    /// Begun: something was asked in it. `/clear` makes an empty conversation
+    /// at once (ADR-050); the asker's own conversation is not read again.
+    func testBegunIsReadOnlyForAConversationTheAskerDoesntHave() {
+        let lock = "/s/agy/presence/\(id).lock"
+        func ask(current: String?, begun: Bool) -> (ProcessIdentity, Int) {
+            var reads = 0
+            var remaining = [start, start]
+            let answer = ProcessLocks.identify(ProcessIdentityRequest(agent: .antigravity, pid: 42, started: nil, current: current),
+                                               store: store, start: { _ in remaining.removeFirst() },
+                                               openPaths: { _ in [lock] }, begun: { _ in reads += 1; return begun })
+            return (answer, reads)
+        }
+        guard case (.session(_, _, nil, _, false), 0) = ask(current: nil, begun: true) else {
+            return XCTFail("no database at all: not begun, and nothing to read")
+        }
+        guard case (.session(_, _, _, _, true), 0) = ask(current: id.uppercased(), begun: false) else {
+            return XCTFail("the asker's own: begun, not read")
+        }
     }
 
     /// A real process holding a lock open, read with the real system calls.
@@ -350,7 +370,7 @@ final class ProcessLocksTests: XCTestCase {
             if case .session = answer { break }
             Thread.sleep(forTimeInterval: 0.05)
         }
-        guard case .session(let found, _, _, _) = answer else { return XCTFail("\(answer)") }
+        guard case .session(let found, _, _, _, _) = answer else { return XCTFail("\(answer)") }
         XCTAssertEqual(found, id)
     }
 }

@@ -3026,7 +3026,7 @@ folded in.
     its id twice. A closing tab's watcher is cancelled with the close.
   - A provisional Antigravity tab does not say "(starting…)": `agy` is
     ready, it just has no conversation until the first prompt.
-- **`/clear` is not followed yet.** The lock moves with it, so following is
+- **`/clear` is not followed yet** (on this Mac it is since ADR-050). The lock moves with it, so following is
   possible, unlike Claude's (ADR-029's known limitation); until it is done,
   titles and activity after a `/clear` land on the tab's first row, as for
   Claude.
@@ -3218,7 +3218,7 @@ created beside the database). `agy` records the folder as the pane entered
 it (`/tmp/…`, which the pane resolves to `/private/tmp/…`); the tab's
 recorded folder wins over that fill. Not yet run on a Linux host.
 
-**Known gaps.** `/clear` is still not followed (ADR-043). A host whose
+**Known gaps.** `/clear` is still not followed on a host (ADR-043; this Mac's tabs follow it since ADR-050). A host whose
 `find` is busybox's could not read any agent's transcripts (task 6482421f)
 until 2026-12-04: the scripts now stat with `stat -c` where neither GNU
 `find -printf` nor BSD `stat -f` answers, checked under busybox 1.38 in an
@@ -3533,3 +3533,54 @@ child processes running, as Close warns for a working agent.
   restarts it once attached (`restartOnAttach`). A run that ended in
   between was created anew by that open, which is the restart already.
 
+## ADR-050 — An Antigravity tab on this Mac follows its process across `/clear`
+
+**Date:** 2026-12-04 · **Status:** Accepted. Amends ADR-043 ("`/clear` is not followed yet")
+
+After `/clear` (or `/new`) an `agy` process starts a new conversation and
+keeps running; after its own `/resume` it loads another. Temple went on
+crediting the tab's first conversation: its title and activity, and a
+restored tab resumed it (Mentes 964cff8d). Claude has the same limitation
+and nothing to follow it by (ADR-029). `agy` has: the one lock it holds
+open names the conversation loaded, and it moves to the new id's
+(SESSION-FORMATS, "Presence locks and processes").
+
+**Decisions.**
+
+- **Every Antigravity launch on this Mac is watched for its life.** The
+  watch ADR-043 ran until a provisional tab adopted its id now starts for
+  resumed tabs too and keeps running after an adoption, every 2 s instead of
+  every second (`processFollowInterval`). It ends as before: at the
+  process's end, a changed start time, or the tab letting go of its launch.
+- **A move is a join, then a rebind of the tab's id.** The new conversation
+  is joined first (`created` when it is newer than the launch, `opened`
+  when `/resume` loaded an older one, as ADR-043 decides it); only a written
+  join moves the tab, and a failed write is tried again at the next ask.
+  Then the tab's id changes: its title, activity, process registration and
+  saved tab follow, and the launch's folder is recorded on the new row as a
+  tab-sourced fact. The old row is not touched: it is an ordinary row that
+  no tab shows.
+- **Not before something is asked in it.** `/clear` makes the new
+  conversation's database and a 0-step summary row at once, and a lone
+  slash command can leave one too (SESSION-FORMATS). A lock naming such a
+  conversation is neither adopted nor followed until it parses as one (a
+  prompt, or steps: `ProcessIdentity.session`'s `begun`, read with the
+  store's own summary read, and only for a lock that isn't the tab's
+  current conversation). Otherwise a `/clear` then another `/clear` would
+  leave a row Temple made with nothing in it, which no proof of absence
+  would ever remove (ADR-038). This also changes ADR-043's adoption: a new
+  tab whose first input was a slash command stays provisional until a
+  prompt.
+- **Declined, not forced.** A conversation another agent holds on this host
+  (the join's conflict), or that another tab here already shows, is not
+  followed, and not asked about again while the process keeps it loaded;
+  once the process loads another, coming back to it is asked afresh. The
+  tab stays where it was.
+- **Nothing moves once quitting starts.** The watch stops and `follow`
+  refuses, as the tab set is frozen for restore.
+- **This Mac only, for now** (the watch starts only for a tab on this Mac;
+  a host's launch reports no process anyway). A host's run is claimed once in
+  `remote-state.sqlite` and its id is fixed from then on (ADR-044); moving
+  a claim is a change to the remote store's rules, which several Temples
+  may share, and is left for its own decision. Until then a host's
+  Antigravity tab keeps ADR-043's limitation.

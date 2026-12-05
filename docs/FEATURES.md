@@ -429,7 +429,14 @@ conversation only when you send its first prompt, so a new Antigravity tab
 reads "New Antigravity session" until then, and Temple learns its ID from the
 `agy` process itself: the conversation that process has loaded, never a guess
 from the folder or the time. A conversation `agy` loads in the tab with its
-own `/resume` is linked as opened, not created. Titles are the ones `agy`
+own `/resume` is linked as opened, not created. On this Mac the tab keeps
+following its process: once you've sent something in the new conversation
+`/clear` started, or `/resume` loads another one, the tab becomes that
+conversation's, and the one it showed before stays in the sidebar as it
+was ([ADR-050](./DECISIONS.md#adr-050--an-antigravity-tab-on-this-mac-follows-its-process-across-clear)).
+A tab on a host does not follow yet: titles and activity after a `/clear`
+there still go to the conversation the tab started with. Titles are the
+ones `agy`
 writes (it names a conversation as you send the first prompt, and `/rename`
 renames it), else the first prompt. Subagent conversations, and ones nothing
 was ever asked in (left by `/clear`), are not listed. `agy` asks whether to
@@ -1267,6 +1274,6 @@ and System / Light / Dark appearance.
 | Session lineage | Follow a Temple session that Claude continues under a new id (`←` / `/bg` writes `continued-in` into the old transcript) and hand its row and tab to the child; open live background sessions with `claude attach`; optionally show subagents under their parent. Each becomes Temple's through the same `join`, with lineage kept apart from how it joined (ADR-023); on-disk hooks in [SESSION-FORMATS](./SESSION-FORMATS.md). |
 | Terminal & tabs | Split panes; copy mode; terminal cursor controls; tab-bar overflow handling. `⌘⇧T` reopen-closed-tab shipped. |
 | Windowing | Multi-window support. |
-| Agents | Following an Antigravity tab across `/clear`, which its process already reveals; more adapters such as Gemini CLI and aider; surface agent-specific capabilities such as models and permission modes. |
+| Agents | Following an Antigravity tab on a host across `/clear` (this Mac's tabs follow, ADR-050); more adapters such as Gemini CLI and aider; surface agent-specific capabilities such as models and permission modes. |
 | Proxied backends | Opt-in launch through a local [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) endpoint, so a session can run on a pooled or non-Anthropic backend (`claude --model gpt-5.6-sol`) without touching the direct-login path. Per-session and per-project, never a global default: Claude takes `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` in `TerminalCommand.env`, Codex ignores `OPENAI_BASE_URL` and needs `-c model_providers.…` flags instead. Endpoint URL is a settings key; the token is not, and belongs in the Keychain or an env lookup rather than `UserDefaults`. Model list comes from the endpoint's `/v1/models`, and a proxied session wants a visible mark in the tab and sidebar, because API-key auth makes Claude Code ignore the claude.ai login and disable its connectors. |
 | Platforms | Linux build with a GTK libghostty host. |

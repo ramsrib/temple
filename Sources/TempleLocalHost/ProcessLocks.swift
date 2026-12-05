@@ -65,7 +65,8 @@ enum ProcessLocks {
     /// never answered for.
     static func identify(_ request: ProcessIdentityRequest, store: AntigravitySessionStore,
                          start: (pid_t) -> ProcessStart? = ProcessLocks.start,
-                         openPaths: (pid_t) throws -> [String] = ProcessLocks.openPaths) -> ProcessIdentity {
+                         openPaths: (pid_t) throws -> [String] = ProcessLocks.openPaths,
+                         begun: ((URL) -> Bool)? = nil) -> ProcessIdentity {
         guard request.pid > 0, let before = start(request.pid) else { return .ended }
         if let expected = request.started, expected != before { return .ended }
         let paths: [String]
@@ -81,7 +82,12 @@ enum ProcessLocks {
         let created: Date? = stat(database.path, &info) == 0
             ? Date(timeIntervalSince1970: TimeInterval(info.st_birthtimespec.tv_sec) + TimeInterval(info.st_birthtimespec.tv_nsec) / 1_000_000_000)
             : nil
-        return .session(id: id, locator: TranscriptLocator(localURL: database), createdAt: created, started: before)
+        // Begun: the conversation parses as one (a prompt, or steps), read
+        // only for a lock that isn't the asker's own.
+        let hasBegun = id == request.current?.lowercased()
+            || (created != nil && (begun ?? { store.loadSummary(at: $0) != nil })(database))
+        return .session(id: id, locator: TranscriptLocator(localURL: database), createdAt: created, started: before,
+                        begun: hasBegun)
     }
 }
 

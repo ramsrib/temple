@@ -266,16 +266,21 @@ public struct ProcessIdentityRequest: Sendable, Equatable {
     public let pid: Int32
     /// The start time an earlier answer reported, so a reused pid is caught.
     public let started: ProcessStart?
-    public init(agent: Agent, pid: Int32, started: ProcessStart?) {
-        self.agent = agent; self.pid = pid; self.started = started
+    /// The session the asker already has, if any: whether it has begun is
+    /// not read again.
+    public let current: String?
+    public init(agent: Agent, pid: Int32, started: ProcessStart?, current: String? = nil) {
+        self.agent = agent; self.pid = pid; self.started = started; self.current = current
     }
 }
 
 public enum ProcessIdentity: Sendable, Equatable {
     /// The process holds exactly this session's lock open. `createdAt` is
     /// when its transcript came to be, if known: a session older than the
-    /// launch was loaded, not created by it.
-    case session(id: String, locator: TranscriptLocator, createdAt: Date?, started: ProcessStart)
+    /// launch was loaded, not created by it. `begun`: something was asked
+    /// in it (Antigravity's `/clear` and a lone slash command make an empty
+    /// one at once, ADR-050); always true for the request's `current`.
+    case session(id: String, locator: TranscriptLocator, createdAt: Date?, started: ProcessStart, begun: Bool = true)
     /// The process is running and has no session loaded yet.
     case none(started: ProcessStart)
     /// The process is gone, or the pid is another process's now.

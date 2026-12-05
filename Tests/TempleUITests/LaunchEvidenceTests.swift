@@ -337,6 +337,7 @@ final class AntigravityAdoptionTests: XCTestCase {
             persistence: UserDefaultsTabPersistence(defaults: Fixture.uniqueDefaults()),
             launcherForHost: { _ in launcher })
         model.processAdoptionInterval = 0.01
+        model.processFollowInterval = 0.01
         return model
     }
 
@@ -358,8 +359,8 @@ final class AntigravityAdoptionTests: XCTestCase {
         XCTAssertFalse(tab.isProvisional)
         XCTAssertEqual(opens.map(\.agent), [.antigravity])
         XCTAssertEqual(opens.first?.via, .created)
-        XCTAssertEqual(identity.asked.map(\.pid), [4242, 4242, 4242])
-        XCTAssertEqual(identity.asked.map(\.started), [nil, started, started], "later asks carry the start time, so a reused pid is caught")
+        XCTAssertEqual(identity.asked.prefix(3).map(\.pid), [4242, 4242, 4242])
+        XCTAssertEqual(identity.asked.prefix(3).map(\.started), [nil, started, started], "later asks carry the start time, so a reused pid is caught")
         XCTAssertEqual(identity.reconciled, 0, "Codex's rollout reconciler is never asked")
     }
 
@@ -399,7 +400,7 @@ final class AntigravityAdoptionTests: XCTestCase {
         await settle { tab.sessionID != nil }
         XCTAssertEqual(attempts, 2)
         XCTAssertEqual(tab.sessionID, id)
-        XCTAssertEqual(identity.asked.map(\.started), [nil, started], "the second ask is pinned to the first answer's process")
+        XCTAssertEqual(identity.asked.prefix(2).map(\.started), [nil, started], "the second ask is pinned to the first answer's process")
     }
 
     func testAnEndedProcessStopsTheAskingAndNoPidMeansNoAsking() async {
@@ -416,5 +417,142 @@ final class AntigravityAdoptionTests: XCTestCase {
         _ = unreported.newSession(agent: .antigravity, project: ProjectKey(host: .local, path: "/p"))
         try? await Task.sleep(for: .milliseconds(100))
         XCTAssertTrue(silent.asked.isEmpty, "no pid reported: nothing to ask about, the tab stays provisional")
+    }
+
+    // MARK: Following /clear (ADR-050)
+
+    private let cleared = "7c1e0a52-93d4-4b8e-9f0a-2d6b1e5c8a31"
+
+    private func locator(_ id: String) -> TranscriptLocator {
+        TranscriptLocator(localURL: URL(fileURLWithPath: "/s/conversations/\(id).db"))
+    }
+
+    func testABoundTabFollowsTheConversationItsProcessLoadsAfterClear() async {
+        let identity = ScriptedIdentity([.session(id: id, locator: locator(id), createdAt: Date(), started: started),
+                                         .session(id: id, locator: locator(id), createdAt: Date(), started: started),
+                                         .session(id: cleared, locator: locator(cleared), createdAt: Date(), started: started)])
+        let model = model(identity, events: [.directoryEstablished("/p"), .agentProcess(pid: 4242)])
+        var opens: [SessionOpen] = []
+        var folders: [SessionKey: String] = [:]
+        model.openedHandler = { opens.append($0); return .joined }
+        model.launchDirectoryHandler = { folders[$0] = $1 }
+        let tab = model.newSession(agent: .antigravity, project: ProjectKey(host: .local, path: "/p"))
+        await settle { tab.sessionID == self.cleared }
+        XCTAssertEqual(tab.sessionID, cleared, "the tab is the conversation its process has loaded now")
+        XCTAssertEqual(opens.map(\.id), [id, cleared], "the new conversation is joined before the tab moves")
+        XCTAssertEqual(opens.last?.via, .created)
+        XCTAssertEqual(folders[SessionKey(id: cleared, host: .local)], "/p", "the launch's folder is the new row's too")
+        await settle { identity.answers.isEmpty && identity.asked.count >= 4 }
+        XCTAssertEqual(identity.asked.count, 4, "asked until the process ended")
+    }
+
+    func testAResumedTabIsWatchedTooAndAnInTUIResumeJoinsAsOpened() async {
+        let identity = ScriptedIdentity([.session(id: id, locator: locator(id), createdAt: Date(timeIntervalSinceNow: -7200), started: started),
+                                         .session(id: cleared, locator: locator(cleared), createdAt: Date(timeIntervalSinceNow: -3600), started: started)])
+        let model = model(identity, events: [.directoryEstablished("/p"), .agentProcess(pid: 4242)])
+        var opens: [SessionOpen] = []
+        model.openedHandler = { opens.append($0); return .joined }
+        XCTAssertTrue(model.resume(ResumeRequest(host: .local, agent: .antigravity, id: id, locator: nil,
+                                                 title: "t", launchDirectory: "/p")))
+        let tab = try? XCTUnwrap(model.tabs.first { $0.sessionID == id })
+        await settle { tab?.sessionID == self.cleared }
+        XCTAssertEqual(tab?.sessionID, cleared)
+        XCTAssertEqual(opens.filter { $0.id == id }.count, 1, "its own conversation is joined by the resume, not again by the watch")
+        XCTAssertEqual(opens.last?.id, cleared)
+        XCTAssertEqual(opens.last?.via, .opened, "an older conversation was loaded, not created")
+    }
+
+    func testAConversationNothingWasAskedInIsNeitherAdoptedNorFollowedUntilSomethingIs() async {
+        let identity = ScriptedIdentity([.session(id: id, locator: locator(id), createdAt: Date(), started: started, begun: false),
+                                         .session(id: id, locator: locator(id), createdAt: Date(), started: started),
+                                         .session(id: cleared, locator: locator(cleared), createdAt: Date(), started: started, begun: false),
+                                         .session(id: cleared, locator: locator(cleared), createdAt: Date(), started: started, begun: false)])
+        let model = model(identity, events: [.directoryEstablished("/p"), .agentProcess(pid: 4242)])
+        var opens: [SessionOpen] = []
+        model.openedHandler = { opens.append($0); return .joined }
+        let tab = model.newSession(agent: .antigravity, project: ProjectKey(host: .local, path: "/p"))
+        await settle { identity.asked.count >= 5 }
+        XCTAssertEqual(tab.sessionID, id, "adopted once something was asked; a /clear with nothing asked yet is not followed")
+        XCTAssertEqual(opens.map(\.id), [id], "no empty row is made for it")
+        XCTAssertEqual(identity.asked[1].current, nil)
+        XCTAssertEqual(identity.asked[2].current, id, "asks name the conversation the tab has, which is never read again")
+    }
+
+    func testADeclinedConversationIsAskedAboutAgainAfterTheProcessMovesAway() async {
+        let a = ProcessIdentity.session(id: id, locator: locator(id), createdAt: Date(), started: started)
+        let b = ProcessIdentity.session(id: cleared, locator: locator(cleared), createdAt: Date(), started: started)
+        let identity = ScriptedIdentity([a, b, b, a, b])
+        let model = model(identity, events: [.directoryEstablished("/p"), .agentProcess(pid: 4242)])
+        var refuse = true
+        var opens: [String] = []
+        model.openedHandler = { open in
+            opens.append(open.id)
+            return open.id == self.cleared && refuse ? .refused(.agent(.claude)) : .joined
+        }
+        let tab = model.newSession(agent: .antigravity, project: ProjectKey(host: .local, path: "/p"))
+        await settle { identity.asked.count >= 4 }
+        refuse = false
+        await settle { tab.sessionID == self.cleared }
+        XCTAssertEqual(tab.sessionID, cleared)
+        XCTAssertEqual(opens, [id, cleared, cleared], "asked once while it stayed loaded, and again after it came back")
+    }
+
+    func testAnotherTabShowingTheConversationDeclinesIt() async {
+        let identity = ScriptedIdentity([.session(id: id, locator: locator(id), createdAt: Date(), started: started)])
+        let model = model(identity, events: [.directoryEstablished("/p"), .agentProcess(pid: 4242)])
+        var opens: [String] = []
+        model.openedHandler = { opens.append($0.id); return .joined }
+        let tab = model.newSession(agent: .antigravity, project: ProjectKey(host: .local, path: "/p"))
+        await settle { tab.sessionID == self.id }
+        XCTAssertTrue(model.resume(ResumeRequest(host: .local, agent: .antigravity, id: cleared, locator: nil,
+                                                 title: "other", launchDirectory: "/p")))
+        let joinedBefore = opens.count
+        XCTAssertEqual(model.follow(sessionID: cleared, for: tab.id, locator: locator(cleared), via: .opened), .declined)
+        XCTAssertEqual(tab.sessionID, id, "two tabs never show one conversation")
+        XCTAssertEqual(opens.count, joinedBefore, "nothing joined for it")
+    }
+
+    func testNothingMovesOnceQuittingStarts() async {
+        let identity = ScriptedIdentity([.session(id: id, locator: locator(id), createdAt: Date(), started: started)])
+        let model = model(identity, events: [.directoryEstablished("/p"), .agentProcess(pid: 4242)])
+        model.openedHandler = { _ in .joined }
+        let tab = model.newSession(agent: .antigravity, project: ProjectKey(host: .local, path: "/p"))
+        await settle { tab.sessionID == self.id }
+        model.prepareForQuit()
+        XCTAssertNil(model.follow(sessionID: cleared, for: tab.id, locator: locator(cleared), via: .created))
+        XCTAssertEqual(tab.sessionID, id, "the tab set is frozen once quitting starts")
+    }
+
+    func testARefusedConversationIsNotFollowedOrAskedAboutAgain() async {
+        let identity = ScriptedIdentity([.session(id: id, locator: locator(id), createdAt: Date(), started: started),
+                                         .session(id: cleared, locator: locator(cleared), createdAt: Date(), started: started),
+                                         .session(id: cleared, locator: locator(cleared), createdAt: Date(), started: started)])
+        let model = model(identity, events: [.directoryEstablished("/p"), .agentProcess(pid: 4242)])
+        var opens: [SessionOpen] = []
+        model.openedHandler = { open in
+            opens.append(open)
+            return open.id == self.cleared ? .refused(.agent(.claude)) : .joined
+        }
+        let tab = model.newSession(agent: .antigravity, project: ProjectKey(host: .local, path: "/p"))
+        await settle { identity.asked.count >= 4 }
+        XCTAssertEqual(tab.sessionID, id, "another agent's id on this host: the tab stays where it was")
+        XCTAssertEqual(opens.map(\.id), [id, cleared], "declined once, not joined again while it stays loaded")
+    }
+
+    func testAFailedWriteIsTriedAgainBeforeTheTabMoves() async {
+        let identity = ScriptedIdentity([.session(id: id, locator: locator(id), createdAt: Date(), started: started),
+                                         .session(id: cleared, locator: locator(cleared), createdAt: Date(), started: started),
+                                         .session(id: cleared, locator: locator(cleared), createdAt: Date(), started: started)])
+        let model = model(identity, events: [.directoryEstablished("/p"), .agentProcess(pid: 4242)])
+        var attempts = 0
+        model.openedHandler = { open in
+            guard open.id == self.cleared else { return .joined }
+            attempts += 1
+            return attempts == 1 ? .failed(CocoaError(.fileWriteUnknown)) : .joined
+        }
+        let tab = model.newSession(agent: .antigravity, project: ProjectKey(host: .local, path: "/p"))
+        await settle { tab.sessionID == self.cleared }
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(tab.sessionID, cleared)
     }
 }
