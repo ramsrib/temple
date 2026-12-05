@@ -458,6 +458,7 @@ private struct ProjectSwitcher: View {
             }
             .padding(6)
             .frame(width: 268)
+            .popoverTheme()
             // The popover holds the window's first responder while it is up, and
             // AppKit does not hand it back on dismissal — so focusing the new
             // project's terminal has to wait until the popover is actually gone,

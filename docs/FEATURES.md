@@ -1003,7 +1003,10 @@ automatic resolution, with the reason anything was skipped, is logged at
 notice level under `com.sriramb.temple.app`, category `launch`. Settings shows
 the same reasons beside "Also found".
 
-System theme follows macOS live. Light and Dark override it. The embedded
+System theme follows macOS live. Light and Dark override it, popovers
+included (the usage card, the project switcher): with an override they
+draw on an opaque window background, since the system's popover glass
+takes its tint from macOS, not Temple. The embedded
 terminal follows the resolved appearance with Temple-owned Adwaita / Adwaita
 Dark palettes and never reads or modifies the user's Ghostty configuration.
 

@@ -672,6 +672,7 @@ struct ShowOutputLink: View {
             .foregroundStyle(.primary)
             .popover(isPresented: $presented, arrowEdge: .bottom) {
                 OutputPopover(title: title, output: output)
+                    .popoverTheme()
             }
     }
 }

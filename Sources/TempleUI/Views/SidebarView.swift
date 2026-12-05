@@ -518,6 +518,7 @@ private struct UsageMeterView: View {
             }
             .popover(isPresented: $showingCard, arrowEdge: .bottom) {
                 UsageCard(usage: usage)
+                    .popoverTheme()
             }
         }
     }
