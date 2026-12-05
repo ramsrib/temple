@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// Files dropped or pasted onto a tab on a host: "Copying … to <host>…"
-/// while they go, or why they didn't. Floats over the terminal's top-right
+/// while they go, or why they didn't. On any tab, an image that couldn't
+/// be saved to a file says so here too. Floats over the terminal's top-right
 /// corner like the find bar, so the terminal keeps its size (a band would
 /// resize the agent's screen twice for a copy that takes a second).
 struct FileCopyNote: View {
@@ -21,19 +22,9 @@ struct FileCopyNote: View {
                     .truncationMode(.middle)
                     .frame(maxWidth: 420, alignment: .leading)
             case .failed(let reason):
-                Image(systemName: "exclamationmark.circle")
-                    .foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(RemoteCopy.copyFailed(status.names.first ?? "", of: status.total, to: host))
-                    Text(reason)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                }
-                .frame(maxWidth: 360, alignment: .leading)
-                Button(RemoteCopy.copyFailedDismiss, action: dismiss)
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                failure(RemoteCopy.copyFailed(status.names.first ?? "", of: status.total, to: host), reason)
+            case .imageNotSaved(let error):
+                failure(RemoteCopy.imageNotSaved, error)
             }
         }
         .font(.system(size: 12))
@@ -44,5 +35,22 @@ struct FileCopyNote: View {
         .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
         .frame(maxWidth: 520, alignment: .trailing)
         .padding(10)
+    }
+
+    @ViewBuilder
+    private func failure(_ headline: String, _ reason: String) -> some View {
+        Image(systemName: "exclamationmark.circle")
+            .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 3) {
+            Text(headline)
+            Text(reason)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+        }
+        .frame(maxWidth: 360, alignment: .leading)
+        Button(RemoteCopy.copyFailedDismiss, action: dismiss)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
     }
 }

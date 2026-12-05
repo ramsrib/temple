@@ -100,7 +100,8 @@ public final class SessionTab: ObservableObject, Identifiable {
     /// before their paths are typed.
     @Published public var fileCopy: FileCopyStatus?
     /// Copies that failed, oldest first, each shown until the person
-    /// dismisses it (a later drop or failure does not hide it).
+    /// dismisses it (a later drop or failure does not hide it). On any
+    /// tab, an image that couldn't be saved to a file goes here too.
     @Published public var fileCopyFailures: [FileCopyStatus] = []
     /// The user has sent this tab's agent something (Return). A new tab
     /// closed before that started no conversation.
@@ -258,6 +259,10 @@ public struct FileCopyStatus: Equatable, Identifiable {
         case copying
         /// Nothing was typed; why, in the host's or ssh's words.
         case failed(String)
+        /// An image with no file of its own couldn't be written to one on
+        /// this Mac (any tab, local too): nothing was typed; the system's
+        /// error.
+        case imageNotSaved(String)
     }
     public let id = UUID()
     /// Copying: every file of the drop. Failed: the one that failed.

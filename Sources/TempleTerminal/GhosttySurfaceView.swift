@@ -31,6 +31,10 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
     /// or an image): the paths to type, or nil to type nothing. Unset, their
     /// paths here.
     var onFiles: (@MainActor ([URL]) async -> [String]?)?
+    /// An image with no file of its own (a ⌘V of a screenshot, a drag
+    /// from a browser) couldn't be written to one, so nothing was typed:
+    /// the error, for the tab to say.
+    var onImageNotSaved: ((String) -> Void)?
     /// Reports the child exit code (once).
     var onChildExited: ((Int32) -> Void)?
     /// libghostty asks the host to close the surface (e.g. process gone).
@@ -776,10 +780,20 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
         case .text(let text):
             // After any handoff still copying: drops land in the order made.
             enqueue { _ in text }
+        case .imageNotSaved(let error):
+            reportImageNotSaved(error)
+            return false
         case nil:
             return false
         }
         return true
+    }
+
+    /// Nothing was typed for an image that couldn't be written to a file:
+    /// a beep now, and the tab says why.
+    func reportImageNotSaved(_ error: String) {
+        NSSound.beep()
+        onImageNotSaved?(error)
     }
 
     /// What a drop hands the terminal.
@@ -789,6 +803,9 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
         case files([URL])
         /// Typed as it is.
         case text(String)
+        /// Only an image, and it couldn't be written to a file: nothing is
+        /// typed (the error).
+        case imageNotSaved(String)
     }
 
     static func droppedContent(from pasteboard: NSPasteboard) -> Dropped? {
@@ -801,13 +818,19 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
         // An image dragged out of a browser or Preview carries pixels, not a path.
         // Nothing downstream can read pixels off a pasteboard, so spill it to a
         // file and hand over that instead.
-        if let file = spillImageToFile(from: pasteboard) { return .files([file]) }
+        var unsaved: String?
+        switch spillImageToFile(from: pasteboard) {
+        case .file(let file): return .files([file])
+        case .failed(let error): unsaved = error
+        case .none: break
+        }
         // A web URL is quoted (its ?query&args would otherwise reach the shell).
         if let urls = pasteboard.readObjects(forClasses: [NSURL.self]) as? [URL], let url = urls.first {
             return .text(ShellQuoting.quote(url.absoluteString))
         }
         // Plain text is left exactly as-is: it may be a command meant to be run.
-        return pasteboard.string(forType: .string).map(Dropped.text)
+        if let text = pasteboard.string(forType: .string) { return .text(text) }
+        return unsaved.map(Dropped.imageNotSaved)
     }
 
     /// The text a drop types on this Mac (no handoff).
@@ -815,7 +838,7 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
         switch droppedContent(from: pasteboard) {
         case .files(let urls): typed(urls.map { $0.isFileURL ? $0.path : $0.absoluteString })
         case .text(let text): text
-        case nil: nil
+        case .imageNotSaved, nil: nil
         }
     }
 
@@ -826,10 +849,26 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
     /// (`isHandlingKey`): a program reading the clipboard (OSC 52) never
     /// starts a copy or gets a path.
     static func pastedFiles(from pasteboard: NSPasteboard) -> [URL]? {
+        if case .files(let files)? = pasted(from: pasteboard) { return files }
+        return nil
+    }
+
+    /// What a ⌘V hands over instead of text, as `pastedFiles` says, or
+    /// that its image couldn't be written to a file (nothing is pasted).
+    enum Pasted: Equatable {
+        case files([URL])
+        case imageNotSaved(String)
+    }
+
+    static func pasted(from pasteboard: NSPasteboard) -> Pasted? {
         let text = pasteboard.string(forType: .string) ?? ""
-        if let files = fileURLs(on: pasteboard), text.isEmpty || isNames(text, of: files) { return files }
+        if let files = fileURLs(on: pasteboard), text.isEmpty || isNames(text, of: files) { return .files(files) }
         guard text.isEmpty else { return nil }
-        return spillImageToFile(from: pasteboard).map { [$0] }
+        switch spillImageToFile(from: pasteboard) {
+        case .file(let file): return .files([file])
+        case .failed(let error): return .imageNotSaved(error)
+        case .none: return nil
+        }
     }
 
     /// Finder's text for copied files: their names, one per line. Any
@@ -913,31 +952,44 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
         }
     }
 
-    /// Write image data to a temp file (`image.png`); returns its URL.
-    private static func spillImageToFile(from pasteboard: NSPasteboard) -> URL? {
+    /// An image on a pasteboard, written to a file of its own.
+    enum SpilledImage: Equatable {
+        /// No image there.
+        case none
+        case file(URL)
+        /// There was one, and it couldn't be written (this Mac's disk full,
+        /// say): the error, as the system put it.
+        case failed(String)
+    }
+
+    /// Where images are written; a test points it somewhere unwritable.
+    static var spillRoot: () -> URL = { FileManager.default.temporaryDirectory }
+
+    /// Write image data to a temp file (`image.png`).
+    static func spillImageToFile(from pasteboard: NSPasteboard) -> SpilledImage {
         let png: Data?
         if let data = pasteboard.data(forType: .png) {
             png = data
         } else if let tiff = pasteboard.data(forType: .tiff) {
             png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
         } else {
-            png = nil
+            return .none
         }
-        guard let png else { return nil }
+        guard let png else { return .failed("The image on the clipboard couldn't be converted to PNG.") }
 
         // A folder of its own, so the file can be called what it is: a tab
         // copying it to another machine shows its name.
         do {
-            let directory = FileManager.default.temporaryDirectory
+            let directory = spillRoot()
                 .appendingPathComponent("Temple/\(TerminalHandoff.spilledImagesFolder)/\(UUID().uuidString)",
                                         isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let file = directory.appendingPathComponent("image.png")
             try png.write(to: file)
-            return file
+            return .file(file)
         } catch {
             GhosttyApp.logger.error("dropped image could not be written: \(String(describing: error), privacy: .public)")
-            return nil
+            return .failed(error.localizedDescription)
         }
     }
 

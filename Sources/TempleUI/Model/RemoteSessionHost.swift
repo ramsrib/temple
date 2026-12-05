@@ -1004,6 +1004,10 @@ public enum RemoteCopy {
 
     public static let copyFailedDismiss = "OK"
 
+    /// A pasted or dropped image (no file of its own) couldn't be saved to
+    /// a file on this Mac, on any tab: nothing was added to the prompt.
+    public static let imageNotSaved = "Couldn't save the image to a file on this Mac, so nothing was added to your prompt."
+
     /// An image with no file of its own (a screenshot on the clipboard, an
     /// image dragged from a browser): Temple's name for it is not the
     /// person's.

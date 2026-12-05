@@ -129,6 +129,10 @@ public protocol TerminalSurfaceDelegate: AnyObject {
     /// order, or nil to type nothing (the delegate has said why). A tab on
     /// another machine copies them there first. Default: their paths here.
     func surface(_ surface: TerminalSurface, pathsToType files: [URL]) async -> [String]?
+    /// An image with no file of its own (a ⌘V of a screenshot, a drag from
+    /// a browser) couldn't be written to one, so nothing was typed; the
+    /// system's error.
+    func surface(_ surface: TerminalSurface, couldNotSaveImage error: String)
 
     // Search, as seen from the terminal's side. All default to no-ops.
     /// The terminal itself asked for a search (a keybind inside it, e.g. ⌘E
@@ -147,6 +151,7 @@ public extension TerminalSurfaceDelegate {
     func surface(_ surface: TerminalSurface, didUpdateStandInTitle title: String) {}
     func surfaceDidReceiveInput(_ surface: TerminalSurface) {}
     func surface(_ surface: TerminalSurface, pathsToType files: [URL]) async -> [String]? { files.map(\.path) }
+    func surface(_ surface: TerminalSurface, couldNotSaveImage error: String) {}
     func surface(_ surface: TerminalSurface, didStartSearch needle: String?) {}
     func surfaceDidEndSearch(_ surface: TerminalSurface) {}
     func surface(_ surface: TerminalSurface, didUpdateSearchTotal total: Int?) {}

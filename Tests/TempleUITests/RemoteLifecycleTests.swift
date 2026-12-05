@@ -644,6 +644,12 @@ final class RemoteLifecycleTests: XCTestCase {
         XCTAssertEqual(typed, ["/Users/me/shot one.png"])
         XCTAssertTrue(remote.copies.isEmpty)
         XCTAssertNil(tab.fileCopy)
+
+        // An image that couldn't be written to a file says so on the tab,
+        // until dismissed (Mentes 5153534b).
+        surface.simulateImageNotSaved("The disk is full.")
+        XCTAssertEqual(tab.fileCopyFailures.map(\.state), [.imageNotSaved("The disk is full.")])
+        XCTAssertEqual(tab.fileCopyFailures.map(\.names), [["the image"]])
     }
 
     // MARK: Open

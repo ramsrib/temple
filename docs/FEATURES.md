@@ -308,7 +308,9 @@ the terminal; there is no bottom composer and no intervening shell.
   `⌘V` does the same for what has no text of its own: an image on the clipboard
   (a screenshot taken with `⌘⌃⇧4`) is written to a file and its path pasted, and
   a file copied in Finder pastes as its path. Clipboard text pastes as before.
-  Drops land in the order you made them.
+  If the image can't be written to a file (this Mac's disk is full), Temple
+  beeps, types nothing, and a note over the terminal says so until you click
+  **OK**. Drops land in the order you made them.
   On a tab on a host, the files are copied there first (below).
 - Each session chip shows its agent, title, activity dot, and close control.
   Double-clicking a chip renames the session in place: Enter commits, Esc
@@ -481,7 +483,10 @@ it. What follows appears for an enabled host only.
   shows over the terminal's top-right corner while it goes (a pasted screenshot is
   "the image"). If a copy fails, nothing is typed (not even the other files of that
   drop) and a note names the file, why, and what to do, until you click **OK**.
-  Folders, and files over 100 MB, are not copied.
+  Folders, and files over 100 MB, are not copied. A file on a disk or server
+  that stops responding (a network share gone away) fails after 10 seconds
+  without a byte, so it doesn't hold up the tab's later drops; a slow share
+  that keeps answering is copied whole.
   The host clears its temporary folder as it always does; Temple deletes
   nothing there ([ADR-045](./DECISIONS.md#adr-045--files-dropped-on-a-tab-on-a-host-are-copied-there-first)).
 - **It keeps running.** The agent runs inside a hidden tmux server of

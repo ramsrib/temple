@@ -1623,6 +1623,13 @@ extension OpenSessionsModel: TerminalSurfaceDelegate {
         return await remoteTabs.copyFiles(files, for: tab, surface: surface)
     }
 
+    /// An image pasted or dropped couldn't be written to a file on this
+    /// Mac: nothing was typed, and the tab says so until dismissed.
+    public func surface(_ surface: TerminalSurface, couldNotSaveImage error: String) {
+        guard !isQuitting, let tab = tab(for: surface) else { return }
+        tab.fileCopyFailures.append(FileCopyStatus(names: [RemoteCopy.pastedImage], state: .imageNotSaved(error)))
+    }
+
     public func surface(_ surface: TerminalSurface, didUpdateTitle title: String) {
         guard !isQuitting, let tab = tab(for: surface) else { return }
         titleChanged(tab, raw: title, shown: true)

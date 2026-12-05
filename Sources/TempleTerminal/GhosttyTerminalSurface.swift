@@ -60,6 +60,10 @@ public final class GhosttyTerminalSurface: TerminalSurface {
             guard let delegate = self.delegate else { return files.map(\.path) }
             return await delegate.surface(self, pathsToType: files)
         }
+        ghosttyView.onImageNotSaved = { [weak self] error in
+            guard let self else { return }
+            self.delegate?.surface(self, couldNotSaveImage: error)
+        }
         ghosttyView.onChildExited = { [weak self] code in
             self?.markExited(status: code)
         }

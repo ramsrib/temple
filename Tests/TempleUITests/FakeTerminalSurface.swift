@@ -110,6 +110,8 @@ final class FakeTerminalSurface: TerminalSurface {
         guard let delegate else { return files.map(\.path) }
         return await delegate.surface(self, pathsToType: files)
     }
+    /// An image pasted or dropped that couldn't be written to a file.
+    func simulateImageNotSaved(_ error: String) { delegate?.surface(self, couldNotSaveImage: error) }
     func simulateSearchStarted(needle: String?) { delegate?.surface(self, didStartSearch: needle) }
     func simulateSearchEnded() { delegate?.surfaceDidEndSearch(self) }
     func simulateSearchTotal(_ total: Int?) { delegate?.surface(self, didUpdateSearchTotal: total) }

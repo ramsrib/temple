@@ -222,6 +222,44 @@ final class GhosttyRuntimeTests: XCTestCase {
         XCTAssertNil(GhosttySurfaceView.pastedFiles(from: pasteboard))
     }
 
+    // An image that can't be written to a file (this Mac's disk full) is
+    // said, not dropped silently (Mentes 5153534b): a ⌘V reports it, and a
+    // drop with nothing else to type does too; a drop that also carries a
+    // link still types the link, as before.
+    @MainActor
+    func testAnImageThatCantBeSavedIsReportedNotSilentlyDropped() throws {
+        let image = NSImage(size: NSSize(width: 2, height: 2))
+        image.lockFocus()
+        NSColor.blue.drawSwatch(in: NSRect(x: 0, y: 0, width: 2, height: 2))
+        image.unlockFocus()
+        let blocker = FileManager.default.temporaryDirectory.appendingPathComponent("temple-spill-\(UUID().uuidString)")
+        try Data().write(to: blocker)   // a file where the folder would go
+        defer { try? FileManager.default.removeItem(at: blocker) }
+        let saved = GhosttySurfaceView.spillRoot
+        GhosttySurfaceView.spillRoot = { blocker }
+        defer { GhosttySurfaceView.spillRoot = saved }
+
+        let pasteboard = NSPasteboard(name: .init("temple-test-\(UUID().uuidString)"))
+        pasteboard.clearContents()
+        try XCTSkipUnless(pasteboard.setData(image.tiffRepresentation, forType: .tiff),
+                          "Pasteboard service unavailable in this execution environment")
+        guard case .imageNotSaved(let error)? = GhosttySurfaceView.pasted(from: pasteboard) else {
+            return XCTFail("\(String(describing: GhosttySurfaceView.pasted(from: pasteboard)))")
+        }
+        XCTAssertFalse(error.isEmpty)
+        XCTAssertNil(GhosttySurfaceView.pastedFiles(from: pasteboard), "no file to hand over")
+        guard case .imageNotSaved? = GhosttySurfaceView.droppedContent(from: pasteboard) else {
+            return XCTFail("a drop of only the image says so")
+        }
+        XCTAssertNil(GhosttySurfaceView.droppedText(from: pasteboard))
+
+        pasteboard.clearContents()
+        pasteboard.writeObjects([URL(string: "https://example.com/cat.png")! as NSURL])
+        pasteboard.setData(image.tiffRepresentation, forType: .tiff)
+        XCTAssertEqual(GhosttySurfaceView.droppedContent(from: pasteboard), .text("https://example.com/cat.png"),
+                       "an image dragged from a browser still types its link")
+    }
+
     // A file copied in Finder pastes as its path (Finder's text is only its
     // name), as Ghostty's own app does.
     @MainActor

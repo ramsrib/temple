@@ -370,9 +370,12 @@ public final class GhosttyApp {
             // binding that went unperformed would be, under kitty's
             // keyboard protocol).
             if location == GHOSTTY_CLIPBOARD_STANDARD, view.isHandlingKey,
-               let files = GhosttySurfaceView.pastedFiles(from: GhosttySurfaceView.clipboard()) {
+               let pasted = GhosttySurfaceView.pasted(from: GhosttySurfaceView.clipboard()) {
                 view.deliverClipboard("", state: state, confirmed: false)
-                view.handOff(files)
+                switch pasted {
+                case .files(let files): view.handOff(files)
+                case .imageNotSaved(let error): view.reportImageNotSaved(error)
+                }
                 return true
             }
             guard let str = GhosttySurfaceView.clipboard().string(forType: .string), !str.isEmpty else {
