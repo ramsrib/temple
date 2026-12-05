@@ -1,19 +1,31 @@
 # Temple
 
-An IDE for your Claude Code and Codex agents. Temple organizes your sessions by
-project and keeps them all a click away, so you stop hunting through terminal
-tabs to find the work you were doing.
+An IDE for your Claude Code, Codex and Antigravity agents. Temple starts your
+agent sessions in its own terminal tabs, organizes them by project and keeps
+them all a click away, so you stop hunting through terminal tabs to find the
+work you were doing.
 
-- Switch between sessions across projects without losing your place.
-- Search every session you have run.
-- Navigate with the keyboard.
+- Switch between sessions across projects without losing your place: ⌃⇥
+  cycles through the tabs you last visited, ⌘P through your projects, and ⌘K
+  jumps to any session by name.
+- Browse every session you have run, by day, including ones you ran outside
+  Temple, in History (⌘Y).
 - Work in a full terminal, not a transcript.
 - Pick up where you left off. Temple reopens the sessions you had open.
 - See which agents are working and which are waiting on you.
+- Restart an agent in its own tab, to pick up a new login or changed agent
+  settings, without losing the conversation.
 - Run sessions on another machine you reach with ssh, in tabs like local ones.
+  They keep running there in tmux when you quit Temple, and dragging a file
+  onto the tab copies it to that machine.
+- See how much of your Claude, Codex and Antigravity (Gemini) plans you have
+  used, at the bottom of the sidebar.
+- Drive it all from the `temple` command line.
 
-Nothing goes to a server of Temple's. Sessions run on your Mac, or on a host
-you add, over your own ssh. Temple never edits your files, runs git, or changes
+Temple has no server. Sessions run on your Mac, or on a host you add over your
+own ssh. Beyond those hosts, Temple contacts only Anthropic, with your own
+login, for Claude's usage figures; Codex's come from its logs on your Mac and
+Antigravity's from `agy usage`. It never edits your files, runs git, or changes
 your session history.
 
 ![Temple](assets/screenshot.png)
@@ -34,10 +46,11 @@ To update:
 brew upgrade --cask temple
 ```
 
-**Requirements:** macOS 14+ on Apple Silicon, with
-[Claude Code](https://claude.com/claude-code) and/or
-[Codex](https://github.com/openai/codex) installed. Temple auto-detects both
-(paths configurable in Settings).
+**Requirements:** macOS 14+ on Apple Silicon, with at least one of
+[Claude Code](https://claude.com/claude-code),
+[Codex](https://github.com/openai/codex) and Antigravity's CLI (`agy`)
+installed. Temple finds them on your PATH (paths configurable in Settings).
+A host you add needs the agent and tmux.
 
 ## Command line
 
