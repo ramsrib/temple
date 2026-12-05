@@ -122,7 +122,9 @@ final class RemoteExecTests: XCTestCase {
             do { _ = try await task.value; XCTFail("cancelled at \(stage)") } catch is CancellationError {}
             XCTAssertEqual(RemoteProcessCounter.launches, launches, "\(stage): nothing started")
             try await Task.sleep(for: .milliseconds(200))
-            XCTAssertEqual(openDescriptors(), before, "\(stage): every descriptor closed")
+            // At most as many: a leak only adds, and in a full run an
+            // earlier test's leftover work may close one of its own meanwhile.
+            XCTAssertLessThanOrEqual(openDescriptors(), before, "\(stage): every descriptor closed")
         }
     }
 
