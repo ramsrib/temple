@@ -8,14 +8,14 @@
 #   Scripts/fetch-engine.sh --from FILE     install a ghostty-engine.tar.gz
 #                                           already on disk
 #
-# Why: zig 0.15 cannot link against any macOS 26+ SDK (they list only arm64e;
-# docs/BUILDING-GHOSTTY.md, gotcha 1), so a current Mac cannot run
-# build-ghostty.sh from scratch. The workflow's engine job builds on the
-# macos-15 image, which still can, and every run of the workflow — a plain
-# `gh workflow run release -R ramsrib/temple`, build only, is enough — uploads
-# that engine as an artifact named for its stamp (ADR-026). This finds the one
-# whose stamp is this checkout's, and checks the stamp inside it again before
-# anything in Vendor/ is replaced.
+# Why: building the engine takes ten minutes or more of every core, and every
+# run of the workflow (a plain build-only run included) already uploads the one
+# it built. Through Ghostty v1.3.1 this was also the only way to get one: zig
+# 0.15 couldn't link against any macOS 26+ SDK. Since v1.4.0 (zig 0.17) a Mac
+# with Xcode's Metal toolchain builds it too (Scripts/build-ghostty.sh); this
+# stays the fast path. The artifact is named for its stamp (ADR-026): this
+# finds the one whose stamp is this checkout's, and checks the stamp inside it
+# again before anything in Vendor/ is replaced.
 #
 # Installs Vendor/GhosttyKit.xcframework and Vendor/ghostty/zig-out/share/
 # {ghostty,terminfo}: what `swift build`, the tests and build-app.sh use.

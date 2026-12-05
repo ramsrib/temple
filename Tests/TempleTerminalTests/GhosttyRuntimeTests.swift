@@ -73,6 +73,18 @@ final class GhosttyRuntimeTests: XCTestCase {
         XCTAssertTrue(written.contains("font-size = 17"))
         XCTAssertTrue(written.contains("macos-option-as-alt = left"),
                       "the agents' ⌥ shortcuts need the left ⌥ as Meta (ADR-037)")
+        XCTAssertTrue(written.contains("copy-on-select = clipboard"),
+                      "select-to-copy, as before Ghostty 1.4 changed its macOS default to none")
+        // Every key Temple writes is one this libghostty knows: an upgrade
+        // that renames or drops one fails here instead of being ignored.
+        let cfg = try XCTUnwrap(ghostty_config_new())
+        defer { ghostty_config_free(cfg) }
+        state.appendingPathComponent("ghostty.conf").path.withCString { ghostty_config_load_file(cfg, $0) }
+        ghostty_config_finalize(cfg)
+        let problems = (0..<ghostty_config_diagnostics_count(cfg)).map {
+            String(cString: ghostty_config_get_diagnostic(cfg, $0).message)
+        }
+        XCTAssertEqual(problems, [], "Temple's ghostty.conf loads cleanly")
         XCTAssertFalse(written.contains("cursor-click-to-move"),
                        "libghostty's own prompt-click behaviour, app-wide, as before remote")
     }

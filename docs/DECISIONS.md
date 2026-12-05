@@ -990,6 +990,13 @@ thing that vouches for an engine, wherever it was built. Installing Xcode
 breaks again when the image that has it retires, where the workflow is
 pinned in one place.
 
+**Amended 2026-12-04: the series is empty and a Mac builds again.** Ghostty
+v1.4.0 carries `14d9e600ac` and the GPU release (`releaseGpuResources`) left
+out above, and its Zig 0.17 links against the current SDK, so patch 0001,
+the SDK and libtool shims and the `macos-15` engine job are gone (ADR-051).
+The patch mechanism and the stamp stay for the next backport;
+`fetch-engine.sh` stays as the fast path.
+
 ## ADR-027 — Temple indexes only its own sessions, and hears about them through FSEvents
 **Date:** 2026-10-02 · **Status:** Accepted; the launch cache and per-write parsing are superseded by ADR-029
 
@@ -3615,3 +3622,83 @@ open names the conversation loaded, and it moves to the new id's
   a claim is a change to the remote store's rules, which several Temples
   may share, and is left for its own decision. Until then a host's
   Antigravity tab keeps ADR-043's limitation.
+
+## ADR-051 — Ghostty v1.4.0, and what Temple changed for it
+
+**Date:** 2026-12-04 · **Status:** Accepted
+
+Temple pinned Ghostty v1.3.1 with one backported patch (ADR-026), and no Mac
+could build that engine any more. v1.4.0 (2026-10-27) carries the patch,
+builds with Zig 0.17.0 against the current SDK, and changes the embedding
+API and some defaults. Mentes 0d183379.
+
+**Workarounds removed.**
+
+- Patch 0001 (upstream `14d9e600ac`): in the tag. v1.4.0 also stops the
+  display link while a surface is hidden or idle and releases a hidden
+  surface's GPU resources, the follow-up ADR-026 left out.
+- The `xcrun` SDK shim and the `libtool` re-pack shim in `build-ghostty.sh`
+  (Zig 0.15's arm64e and archive-alignment failures), and the workflow's
+  `macos-15` engine job with its Xcode 16.4 SDK. The engine job now runs on
+  the app's `xcode-27` runner and Xcode. The one new prerequisite is Xcode's
+  Metal toolchain, which the script checks for.
+
+**Kept, deliberately.** Focus is still reported as unfocused while a tab's
+window is covered (`GhosttySurfaceView.syncRendererState`). v1.4.0 no
+longer needs it for CPU, but with focus reporting on, agents read it to
+decide whether to notify.
+
+**Adapted to the API and defaults.**
+
+- **The clipboard read API.** A read now names the MIME types it wants and
+  returns a result (started, unavailable, unsupported); a confirmation
+  passes typed contents with a length. Temple serves `text/plain` on the
+  standard clipboard only, reads data by its length (it is not
+  NUL-terminated), and keeps ⌘V of an image or a file as a handoff.
+- **A program's clipboard read is denied.** Since the first scaffold, the
+  confirm callback auto-confirmed every read, so any program in a tab, or
+  any output it printed, could read the Mac clipboard with OSC 52 without
+  anyone being asked. Now only the person's own paste (one paste protection
+  stopped) is confirmed; OSC 52, kitty and listing reads are denied through
+  `ghostty_surface_deny_clipboard_request`, which answers OSC 52 with empty
+  contents so the program is not left waiting, an empty clipboard
+  included (the read is answered with no text, so it still reaches the
+  denial). Writes are unchanged (`clipboard-write = allow`: a host's tmux
+  copies this way), under any of the names libghostty takes for plain text
+  (`text/plain;charset=utf-8`, `UTF8_STRING`, …), not only `text/plain`.
+  One read passes without Temple's say, by the kitty protocol's design: in
+  its paste mode, the person's ⌘V sends the program a paste event carrying
+  a one-time password, and the read that follows with it is that paste.
+  Temple never grants more (`remember` is always false). A program that
+  held the password and read later would get what was copied by then;
+  kitty itself behaves the same, and the password is good for one read.
+  A listing (that paste mode asking what the clipboard holds) names text
+  only when there is some, and never takes the ⌘V file handoff, which
+  would type the path beside the paste event.
+- **`copy-on-select = clipboard` is pinned.** v1.4.0 made the macOS default
+  `none`. Under v1.3.1 the default (`true`) fell back to the standard
+  clipboard, since Temple has no selection clipboard, so selecting copied;
+  pinned so it still does.
+- **Input methods,** ported from upstream's macOS app: a lone control
+  character while composing (the Return or Esc that ends a composition) is
+  the input method's and is not sent (`a43cc02eb`); text an input method
+  commits outside a key press (IME, dictation, the emoji picker) is sent as
+  typed text, not pasted (`ecbeb60ca`), whole, as upstream sends it: the
+  key-text filter would drop dictation's "\nnext paragraph". Drops still
+  paste (`550151882`).
+- `GhosttyRuntimeTests` now loads Temple's generated `ghostty.conf` and
+  fails on any diagnostic, so a renamed or dropped key in a later bump is a
+  test failure, not a silently ignored line.
+
+**Considered, not taken.**
+
+- `ghostty_surface_foreground_pid` in place of Temple's own agent pid
+  (Restart, ADR-049). It reports the terminal's foreground process group,
+  which is the agent only while nothing else is in the foreground; Temple's
+  launch wrapper knows the agent's pid exactly.
+- OSC 7501 agent status, the protocol Claude Code reports through. Now that
+  the engine can carry it, it is its own decision: Mentes 4f6f0224.
+
+Unchanged and accepted: scrollback defaults to 50 MB per surface, compressed
+(it was 10 MB); Temple sets no limit of its own.
+

@@ -95,7 +95,7 @@ let package = Package(
         .binaryTarget(name: "GhosttyKit", path: "Vendor/GhosttyKit.xcframework"),
 
         // Production TerminalSurface backed by libghostty.
-        // The linker settings satisfy libghostty-fat.a's system dependencies
+        // The linker settings satisfy libghostty-internal.a's system dependencies
         // (C++ deps like harfbuzz/glslang; TIS keyboard APIs live in Carbon).
         .target(
             name: "TempleTerminal",

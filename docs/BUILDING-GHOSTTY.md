@@ -8,8 +8,8 @@ embeddable artifact is produced and consumed.
 
 | Thing | Version | Source of truth |
 |---|---|---|
-| Ghostty | **v1.3.1** | `Scripts/build-ghostty.sh` (`GHOSTTY_TAG`) |
-| Zig | **0.15.2** | `Scripts/build-ghostty.sh` (`ZIG_VERSION`); matches ghostty's `build.zig.zon` `minimum_zig_version` |
+| Ghostty | **v1.4.0** | `Scripts/build-ghostty.sh` (`GHOSTTY_TAG`) |
+| Zig | **0.17.0** | `Scripts/build-ghostty.sh` (`ZIG_VERSION`); matches ghostty's `build.zig.zon` `minimum_zig_version` |
 
 ## One command, from a clean checkout
 
@@ -17,8 +17,16 @@ embeddable artifact is produced and consumed.
 ./Scripts/build-ghostty.sh
 ```
 
-On a current Mac that cannot build it (no macOS 15 SDK, gotcha 1), install
-the engine the release workflow built instead:
+It needs Xcode's Metal toolchain, an optional component since Xcode 26; the
+script stops and says so when it is missing. Install it once (no sudo, about
+800 MB):
+
+```sh
+xcodebuild -downloadComponent MetalToolchain
+```
+
+The faster way, when the release workflow has already built this checkout's
+engine, is to install that one:
 
 ```sh
 ./Scripts/fetch-engine.sh    # newest engine from a run on main with this checkout's stamp
@@ -36,7 +44,7 @@ This is reproducible and self-provisioning. It:
 1. Clones `ghostty-org/ghostty` at the pinned tag into `Vendor/ghostty`
    (git-ignored) if not already present.
 2. Ensures the pinned Zig is available: uses `zig` on `PATH` if it already
-   matches `0.15.2`, else `~/.local/zig-<ver>/zig`, downloading the tarball from
+   matches `0.17.0`, else `~/.local/zig-<ver>/zig`, downloading the tarball from
    ziglang.org into `~/.local/` if missing. No sudo, no Homebrew (brew's zig
    drifts).
 3. Runs `zig build -Demit-xcframework` and copies the result to
@@ -61,64 +69,25 @@ GHOSTTY_XCFRAMEWORK_TARGET=native ./Scripts/build-ghostty.sh
 
 The artifact *shape* is identical either way, so nothing downstream changes.
 
-## Toolchain gotchas on macOS 26 (Tahoe) / Xcode 26
+## Toolchain notes
 
-Three things bite a clean build on current macOS. The script works around
-all three, but two need something installed by hand first: a macOS 15 SDK
-(1) and the Metal Toolchain (2). Documented here so the failure modes are
-recognizable.
-
-1. **arm64e-only SDK.** The macOS 26 SDK's `libSystem.B.tbd` lists only
-   `arm64e-macos` (and x86_64), not plain `arm64-macos`. Zig 0.15.2 compiles for
-   `arm64`, filters the tbd for `arm64-macos`, finds nothing, and fails to link
-   even its internal build runner (`undefined symbol: _clock_gettime`, `_fork`,
-   …). Neither `SDKROOT` nor `zig build --sysroot` fixes the build-runner
-   compile, because zig resolves the native SDK by running
-   `xcrun --sdk macosx --show-sdk-path` — and `--sdk macosx` makes xcrun ignore
-   `SDKROOT`. **Fix:** the script builds against a macOS 15.x SDK that still
-   exposes `arm64-macos` (it auto-discovers one under CommandLineTools /
-   Xcode; override with `GHOSTTY_SDKROOT`), routed in via a temporary `xcrun`
-   PATH shim that answers `--show-sdk-path` with that SDK. This affects **build
-   time only** — the resulting library still targets the normal deployment
-   version. If none is found the script errors with instructions.
-
-   **A current Mac has no such SDK.** Every SDK from Xcode 26 and its Command
-   Line Tools on lists only `arm64e-macos` (checked 2026-11-01: Xcode 27.1 and
-   27.2, Command Line Tools 26.5, 27.0 and 27.2), so the engines on Sri's Macs
-   date from when a 15.x SDK was still installed, and neither can build one
-   from scratch. Two ways to get one:
-   - Install Xcode 16.4 beside the current Xcode (developer.apple.com/download)
-     and point the script at its SDK:
-     `GHOSTTY_SDKROOT=/Applications/Xcode_16.4.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk ./Scripts/build-ghostty.sh`.
-     Keep the current Xcode selected: its Metal compiler and libtool are
-     what the rest of this page assumes.
-   - Or don't build it here: `./Scripts/fetch-engine.sh` installs the
-     engine the workflow's `engine` job built on the `macos-15` image,
-     which carries exactly that pair (RELEASE.md, Releasing from GitHub).
-     This is the way to take a Ghostty pin bump or a new patch in
-     `Patches/ghostty`: commit it, run the workflow build-only, fetch.
-
-2. **Metal Toolchain not installed.** Xcode 26 makes the Metal compiler an
-   optional component, so compiling ghostty's shaders fails with
-   `cannot execute tool 'metal' due to missing Metal Toolchain`. Install it once
-   (no sudo):
-
-   ```sh
-   xcodebuild -downloadComponent MetalToolchain
-   ```
-
-3. **Xcode 26 `libtool` silently drops zig-written archive members.** Ghostty's
-   build combines `libghostty.a` + all C deps into `libghostty-fat.a` with
-   `libtool -static`. Xcode 26's libtool warns
-   `64-bit mach-o member 'x.o' not 8-byte aligned` for members written by zig
-   0.15's archive writer (2-byte alignment) — and then **omits them from the
-   output while still exiting 0**. The dropped members include
-   `libghostty_zcu.o`, i.e. every `ghostty_*` symbol: the build "succeeds" but
-   the artifact is unlinkable. **Fix:** the script's `libtool` PATH shim
-   re-packs each input archive with Apple `ar` (which writes correct alignment)
-   before invoking the real libtool, and a post-build `nm` check asserts
-   `ghostty_app_new` is present in the final archive (auto-clearing the zig
-   cache and rebuilding once if a pre-shim broken output was cached).
+- **Metal toolchain.** Xcode 26 made the Metal compiler an optional
+  component; without it the shader compile fails with
+  `cannot execute tool 'metal' due to missing Metal Toolchain`. The script
+  checks first and prints the install command above.
+- **The library is `libghostty-internal.a`** since v1.4.0 (it was
+  `libghostty-fat.a`). The script's post-build `nm` check asserts
+  `ghostty_app_new` is in it, clearing the zig cache and rebuilding once if
+  not.
+- **No SDK or libtool shims since v1.4.0.** Zig 0.15.2 could not link
+  against a macOS 26+ SDK (it lists only `arm64e-macos`), so the script used
+  to route zig to a macOS 15 SDK through an `xcrun` shim, and re-pack zig's
+  archives with Apple `ar` because Xcode 26's `libtool` silently dropped
+  misaligned members. No current Mac had that SDK, so engines were built on
+  CI's `macos-15` image and fetched (ADR-026's amendment). Zig 0.17.0 links
+  against the current SDK and writes aligned archives, so both shims went
+  with the bump (ADR-051), and the workflow builds the engine on its
+  `xcode-27` runner like the app.
 
 ## Patches (ADR-026)
 
@@ -137,9 +106,11 @@ otherwise, without resetting anything (it may be someone's work). Files git
 ignores are outside that check; in a ghostty checkout those are build output
 (`zig-out`, `.zig-cache`), plus anything in your global excludes.
 
-| Patch | Upstream | Why |
-|---|---|---|
-| `0001-renderer-skip-updateFrame-when-surface-is-not-visible` | `14d9e600ac` | hidden tabs stopped costing CPU: ~39% → ~5% of a core with 21 busy surfaces, 1 visible |
+The series is empty on v1.4.0, which carries the one patch Temple had:
+
+| Patch | Upstream | Why | Dropped |
+|---|---|---|---|
+| `0001-renderer-skip-updateFrame-when-surface-is-not-visible` | `14d9e600ac` | hidden tabs stopped costing CPU: ~39% → ~5% of a core with 21 busy surfaces, 1 visible | v1.4.0 has it |
 
 **Stale artifacts are refused.** `Vendor/` is git-ignored and nothing else
 rebuilds it, so a checkout that gains a patch would keep linking the old
@@ -225,4 +196,8 @@ built beside `share/ghostty`, not in it.
    output kept changing shows current output when shown again, and switching
    tabs under load still drops CPU. Where a carried patch adds a distinctive
    string, check it reached the `.app` (`strings dist/Temple.app/Contents/MacOS/Temple
-   | grep …`; 0001 adds "visibility regain").
+   | grep …`).
+7. Read the release notes for changed config defaults: Temple's generated
+   `ghostty.conf` pins what a person relies on (v1.4.0 changed
+   `copy-on-select`'s macOS default), and `GhosttyRuntimeTests` fails if a
+   key Temple writes no longer loads.

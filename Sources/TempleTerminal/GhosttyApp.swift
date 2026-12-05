@@ -82,8 +82,10 @@ public final class GhosttyApp {
             supports_selection_clipboard: false,
             wakeup_cb: { ud in GhosttyApp.onWakeup(ud) },
             action_cb: { app, target, action in GhosttyApp.onAction(app, target: target, action: action) },
-            read_clipboard_cb: { ud, loc, state in GhosttyApp.onReadClipboard(ud, location: loc, state: state) },
-            confirm_read_clipboard_cb: { ud, str, state, req in GhosttyApp.onConfirmReadClipboard(ud, string: str, state: state, request: req) },
+            read_clipboard_cb: { ud, loc, state, mimes, mimesLen, list in
+                GhosttyApp.onReadClipboard(ud, location: loc, state: state, mimes: mimes, mimesLen: mimesLen, list: list) },
+            confirm_read_clipboard_cb: { ud, confirm, state, req in
+                GhosttyApp.onConfirmReadClipboard(ud, confirm: confirm, state: state, request: req) },
             write_clipboard_cb: { ud, loc, content, len, confirm in GhosttyApp.onWriteClipboard(ud, location: loc, content: content, len: len, confirm: confirm) },
             close_surface_cb: { ud, processAlive in GhosttyApp.onCloseSurface(ud, processAlive: processAlive) }
         )
@@ -145,7 +147,8 @@ public final class GhosttyApp {
             // OSC 52 writes reach the Mac clipboard without asking: a session
             // on a host copies through tmux's `set-clipboard on` this way
             // (docs/designs/remote-ssh.md section 4). libghostty's default,
-            // pinned so it cannot drift; reads still ask.
+            // pinned so it cannot drift. A program's read is another matter:
+            // it reaches `onConfirmReadClipboard`, which denies it.
             "clipboard-write = allow",
             // The left ⌥ is Meta, so the agents' ⌥ shortcuts arrive (Claude
             // Code's ⌥P model picker, Codex's ⌥R, ⌥B/⌥F word moves); the
@@ -153,6 +156,12 @@ public final class GhosttyApp {
             // (# is ⌥3 on a UK keyboard). Takes effect through
             // `GhosttySurfaceView.keyDown`'s translation step (ADR-037).
             "macos-option-as-alt = left",
+            // Selecting text copies it to the Mac clipboard, as every Temple
+            // through v0.16 did: there, libghostty's macOS default (`true`)
+            // fell back to the standard clipboard, since Temple has no
+            // selection clipboard. Ghostty 1.4 made the macOS default `none`;
+            // pinned so the upgrade changes nothing a person relies on.
+            "copy-on-select = clipboard",
         ]
         if let family = appearance.fontFamily, !family.isEmpty {
             lines.append("font-family = \(family)")
@@ -356,46 +365,90 @@ public final class GhosttyApp {
         return Unmanaged<GhosttySurfaceView>.fromOpaque(userdata).takeUnretainedValue()
     }
 
+    /// A read of the clipboard: the person's paste, or (through
+    /// `confirm_read_clipboard_cb`) a program's. Temple serves plain text
+    /// only, the one representation it ever hands over.
     private static func onReadClipboard(
         _ userdata: UnsafeMutableRawPointer?,
         location: ghostty_clipboard_e,
-        state: UnsafeMutableRawPointer?
-    ) -> Bool {
-        MainActor.assumeIsolated {
-            guard let view = surfaceView(from: userdata), view.surface != nil else { return false }
+        state: UnsafeMutableRawPointer?,
+        mimes: UnsafePointer<UnsafePointer<CChar>?>?,
+        mimesLen: Int,
+        list: Bool
+    ) -> ghostty_clipboard_read_result_e {
+        var wantsText = false
+        if let mimes {
+            for i in 0..<mimesLen where mimes[i].map({ GhosttySurfaceView.isTextMime(String(cString: $0)) }) == true {
+                wantsText = true
+            }
+        }
+        return MainActor.assumeIsolated {
+            guard location == GHOSTTY_CLIPBOARD_STANDARD,
+                  let view = surfaceView(from: userdata), view.surface != nil else { return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED }
+            guard wantsText || list else { return GHOSTTY_CLIPBOARD_READ_UNAVAILABLE }
             // The person's ⌘V of a file, or of an image with no text: handed
             // over as files (copied first on a tab on another machine). This
             // request is answered at once with nothing, and as handled, so
             // the key is not passed on to the program as well (a paste
             // binding that went unperformed would be, under kitty's
-            // keyboard protocol).
-            if location == GHOSTTY_CLIPBOARD_STANDARD, view.isHandlingKey,
+            // keyboard protocol). Not for a listing (kitty's paste mode
+            // asks what the clipboard holds): the program would get a paste
+            // event and the path typed as well.
+            if !list, view.isHandlingKey,
                let pasted = GhosttySurfaceView.pasted(from: GhosttySurfaceView.clipboard()) {
                 view.deliverClipboard("", state: state, confirmed: false)
                 switch pasted {
                 case .files(let files): view.handOff(files)
                 case .imageNotSaved(let error): view.reportImageNotSaved(error)
                 }
-                return true
+                return GHOSTTY_CLIPBOARD_READ_STARTED
             }
-            guard let str = GhosttySurfaceView.clipboard().string(forType: .string), !str.isEmpty else {
-                return false
-            }
-            view.deliverClipboard(str, state: state, confirmed: false)
-            return true
+            // Answered even when there is no text: an empty paste is nothing
+            // to libghostty, and a program's read still reaches the confirm
+            // step, so its denial is the empty reply OSC 52 expects instead
+            // of no reply at all. A listing names text only if there is some.
+            let str = GhosttySurfaceView.clipboard().string(forType: .string) ?? ""
+            view.deliverClipboard(str, state: state, confirmed: false, listing: list, hasText: !str.isEmpty)
+            return GHOSTTY_CLIPBOARD_READ_STARTED
         }
+    }
+
+    /// A read libghostty wants confirmed. The person's own paste (one that
+    /// paste protection stopped, say a multi-line one into a shell) is
+    /// confirmed: they pressed ⌘V, and Temple has no prompt to ask again.
+    /// A program's read (OSC 52, kitty's clipboard protocol) is denied:
+    /// confirming it would hand the Mac's clipboard to whatever runs in the
+    /// tab, or to any output it prints, without asking anyone.
+    /// Only the person's own paste is confirmed; every program read
+    /// (OSC 52, kitty, a listing of what the clipboard holds) is denied.
+    static func confirmsRead(_ request: ghostty_clipboard_request_e) -> Bool {
+        request == GHOSTTY_CLIPBOARD_REQUEST_PASTE
     }
 
     private static func onConfirmReadClipboard(
         _ userdata: UnsafeMutableRawPointer?,
-        string: UnsafePointer<CChar>?,
+        confirm: UnsafePointer<ghostty_clipboard_confirm_s>?,
         state: UnsafeMutableRawPointer?,
         request: ghostty_clipboard_request_e
     ) {
-        // Auto-confirm the pending request with the provided string.
+        let text: String? = confirm.flatMap { pointer in
+            let c = pointer.pointee
+            guard let contents = c.contents else { return nil }
+            for i in 0..<c.contents_len {
+                let content = contents[i]
+                guard let mime = content.mime, GhosttySurfaceView.isTextMime(String(cString: mime)) else { continue }
+                guard content.len > 0, let data = content.data else { return "" }
+                return String(decoding: Data(bytes: data, count: content.len), as: UTF8.self)
+            }
+            return nil
+        }
         MainActor.assumeIsolated {
-            guard let view = surfaceView(from: userdata), let string else { return }
-            view.deliverClipboard(String(cString: string), state: state, confirmed: true)
+            guard let view = surfaceView(from: userdata) else { return }
+            if confirmsRead(request), let text {
+                view.deliverClipboard(text, state: state, confirmed: true)
+            } else {
+                view.denyClipboard(state: state)
+            }
         }
     }
 
@@ -406,8 +459,14 @@ public final class GhosttyApp {
         len: Int,
         confirm: Bool
     ) {
-        guard let content, len > 0, let data = content[0].data else { return }
-        let value = String(cString: data)
+        // The text representation, by its length (the data is binary-safe
+        // and not NUL-terminated).
+        guard let content, len > 0,
+              let text = (0..<len).lazy.map({ content[$0] }).first(where: {
+                  $0.mime.map { GhosttySurfaceView.isTextMime(String(cString: $0)) } == true
+              }),
+              let data = text.data else { return }
+        let value = String(decoding: Data(bytes: data, count: text.len), as: UTF8.self)
         MainActor.assumeIsolated {
             let pb = NSPasteboard.general
             pb.clearContents()

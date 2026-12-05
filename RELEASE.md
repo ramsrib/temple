@@ -117,18 +117,15 @@ Then either:
   picks AppKit/SwiftUI behaviour by it, so the job fails rather than build
   with another one. v0.7.0 was built with 27A9275 (Xcode 27.1, SDK 27.0).
   Bump it only after testing a build from the new one.
-- **The Ghostty engine is built in a job of its own, on `macos-15`**: zig
-  0.15 cannot link against any macOS 26+ SDK (they list only arm64e;
-  [docs/BUILDING-GHOSTTY.md](docs/BUILDING-GHOSTTY.md), gotcha 1), and that
-  image still carries Xcode 16.4's macOS 15 SDK beside Xcode 26.3. The job's
-  build steps are skipped when the engine is cached; the cache key is its
-  stamp (ADR-026), a digest of `Scripts/build-ghostty.sh`, the slice, and the
-  Xcode and SDK builds. GitHub drops a cache that has not been used for 7
+- **The Ghostty engine is built in a job of its own**, on the same runner
+  and Xcode as the app (through Ghostty v1.3.1 it needed the `macos-15`
+  image, ADR-051). The job's build steps are skipped when the engine is
+  cached; the cache key is its stamp (ADR-026), a digest of
+  `Scripts/build-ghostty.sh`, the slice, and the Xcode build. GitHub drops a cache that has not been used for 7
   days (sooner under storage pressure), so a release more than a week after
   the last run builds it again, about 6 minutes. Every run also uploads
   the engine as an artifact named for its stamp, kept 90 days:
-  `Scripts/fetch-engine.sh` installs it on a Mac, which can no longer
-  build one (docs/BUILDING-GHOSTTY.md, gotcha 1).
+  `Scripts/fetch-engine.sh` installs it on a Mac, faster than building it.
 - **Secrets** (Settings → Secrets and variables → Actions):
 
   | Secret | Value |
@@ -202,9 +199,9 @@ brew install xcodegen create-dmg   # project generation + styled dmg
 ```
 
 Xcode 26+ and the GitHub CLI (`gh`, authenticated) are also required.
-Building the engine from scratch also needs a macOS 15 SDK, which no current
-Xcode or Command Line Tools carries; see
-[docs/BUILDING-GHOSTTY.md](docs/BUILDING-GHOSTTY.md), gotcha 1. Without one,
+Building the engine also needs Xcode's Metal toolchain
+(`xcodebuild -downloadComponent MetalToolchain`, see
+[docs/BUILDING-GHOSTTY.md](docs/BUILDING-GHOSTTY.md)), or skip the build:
 `./Scripts/fetch-engine.sh` installs the engine the workflow built.
 
 **Signing.** A *Developer ID Application* certificate must be in the login

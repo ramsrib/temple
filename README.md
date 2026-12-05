@@ -71,10 +71,10 @@ The cask puts it on your PATH. From the DMG, link it yourself:
 make install                 # signed Temple.app → /Applications
 ```
 
-Needs Xcode 26+ and `brew install xcodegen`. Zig is self-provisioned at the
-pinned version; building the engine from scratch also needs a macOS 15 SDK
-(see gotcha 1 in the engine doc). Without one, `./Scripts/fetch-engine.sh`
-installs the engine the release workflow built, in place of the first step. Terminal-engine details in
+Needs Xcode 26+ with its Metal toolchain
+(`xcodebuild -downloadComponent MetalToolchain`) and `brew install xcodegen`.
+Zig is self-provisioned at the pinned version. `./Scripts/fetch-engine.sh`
+installs the engine the release workflow built, a faster first step. Terminal-engine details in
 [docs/BUILDING-GHOSTTY.md](docs/BUILDING-GHOSTTY.md); cutting a signed,
 notarized release, from a Mac or from GitHub Actions, is in
 [RELEASE.md](RELEASE.md).

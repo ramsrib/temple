@@ -517,15 +517,15 @@ final class AntigravityAdoptionTests: XCTestCase {
         let b = ProcessIdentity.session(id: cleared, locator: locator(cleared), createdAt: Date(), started: started)
         let identity = ScriptedIdentity([a, b, b, a, b])
         let model = model(identity, events: [.directoryEstablished("/p"), .agentProcess(pid: 4242)])
-        var refuse = true
         var opens: [String] = []
+        // Refused at the 2nd ask, accepted at the 5th. Decided by the ask
+        // count, not a flag the test flips after seeing the 4th: asks run
+        // every 10ms, so the 5th could come (and be refused) first.
         model.openedHandler = { open in
             opens.append(open.id)
-            return open.id == self.cleared && refuse ? .refused(.agent(.claude)) : .joined
+            return open.id == self.cleared && identity.asked.count < 5 ? .refused(.agent(.claude)) : .joined
         }
         let tab = model.newSession(agent: .antigravity, project: ProjectKey(host: .local, path: "/p"))
-        await settle { identity.asked.count >= 4 }
-        refuse = false
         await settle { tab.sessionID == self.cleared }
         XCTAssertEqual(tab.sessionID, cleared)
         XCTAssertEqual(opens, [id, cleared, cleared], "asked once while it stayed loaded, and again after it came back")

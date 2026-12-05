@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import GhosttyKit
 import TempleTerminalAPI
 @testable import TempleTerminal
 
@@ -171,5 +172,170 @@ final class GhosttyImagePasteTests: XCTestCase {
         let files = try XCTUnwrap(handed, "⌘V of an image reached the handoff")
         XCTAssertEqual(files.map(\.lastPathComponent), ["image.png"])
         try? FileManager.default.removeItem(at: files[0].deletingLastPathComponent())
+    }
+}
+
+/// Ghostty 1.4: the clipboard read API and the input-method fixes
+/// Temple ported (ADR-051).
+@MainActor
+final class GhosttyClipboardAndCompositionTests: XCTestCase {
+    func testOnlyThePersonsOwnPasteIsConfirmed() {
+        XCTAssertTrue(GhosttyApp.confirmsRead(GHOSTTY_CLIPBOARD_REQUEST_PASTE))
+        for request in [GHOSTTY_CLIPBOARD_REQUEST_OSC_52_READ, GHOSTTY_CLIPBOARD_REQUEST_OSC_52_WRITE,
+                        GHOSTTY_CLIPBOARD_REQUEST_KITTY_READ, GHOSTTY_CLIPBOARD_REQUEST_KITTY_WRITE,
+                        GHOSTTY_CLIPBOARD_REQUEST_LIST] {
+            XCTAssertFalse(GhosttyApp.confirmsRead(request), "program read \(request.rawValue) is denied")
+        }
+    }
+
+    func testALoneControlCharacterWhileComposingBelongsToTheInputMethod() {
+        XCTAssertTrue(GhosttySurfaceView.suppressesComposingControl("\r", composing: true))
+        XCTAssertTrue(GhosttySurfaceView.suppressesComposingControl("\u{1B}", composing: true))
+        XCTAssertFalse(GhosttySurfaceView.suppressesComposingControl("\r", composing: false),
+                       "Return outside composition is the agent's")
+        XCTAssertFalse(GhosttySurfaceView.suppressesComposingControl("a", composing: true))
+        XCTAssertFalse(GhosttySurfaceView.suppressesComposingControl("\r\n", composing: true))
+        XCTAssertFalse(GhosttySurfaceView.suppressesComposingControl(nil, composing: true))
+    }
+
+    /// A program in the tab asks for the clipboard with OSC 52 and gets an
+    /// empty answer; text typed afterwards still reaches it, so the channel the
+    /// answer would have come back on works.
+    func testAProgramCannotReadTheClipboard() throws {
+        let secret = "temple-clipboard-secret-\(UUID().uuidString.prefix(8))"
+        let pasteboard = NSPasteboard(name: .init("temple-test-\(UUID().uuidString)"))
+        pasteboard.clearContents()
+        try XCTSkipUnless(pasteboard.setString(secret, forType: .string),
+                          "Pasteboard service unavailable in this execution environment")
+        GhosttySurfaceView.clipboard = { pasteboard }
+        defer { GhosttySurfaceView.clipboard = { .general } }
+
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("temple-osc52-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let out = dir.appendingPathComponent("in").path
+        let script = #"stty raw -echo; printf '\033]52;c;?\007'; exec dd bs=1 count=65536 of="$1" 2>/dev/null"#
+
+        let surface = GhosttyTerminalSurface(app: GhosttyApp.shared, appearance: .default)
+        let view = try XCTUnwrap(surface.view as? GhosttySurfaceView)
+        try surface.start(TerminalCommand(argv: ["/bin/sh", "-c", script, "sh", out], cwd: "/"))
+        defer { surface.terminate() }
+        try XCTSkipIf(view.surface == nil, "no native surface in this environment")
+
+        RunLoop.main.run(until: Date().addingTimeInterval(1.0))
+        view.insertText("typed-after", replacementRange: NSRange(location: NSNotFound, length: 0))
+        var received = ""
+        let deadline = Date().addingTimeInterval(3)
+        while !received.contains("typed-after"), Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            received = (try? String(contentsOfFile: out, encoding: .utf8)) ?? ""
+        }
+        XCTAssertTrue(received.contains("typed-after"), "the program's input channel works: \(received.debugDescription)")
+        // OSC 52 has no error reply, so a denied read is answered empty
+        // (libghostty's `denyClipboardRequest`): the program isn't left waiting.
+        XCTAssertTrue(received.hasPrefix("\u{1B}]52;c;\u{1B}\\"), "an empty answer: \(received.debugDescription)")
+        XCTAssertFalse(received.contains(Data(secret.utf8).base64EncodedString()), "the clipboard did not leak")
+    }
+
+    /// The person's ⌘V of text still pastes through Ghostty 1.4's read API
+    /// (asked for by MIME type, answered with the text's length).
+    func testCommandVOfTextStillPastes() throws {
+        let text = "temple-paste-\(UUID().uuidString.prefix(8)) é"
+        let pasteboard = NSPasteboard(name: .init("temple-test-\(UUID().uuidString)"))
+        pasteboard.clearContents()
+        try XCTSkipUnless(pasteboard.setString(text, forType: .string),
+                          "Pasteboard service unavailable in this execution environment")
+        GhosttySurfaceView.clipboard = { pasteboard }
+        defer { GhosttySurfaceView.clipboard = { .general } }
+
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("temple-paste-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let out = dir.appendingPathComponent("in").path
+        let script = #"stty raw -echo; exec dd bs=1 count=65536 of="$1" 2>/dev/null"#
+
+        let surface = GhosttyTerminalSurface(app: GhosttyApp.shared, appearance: .default)
+        let view = try XCTUnwrap(surface.view as? GhosttySurfaceView)
+        try surface.start(TerminalCommand(argv: ["/bin/sh", "-c", script, "sh", out], cwd: "/"))
+        defer { surface.terminate() }
+        try XCTSkipIf(view.surface == nil, "no native surface in this environment")
+
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                   windowNumber: 0, context: nil, characters: "v", charactersIgnoringModifiers: "v",
+                                   isARepeat: false, keyCode: 9)!
+        view.keyDown(with: key)
+        var received = ""
+        let deadline = Date().addingTimeInterval(3)
+        while !received.contains(text), Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            received = (try? String(contentsOfFile: out, encoding: .utf8)) ?? ""
+        }
+        XCTAssertTrue(received.contains(text), "the paste arrived whole: \(received.debugDescription)")
+    }
+
+    /// Runs `script` (its `$1` is a file collecting the program's input) in
+    /// a surface with `clipboard` as the Mac clipboard, then `act`, and
+    /// returns what the program read once `until` holds or 3s pass.
+    private func programInput(script: String, clipboard: String?, act: (GhosttySurfaceView) -> Void,
+                              until: (String) -> Bool) throws -> String {
+        let pasteboard = NSPasteboard(name: .init("temple-test-\(UUID().uuidString)"))
+        pasteboard.clearContents()
+        if let clipboard {
+            try XCTSkipUnless(pasteboard.setString(clipboard, forType: .string),
+                              "Pasteboard service unavailable in this execution environment")
+        }
+        GhosttySurfaceView.clipboard = { pasteboard }
+        defer { GhosttySurfaceView.clipboard = { .general } }
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("temple-input-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let out = dir.appendingPathComponent("in").path
+        let surface = GhosttyTerminalSurface(app: GhosttyApp.shared, appearance: .default)
+        let view = try XCTUnwrap(surface.view as? GhosttySurfaceView)
+        try surface.start(TerminalCommand(argv: ["/bin/sh", "-c", script, "sh", out], cwd: "/"))
+        defer { surface.terminate() }
+        try XCTSkipIf(view.surface == nil, "no native surface in this environment")
+        RunLoop.main.run(until: Date().addingTimeInterval(1.0))
+        act(view)
+        var received = ""
+        let deadline = Date().addingTimeInterval(3)
+        while !until(received), Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            received = (try? String(contentsOfFile: out, encoding: .utf8)) ?? ""
+        }
+        return received
+    }
+
+    /// With nothing on the clipboard, a program's OSC 52 read still gets
+    /// its (empty) reply rather than none, which would leave it waiting.
+    func testAReadOfAnEmptyClipboardIsStillAnswered() throws {
+        let script = #"stty raw -echo; printf '\033]52;c;?\007'; exec dd bs=1 count=65536 of="$1" 2>/dev/null"#
+        let received = try programInput(script: script, clipboard: nil, act: { _ in }, until: { $0.contains("52;") })
+        XCTAssertTrue(received.hasPrefix("\u{1B}]52;c;\u{1B}\\"), "an empty answer: \(received.debugDescription)")
+    }
+
+    /// Text an input method commits outside a key press arrives whole,
+    /// even when it starts with a control character (dictation's new
+    /// paragraph).
+    func testDictatedTextStartingWithANewlineArrivesWhole() throws {
+        let script = #"stty raw -echo; exec dd bs=1 count=65536 of="$1" 2>/dev/null"#
+        let received = try programInput(
+            script: script, clipboard: nil,
+            act: { $0.insertText("\nsecond paragraph", replacementRange: NSRange(location: NSNotFound, length: 0)) },
+            until: { $0.contains("second paragraph") })
+        XCTAssertTrue(received.contains("second paragraph"), "the commit arrived: \(received.debugDescription)")
+        XCTAssertFalse(received.contains("\u{1B}[200~"), "typed, not pasted")
+    }
+
+    func testTheTextMimeNamesAreLibghosttys() {
+        for mime in ["text/plain", "text/plain;charset=utf-8", "UTF8_STRING", "TEXT", "STRING"] {
+            XCTAssertTrue(GhosttySurfaceView.isTextMime(mime), mime)
+        }
+        XCTAssertFalse(GhosttySurfaceView.isTextMime("image/png"))
+        XCTAssertFalse(GhosttySurfaceView.isTextMime("text/html"))
     }
 }

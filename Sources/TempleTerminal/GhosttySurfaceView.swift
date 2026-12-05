@@ -344,15 +344,18 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
     /// that never took the keyboard never says otherwise. Hidden, the renderer
     /// stops drawing and stops the display link, and draws at once when shown.
     ///
-    /// Focus goes through here too, because v1.3.1 restarts the display link on
-    /// focus without checking visibility: a tab that takes the keyboard while
-    /// its window is covered would tick again. So libghostty hears "focused"
-    /// only while the view is both first responder and visible.
+    /// Focus goes through here too: libghostty hears "focused" only while the
+    /// view is both first responder and visible. Through Ghostty v1.3.1 that
+    /// also kept the display link from restarting on focus in a covered
+    /// window; v1.4.0 runs the link only while visible with something to
+    /// draw, so the rule now stands for what programs hear: with focus
+    /// reporting on, a covered window reads as unfocused, which is what an
+    /// agent that notifies when you look away expects.
     ///
-    /// Stock v1.3.1 still rebuilds a hidden surface's frame (shaping, link
-    /// matching) on every output; `Patches/ghostty/0001` (upstream `14d9e600ac`,
-    /// ADR-026) skips that too, and it keys off exactly this call. With 21
-    /// surfaces redrawing 4×/s, 1 visible: ~39% of a core stock, ~5% patched.
+    /// Hidden, v1.4.0 also skips rebuilding the frame (shaping, link
+    /// matching) on output, which Temple's own patch did through v0.16
+    /// (upstream `14d9e600ac`, ADR-026), and releases the surface's GPU
+    /// memory until it is shown again. Both key off exactly this call.
     ///
     /// Visible = in a window, and that window is at least partly on screen
     /// (not minimized, ⌘H-hidden, or fully covered).
@@ -555,8 +558,16 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
         // modifiers, or a right-⌥ dead key finished with the left ⌥ arrives
         // as Alt-E instead of "é". Only arrows still act after the commit.
         // Ported from upstream's `committedTextAction`.
+        //
+        // Composing also covers a key that just ended the composition (marked
+        // text before, none now): a bare control character it brings (the
+        // Japanese IME's ⌃H, ⌃J, ⌃M, ⌃N) belongs to the input method and is
+        // dropped, never typed (upstream a43cc02eb, Ghostty 1.4).
+        let composing = markedText.length > 0 || markedBefore
         if markedBefore, let list = keyTextAccumulator, !list.isEmpty {
-            for text in list { sendCommittedText(surface, action: action, text: text) }
+            for text in list where !Self.suppressesComposingControl(text, composing: composing) {
+                sendCommittedText(surface, action: action, text: text)
+            }
             if Self.replaysAfterCommit(translationEvent) {
                 sendKey(surface, event: event, action: action, text: nil, composing: false,
                         translationMods: translationEvent.modifierFlags)
@@ -565,17 +576,27 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
         }
 
         if let list = keyTextAccumulator, !list.isEmpty {
-            for text in list {
+            for text in list where !Self.suppressesComposingControl(text, composing: composing) {
                 sendKey(surface, event: event, action: action, text: text, composing: false,
                         translationMods: translationEvent.modifierFlags)
             }
         } else {
+            if Self.suppressesComposingControl(event.characters, composing: composing) { return }
             sendKey(
                 surface, event: event, action: action,
                 text: translationEvent.ghosttyCharacters,
-                composing: markedText.length > 0 || markedBefore,
+                composing: composing,
                 translationMods: translationEvent.modifierFlags)
         }
+    }
+
+    /// A lone C0 control character while composing: the input method's,
+    /// not the terminal's (upstream's `shouldSuppressComposingControlInput`).
+    static func suppressesComposingControl(_ text: String?, composing: Bool) -> Bool {
+        guard composing, let text else { return false }
+        let scalars = text.unicodeScalars
+        guard let scalar = scalars.first, scalars.index(after: scalars.startIndex) == scalars.endIndex else { return false }
+        return scalar.value < 0x20
     }
 
     public override func keyUp(with event: NSEvent) {
@@ -658,10 +679,42 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
     /// started it and whether or not the mouse is captured. (An OSC 52 read
     /// is the program's own request; reporting it too only costs an early
     /// close its shortcut.)
-    func deliverClipboard(_ text: String, state: UnsafeMutableRawPointer?, confirmed: Bool) {
+    func deliverClipboard(_ text: String, state: UnsafeMutableRawPointer?, confirmed: Bool,
+                          listing: Bool = false, hasText: Bool = true) {
         onInput?()
         guard let surface else { return }
-        text.withCString { ghostty_surface_complete_clipboard_request(surface, $0, state, confirmed) }
+        Self.textMime.withCString { mime in
+            text.withCString { bytes in
+                var content = ghostty_clipboard_content_s(mime: mime, data: bytes, len: text.utf8.count)
+                var available: UnsafePointer<CChar>? = mime
+                withUnsafePointer(to: &content) { contentPointer in
+                    withUnsafePointer(to: &available) { availablePointer in
+                        var complete = ghostty_clipboard_complete_s(
+                            contents: contentPointer, contents_len: 1,
+                            available: listing && hasText ? availablePointer : nil,
+                            available_len: listing && hasText ? 1 : 0,
+                            confirmed: confirmed, remember: false)
+                        ghostty_surface_complete_clipboard_request(surface, &complete, state)
+                    }
+                }
+            }
+        }
+    }
+
+    /// A clipboard read Temple refuses: libghostty answers the program as a
+    /// denied read would be.
+    func denyClipboard(state: UnsafeMutableRawPointer?) {
+        guard let surface else { return }
+        ghostty_surface_deny_clipboard_request(surface, state)
+    }
+
+    /// The one clipboard representation Temple serves and writes.
+    static let textMime = "text/plain"
+
+    /// The names libghostty takes for plain text (`terminal/clipboard.zig`'s
+    /// `isTextMime`): a program may ask for or write any of them.
+    static func isTextMime(_ mime: String) -> Bool {
+        ["text/plain", "text/plain;charset=utf-8", "UTF8_STRING", "TEXT", "STRING"].contains(mime)
     }
 
     // MARK: Mouse
@@ -1032,10 +1085,24 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
             keyTextAccumulator?.append(text)
             return
         }
-        // Outside a key press (an IME commit, a drop's text): input of its own.
+        // Outside a key press: an input method's commit (an IME, dictation,
+        // the emoji picker), input of its own. Sent as a typed key, as
+        // upstream does since Ghostty 1.4 (ecbeb60ca), so a program reads it
+        // as typing, not a paste: no bracketed-paste markers around an emoji.
+        // Drops never come here; they type through `handOff` (a paste).
+        // Sent whole, as upstream's `committedTextAction` does: dictation's
+        // "\nnext paragraph" starts with a control character, and the
+        // key-text filter `sendCommittedText` applies would drop all of it.
         onInput?()
-        if let surface {
-            ghostty_surface_text(surface, text, UInt(text.utf8.count))
+        if let surface, !text.isEmpty {
+            var key = ghostty_input_key_s()
+            key.action = GHOSTTY_ACTION_PRESS
+            key.mods = GHOSTTY_MODS_NONE
+            key.consumed_mods = GHOSTTY_MODS_NONE
+            text.withCString { ptr in
+                key.text = ptr
+                _ = ghostty_surface_key(surface, key)
+            }
         }
     }
 

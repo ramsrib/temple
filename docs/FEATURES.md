@@ -312,6 +312,15 @@ the terminal; there is no bottom composer and no intervening shell.
   beeps, types nothing, and a note over the terminal says so until you click
   **OK**. Drops land in the order you made them.
   On a tab on a host, the files are copied there first (below).
+- Selecting text in a terminal copies it to the Mac clipboard. A program
+  running in a tab can't read the clipboard: a request for it (OSC 52, or
+  kitty's clipboard protocol) is answered empty, without asking. Only your
+  own `⌘V` pastes it (ADR-051).
+- Text from an input method (Japanese or Chinese input, dictation, the emoji
+  picker) arrives as typing, not a paste, and Return or Esc pressed to
+  finish a composition goes to the input method, not the agent (ADR-051).
+- A tab you aren't looking at draws nothing and gives back its GPU memory;
+  showing it again catches up at once (ADR-051).
 - Each session chip shows its agent, title, activity dot, and close control.
   Double-clicking a chip renames the session in place: Enter commits, Esc
   cancels, and an emptied field reverts to the automatic title.

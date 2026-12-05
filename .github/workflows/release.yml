@@ -42,13 +42,9 @@ env:
   XCODE_BUILD: 27A9275
   # The engine slice Temple ships (arm64 only; see build-ghostty.sh).
   GHOSTTY_XCFRAMEWORK_TARGET: native
-  # The engine is built on the macos-15 image, the last one with an SDK that
-  # zig 0.15 can link: every macOS 26+ SDK lists only arm64e in libSystem
-  # (docs/BUILDING-GHOSTTY.md, gotcha 1). Xcode 26.3 does the build, as on a
-  # Mac (its libtool and Metal compiler are what build-ghostty.sh's shims
-  # expect), and zig links against the macOS 15 SDK of the Xcode 16.4 beside it.
-  ENGINE_XCODE_BUILD: 17C529
-  ENGINE_SDK_XCODE_BUILD: 16F6
+  # The engine is built with the same Xcode as the app. Through Ghostty v1.3.1
+  # (zig 0.15) it needed the macos-15 image and a macOS 15 SDK; zig 0.17
+  # links against the current SDK (docs/BUILDING-GHOSTTY.md).
   HOMEBREW_NO_AUTO_UPDATE: "1"
   HOMEBREW_NO_INSTALL_CLEANUP: "1"
 
@@ -64,7 +60,7 @@ jobs:
   # same build, so they are cached together. GitHub drops a cache unused for
   # 7 days; the next run after that builds it again.
   engine:
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 60
     outputs:
       key: ${{ steps.key.outputs.key }}
@@ -78,7 +74,7 @@ jobs:
           # they are built (its shims, flags and resource handling), which the
           # stamp does not.
           stamp="$( { ./Scripts/ghostty-stamp.sh expected; shasum -a 256 Scripts/build-ghostty.sh; } | shasum -a 256 | cut -c1-16)"
-          echo "key=ghostty-$stamp-$GHOSTTY_XCFRAMEWORK_TARGET-$(uname -m)-xcode$ENGINE_XCODE_BUILD-sdk$ENGINE_SDK_XCODE_BUILD" >> "$GITHUB_OUTPUT"
+          echo "key=ghostty-$stamp-$GHOSTTY_XCFRAMEWORK_TARGET-$(uname -m)-xcode$XCODE_BUILD" >> "$GITHUB_OUTPUT"
 
       - name: Look for a cached engine
         id: cache
@@ -91,36 +87,24 @@ jobs:
             Vendor/ghostty/zig-out/share/ghostty
             Vendor/ghostty/zig-out/share/terminfo
 
-      - name: Select Xcode and SDK
+      - name: Select Xcode ${{ env.XCODE_BUILD }}
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          xcode_with_build() {
-            local candidate build
-            for candidate in /Applications/Xcode*.app; do
-              [[ -L "$candidate" ]] && continue
-              build="$(/usr/libexec/PlistBuddy -c 'Print :ProductBuildVersion' "$candidate/Contents/version.plist" 2>/dev/null || true)"
-              [[ "$build" == "$1" ]] && { echo "$candidate"; return 0; }
-            done
-            echo "::error::Xcode build $1 is not on this runner image" >&2
-            return 1
-          }
-          xcode="$(xcode_with_build "$ENGINE_XCODE_BUILD")"
-          sdk_xcode="$(xcode_with_build "$ENGINE_SDK_XCODE_BUILD")"
-          sudo xcode-select -s "$xcode/Contents/Developer"
-          xcodebuild -version
-          sdk=""
-          for candidate in "$sdk_xcode"/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX*.sdk; do
-            [[ -L "$candidate" ]] || { sdk="$candidate"; break; }
+          app=""
+          for candidate in /Applications/Xcode*.app; do
+            [[ -L "$candidate" ]] && continue
+            build="$(/usr/libexec/PlistBuddy -c 'Print :ProductBuildVersion' "$candidate/Contents/version.plist" 2>/dev/null || true)"
+            if [[ "$build" == "$XCODE_BUILD" ]]; then app="$candidate"; break; fi
           done
-          [[ -n "$sdk" ]] || { echo "::error::no macOS SDK in $sdk_xcode"; exit 1; }
-          echo "Engine SDK: $sdk"
-          echo "GHOSTTY_SDKROOT=$sdk" >> "$GITHUB_ENV"
+          [[ -n "$app" ]] || { echo "::error::Xcode build $XCODE_BUILD is not on this runner image"; exit 1; }
+          sudo xcode-select -s "$app/Contents/Developer"
+          xcodebuild -version
 
       - name: Build the Ghostty engine
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           # Xcode 26+ ships the Metal compiler as an optional component
-          # (docs/BUILDING-GHOSTTY.md, toolchain gotcha 2).
+          # (docs/BUILDING-GHOSTTY.md, toolchain notes).
           xcodebuild -downloadComponent MetalToolchain
           ./Scripts/build-ghostty.sh
           ./Scripts/ghostty-stamp.sh check
@@ -224,9 +208,8 @@ jobs:
               || { echo "::error::Vendor/ghostty/zig-out/share/$dir is missing"; exit 1; }
           done
 
-      # No current Mac can build the engine (every macOS 26+ SDK lists only
-      # arm64e; docs/BUILDING-GHOSTTY.md, gotcha 1), so every run hands this
-      # one out: Scripts/fetch-engine.sh installs it into Vendor/. The name
+      # Every run hands this engine out, faster than a Mac's own build:
+      # Scripts/fetch-engine.sh installs it into Vendor/. The name
       # carries the stamp's digest, so a Mac finds the engine its checkout
       # pins. A tarball, because an artifact keeps neither hidden files (the
       # stamp) nor modes.
