@@ -74,4 +74,15 @@ final class TitlebarBandHitTests: XCTestCase {
         let chipHit = try XCTUnwrap(strip.hitTest(onChip), "a chip click must not fall through")
         XCTAssertTrue(chipHit === host || chipHit.isDescendant(of: host), "got \(chipHit)")
     }
+
+    /// The title bar's + lights over its round highlight only, not the
+    /// corners of the square around it (Mentes 9cd57d57, item 3).
+    func testThePlusLightsOverItsCircleOnly() {
+        let d = TabStripTrailingCluster.hoverDiameter
+        XCTAssertTrue(TabStripTrailingCluster.isOverCircle(CGPoint(x: d / 2, y: d / 2)))
+        XCTAssertTrue(TabStripTrailingCluster.isOverCircle(CGPoint(x: 1, y: d / 2)), "the edge's midpoint")
+        for corner in [CGPoint(x: 1, y: 1), CGPoint(x: d - 1, y: 1), CGPoint(x: 1, y: d - 1), CGPoint(x: d - 1, y: d - 1)] {
+            XCTAssertFalse(TabStripTrailingCluster.isOverCircle(corner), "\(corner)")
+        }
+    }
 }

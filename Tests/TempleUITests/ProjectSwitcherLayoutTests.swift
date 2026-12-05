@@ -28,4 +28,13 @@ final class ProjectSwitcherLayoutTests: XCTestCase {
             XCTAssertLessThanOrEqual(lead + ProjectSwitcherHUD.tileWidth, width, "the selection is wholly in view")
         }
     }
+
+    /// Every tile counts its open tabs; the project you are leaving says
+    /// so as well, without losing its count (cold read, 2026-11-29).
+    func testTheCaptionCountsOpenTabsAndMarksWhereYouAre() {
+        XCTAssertEqual(ProjectSwitcherHUD.caption(tabs: 1, isCurrent: false), "1 tab open")
+        XCTAssertEqual(ProjectSwitcherHUD.caption(tabs: 3, isCurrent: false), "3 tabs open")
+        XCTAssertEqual(ProjectSwitcherHUD.caption(tabs: 3, isCurrent: true), "You're here · 3 tabs open")
+        XCTAssertEqual(ProjectSwitcherHUD.caption(tabs: 0, isCurrent: true), "You're here")
+    }
 }

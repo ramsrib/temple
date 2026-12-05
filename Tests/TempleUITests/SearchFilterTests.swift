@@ -227,11 +227,16 @@ final class SearchFilterTests: XCTestCase {
         XCTAssertEqual(model.hiddenProjectsCount, 0)
     }
 
-    func testProjectCapDoesNotLimitHighlightOrPaletteData() {
+    /// The arrow keys walk the rows on screen: the projects behind "N more
+    /// projects" only once that fold is open (Mentes 9cd57d57). The palette
+    /// searches everything regardless.
+    func testTheKeyboardWalksOnlyWhatTheCapShowsAndThePaletteEverything() {
         let (model, _) = makeAppModel(manyProjectsIndex())
 
-        XCTAssertEqual(model.highlightableSessions.count, 12)
+        XCTAssertEqual(model.highlightableSessions.count, AppModel.projectCap)
         XCTAssertEqual(model.paletteResults("Project task").count, 12)
+        model.sidebarFolds.expandedBlocks.insert(.local)
+        XCTAssertEqual(model.highlightableSessions.count, 12)
     }
 
     // MARK: Launch-frozen project order

@@ -8,12 +8,9 @@ import TempleCore
 /// open).
 struct SidebarView: View {
     @EnvironmentObject var model: AppModel
-    /// The blocks whose "N more projects" row is open, by block id (this
-    /// Mac's block is the ungrouped list's too).
-    @State private var expandedFolds: Set<HostID> = []
-    /// Hosts whose projects are folded under their heading (Group by Host).
-    /// Not persisted, as a project's fold isn't.
-    @State private var collapsedHosts: Set<HostID> = []
+    /// The blocks' and hosts' folds are `model.sidebarFolds`, so the arrow
+    /// keys walk only what is on screen.
+    private var collapsedHosts: Set<HostID> { model.sidebarFolds.collapsedHosts }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -248,14 +245,14 @@ struct SidebarView: View {
                         if let host = block.host {
                             MachineHeading(host: host, expanded: !collapsedHosts.contains(host), isFirst: blockIndex == 0) {
                                 withAnimation(.easeInOut(duration: 0.18)) {
-                                    if collapsedHosts.contains(host) { collapsedHosts.remove(host) } else { collapsedHosts.insert(host) }
+                                    model.sidebarFolds.toggle(host, in: \.collapsedHosts)
                                 }
                             }
                         }
                         // A folded host hides its projects whole, as a folded
                         // project hides its rows.
                         if !(block.host.map { collapsedHosts.contains($0) } ?? false) {
-                            let expanded = expandedFolds.contains(block.id)
+                            let expanded = model.sidebarFolds.expandedBlocks.contains(block.id)
                             let projects = expanded ? block.shown + block.folded : block.shown
                             ForEach(Array(projects.enumerated()), id: \.element.id) { index, project in
                                 ProjectDisclosure(project: project, isFirst: blockIndex == 0 && index == 0,
@@ -285,7 +282,7 @@ struct SidebarView: View {
                                     // off the heading as a first project would.
                                     underHost: block.host != nil && projects.isEmpty
                                 ) {
-                                    if expanded { expandedFolds.remove(block.id) } else { expandedFolds.insert(block.id) }
+                                    model.sidebarFolds.toggle(block.id, in: \.expandedBlocks)
                                 }
                             }
                         }
@@ -888,41 +885,18 @@ private struct ProjectDisclosure: View {
     /// (a small gap above) rather than standing a group apart.
     var underHost = false
     private var topGap: CGFloat { underHost ? 4 : Self.headerGap }
-    @State private var expanded = true
+    /// Folded or not, and the rows revealed by Show older, are the model's
+    /// (`sidebarFolds`), so the arrow keys skip what a fold hides.
+    private var expanded: Bool { !model.sidebarFolds.collapsedProjects.contains(project.key) }
+    private func toggleExpanded() { model.sidebarFolds.toggle(project.key, in: \.collapsedProjects) }
     @State private var headerHovering = false
 
-    /// How many sessions this project currently shows. Grows a batch at a time —
-    /// a project with 50+ sessions would otherwise dump all of them into the
-    /// sidebar on one click, with no way back.
-    /// Rows revealed past the first few by Show more, ten at a time.
-    @State private var extra = 0
+    private var extra: Int { model.sidebarFolds.extraRows[project.key] ?? 0 }
+    private func setExtra(_ value: Int) { model.sidebarFolds.extraRows[project.key] = value == 0 ? nil : value }
 
-    private static let collapsedLimit = SidebarOptions.rowsBeforeShowMore
     private static let batch = 10
 
-    /// What the project lists: its open group whole, then (with no search)
-    /// the closed sessions active in the last week, in the session sort, up
-    /// to six rows in all; Show older reveals the rest in the same sort. A
-    /// search lists every match, six first.
-    private var layout: (open: [Session], closed: [Session], hidden: Int) {
-        let sessions = project.sessions
-        let openCount = sessions.prefix { model.inSidebarOpenGroup($0.id) }.count
-        let open = Array(sessions.prefix(openCount))
-        let rest = Array(sessions.dropFirst(openCount))
-        if !model.searchText.trimmingCharacters(in: .whitespaces).isEmpty {
-            let shown = Array(sessions.prefix(Self.collapsedLimit + extra))
-            let closed = Array(shown.dropFirst(min(openCount, shown.count)))
-            return (Array(shown.prefix(openCount)), closed, sessions.count - shown.count)
-        }
-        let recent = rest.filter { model.inSidebarRecent($0) }
-        let base = Array(recent.prefix(max(0, Self.collapsedLimit - openCount)))
-        let listed = Set(base.map(\.id))
-        let more = rest.filter { !listed.contains($0.id) }.prefix(extra)
-        // In the sort's order, whichever of them are listed.
-        let shownIDs = listed.union(more.map(\.id))
-        let closed = rest.filter { shownIDs.contains($0.id) }
-        return (open, closed, rest.count - closed.count)
-    }
+    private var layout: (open: [Session], closed: [Session], hidden: Int) { model.sidebarRows(project) }
 
     /// Session rows indent one shallow step: the badge starts under the
     /// project label's first letter (header: 4pt padding + 12pt chevron column
@@ -976,7 +950,7 @@ private struct ProjectDisclosure: View {
         // first disclosure of a snapshot run subscribes; every other one gets
         // an empty publisher, so production pays nothing per project.
         .onReceive(WindowSnapshot.debugPublisher(for: .templeDebugToggleFirstProject, enabled: isFirst)) { _ in
-            withAnimation(.easeInOut(duration: 0.18)) { expanded.toggle() }
+            withAnimation(.easeInOut(duration: 0.18)) { toggleExpanded() }
         }
     }
 
@@ -1004,10 +978,10 @@ private struct ProjectDisclosure: View {
                         // no surprise. "Older": what is folded is outside the
                         // last week, or past the first rows. Each click
                         // reveals one batch.
-                        sidebarExpander("Show \(layout.hidden) older") { extra += Self.batch }
+                        sidebarExpander("Show \(layout.hidden) older") { setExtra(extra + Self.batch) }
                     }
                     if extra > 0 {
-                        sidebarExpander("Show fewer") { extra = 0 }
+                        sidebarExpander("Show fewer") { setExtra(0) }
                     }
                 }
                 // Starts on the session title column, under the row text — a
@@ -1279,7 +1253,7 @@ private struct ProjectDisclosure: View {
         // matching the chevron. The `+` overlay keeps its own action.
         .contentShape(Rectangle())
         .onHover { headerHovering = $0 }
-        .onTapGesture { withAnimation(.easeInOut(duration: 0.18)) { expanded.toggle() } }
+        .onTapGesture { withAnimation(.easeInOut(duration: 0.18)) { toggleExpanded() } }
         .contextMenu { headerContextMenu }
         .overlay(alignment: .topTrailing) {
             // Quiet until the pointer is on the row, like Finder's "Hide".
@@ -1350,7 +1324,7 @@ private struct ProjectDisclosure: View {
     }
 }
 
-/// A project heading's one line: the chevron, the name, on a host `@host`,
+/// A project heading's one line: the chevron, the name, on a host its `HostTag`,
 /// then the rule to the edge. Room gives way in this order: the rule, down
 /// to `ruleMinimum`; then the host, from the middle; the name last. Each
 /// is its own child of one stack with its own priority: grouped, the name
@@ -1366,7 +1340,10 @@ struct ProjectHeadingLine: View {
     var measured: ((_ name: CGFloat, _ host: CGFloat?) -> Void)?
 
     /// The least of the rule a host's heading keeps before its host gives way.
-    static let ruleMinimum: CGFloat = 12
+    /// With the rule's lead-in (none on a host's heading) it leaves the
+    /// `+`'s glyph clear of the host on hover, and room for the whole
+    /// tag of masterblaster-mentes at the default sidebar width.
+    static let ruleMinimum: CGFloat = 11
 
     var body: some View {
         let remote = title.hostLabel != nil
@@ -1390,11 +1367,7 @@ struct ProjectHeadingLine: View {
                 // A tag, not a title: lowercase as the host spells it,
                 // unspaced, a step quieter than the name, and giving way
                 // before the name, from the middle so "-mentes" survives.
-                Text(host)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                HostTag(host: host)
                     .background(measure(\.host))
                     .layoutPriority(-1)
             }
@@ -1402,7 +1375,10 @@ struct ProjectHeadingLine: View {
                 .fill(Palette.hairline)
                 .frame(height: 1)
                 .frame(minWidth: remote ? Self.ruleMinimum : 0)
-                .padding(.leading, 4)
+                // A host's heading spends no lead-in: the stack's own gap
+                // after the host matches the one before it, and the 4 pt
+                // went to the tag's computer (cold read, 2026-12-04).
+                .padding(.leading, remote ? 0 : 4)
                 // A host's heading never changes width on hover: making room
                 // for the `+` squeezed the host and re-truncated it
                 // mid-animation. The `+` sits over the rule's end, and the
@@ -1461,13 +1437,24 @@ private struct ProjectDropDelegate: DropDelegate {
 
     /// Called on every pointer move; the whole rail re-renders on a publish,
     /// so write only when the slot actually changes.
-    private func show(_ info: DropInfo) {
+    /// False where the sidebar couldn't keep the project (the model says
+    /// why): no line is drawn and a release there does nothing.
+    private func show(_ info: DropInfo) -> Bool {
         // No drag in flight (the drop already landed) — a straggling update
         // must not resurrect the line the drop just cleared.
-        guard model.draggedProjectKey != nil else { return }
-        let slot = AppModel.ProjectDropSlot(key: target, edge: edge(info.location))
+        guard let dragged = model.draggedProjectKey else { return false }
+        let edge = edge(info.location)
+        guard model.projectDropHolds(dragged, at: edge, of: target) else {
+            if model.projectDropOwner == row {
+                model.projectDropOwner = nil
+                model.projectDropSlot = nil
+            }
+            return false
+        }
+        let slot = AppModel.ProjectDropSlot(key: target, edge: edge)
         model.projectDropOwner = row
         if model.projectDropSlot != slot { model.projectDropSlot = slot }
+        return true
     }
 
     func validateDrop(info: DropInfo) -> Bool {
@@ -1476,11 +1463,10 @@ private struct ProjectDropDelegate: DropDelegate {
             && model.draggedProjectKey != target
     }
 
-    func dropEntered(info: DropInfo) { show(info) }
+    func dropEntered(info: DropInfo) { _ = show(info) }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
-        show(info)
-        return DropProposal(operation: .move)
+        DropProposal(operation: show(info) ? .move : .forbidden)
     }
 
     func dropExited(info: DropInfo) {
@@ -1494,9 +1480,11 @@ private struct ProjectDropDelegate: DropDelegate {
 
     func performDrop(info: DropInfo) -> Bool {
         guard let path = model.draggedProjectKey else { return false }
+        let holds = model.projectDropHolds(path, at: edge(info.location), of: target)
         model.endProjectDrag()
         // Updates queued before the mouse-up can land after this returns.
         DispatchQueue.main.async { model.endProjectDrag() }
+        guard holds else { return false }
         switch edge(info.location) {
         case .top: model.moveProject(path, before: target)
         default: model.moveProject(path, after: target)
@@ -1553,8 +1541,8 @@ struct ProjectHeaderTitle: Equatable {
         host = key.host.isLocal ? nil : key.host.rawValue
     }
 
-    /// What follows the name: `@host`, or nothing on this Mac.
-    var hostLabel: String? { host.map { "@" + $0 } }
+    /// The host, drawn as a `HostTag` after the name, or nil on this Mac.
+    var hostLabel: String? { host }
 
     /// The tooltip: `host:/path` on a host, nothing here.
     static func help(_ key: ProjectKey) -> String { key.host.isLocal ? "" : "\(key.host.rawValue):\(key.path)" }

@@ -94,6 +94,12 @@ struct TabStripTrailingCluster: View {
     /// The hover circle, the sidebar toolbar buttons' size.
     static let hoverDiameter: CGFloat = 30
 
+    /// Whether a point in the button's own square is over its circle.
+    static func isOverCircle(_ point: CGPoint) -> Bool {
+        let radius = hoverDiameter / 2
+        return hypot(point.x - radius, point.y - radius) <= radius
+    }
+
     var body: some View {
         // Needs somewhere to start: the strip also shows for a lone Settings tab,
         // which belongs to no project, and a `+` whose every row is a dead row is
@@ -117,7 +123,15 @@ struct TabStripTrailingCluster: View {
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
             .fixedSize()
-            .onHover { hovering = $0 }
+            .frame(width: Self.hoverDiameter, height: Self.hoverDiameter)
+            // Lit only over the circle, the shape that takes the click: an
+            // `onHover` lit it over the whole square, corners included.
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let point): hovering = Self.isOverCircle(point)
+                case .ended: hovering = false
+                }
+            }
             .help("New session in this project (⌘T)")
         }
     }

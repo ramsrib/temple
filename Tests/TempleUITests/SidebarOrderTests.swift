@@ -348,14 +348,86 @@ final class SidebarOrderTests: XCTestCase {
     }
 
     /// The arrow keys walk the screen's order: a folded project's sessions
-    /// come after the shown projects', as the open fold lists them.
+    /// come after the shown projects', as the open fold lists them, and
+    /// only once it is open (Mentes 9cd57d57: ↓ past the last row on screen
+    /// highlighted a session nobody could see, and Return opened it).
     func testTheKeyboardWalksTheScreensOrder() {
         let rows = (0..<9).map { Fixture.row(String(format: "s%02d", $0), project: String(format: "/p/p%02d", $0),
                                              updated: TimeInterval($0)) }
         let model = makeModel(rows)
         model.setSidebarSort(.name)
-        XCTAssertEqual(model.highlightableSessions.map(\.sessionID).last, "s00")
         XCTAssertEqual(model.highlightableSessions.map(\.sessionID).first, "s01")
+        XCTAssertEqual(model.highlightableSessions.map(\.sessionID).last, "s08", "p00 is folded away")
+        model.sidebarFolds.expandedBlocks.insert(.local)
+        XCTAssertEqual(model.highlightableSessions.map(\.sessionID).last, "s00")
+
+        for _ in 0..<20 { model.moveHighlight(by: 1) }
+        XCTAssertEqual(model.highlightedID?.id, "s00")
+        model.sidebarFolds.expandedBlocks.remove(.local)
+        model.highlightedID = nil
+        for _ in 0..<20 { model.moveHighlight(by: 1) }
+        XCTAssertEqual(model.highlightedID?.id, "s08", "↓ stops at the last row on screen")
+    }
+
+    /// A drag shows a line only where the project will land (Mentes
+    /// 9cd57d57): an open project, which the cap always shows, can't go
+    /// among the folded ones (it showed back above them); a closed one can,
+    /// and just after the last shown project is fine for both.
+    func testAnOpenProjectCantBeDroppedAmongTheFoldedOnes() {
+        let rows = (0..<11).map { Fixture.row(String(format: "s%02d", $0), project: String(format: "/p/p%02d", $0),
+                                             updated: TimeInterval($0)) }
+        let model = makeModel(rows)
+        model.setSidebarSort(.custom)
+        open(model, "s05")
+        pump()
+        let block = model.sidebarBlocks(model.displayProjects)[0]
+        XCTAssertGreaterThanOrEqual(block.folded.count, 2)
+        let openKey = Fixture.key("/p/p05")
+        XCTAssertTrue(block.shown.contains { $0.key == openKey })
+        let closedShown = try! XCTUnwrap(block.shown.first { $0.key != openKey }).key
+        let firstFolded = block.folded[0].key, secondFolded = block.folded[1].key
+
+        XCTAssertFalse(model.projectDropHolds(openKey, at: .bottom, of: firstFolded))
+        XCTAssertFalse(model.projectDropHolds(openKey, at: .top, of: secondFolded))
+        XCTAssertTrue(model.projectDropHolds(openKey, at: .top, of: firstFolded), "just after the last shown")
+        XCTAssertTrue(model.projectDropHolds(closedShown, at: .bottom, of: firstFolded))
+        XCTAssertFalse(model.projectDropHolds(openKey, at: .top, of: openKey))
+
+        // A closed one dropped among them shows where it was dropped.
+        model.moveProject(closedShown, after: firstFolded)
+        let after = model.sidebarBlocks(model.displayProjects)[0]
+        let screen = (after.shown + after.folded).map(\.key)
+        XCTAssertEqual(screen.firstIndex(of: closedShown).map { screen[$0 - 1] }, firstFolded)
+    }
+
+    /// A search shows closed projects even with Open Only on; a drop on one
+    /// of them reorders (Mentes 9cd57d57: the list a drop edited left them
+    /// out, so the drop did nothing).
+    func testAProjectDropWorksOnClosedProjectsASearchShowsUnderOpenOnly() {
+        let rows = (0..<3).map { Fixture.row("s\($0)", project: "/p/p\($0)", title: "Title \($0)", updated: TimeInterval($0)) }
+        let model = makeModel(rows)
+        model.setSidebarSort(.name)
+        model.setSidebarOpenOnly(true)
+        model.searchText = "Title"
+        XCTAssertEqual(model.displayProjects.map(\.key.name), ["p0", "p1", "p2"])
+        XCTAssertTrue(model.projectDropHolds(Fixture.key("/p/p2"), at: .top, of: Fixture.key("/p/p0")))
+        model.moveProject(Fixture.key("/p/p2"), before: Fixture.key("/p/p0"))
+        XCTAssertEqual(model.sidebarOptions.sort, .custom)
+        XCTAssertEqual(model.displayProjects.map(\.key.name), ["p2", "p0", "p1"])
+    }
+
+    /// A folded project's rows, and those past its "Show N older", are not
+    /// walked; Show older brings them in.
+    func testTheKeyboardSkipsAFoldedProjectAndRowsPastShowOlder() {
+        let many = (0..<9).map { Fixture.row(String(format: "m%02d", $0), project: "/p/many", updated: TimeInterval(100 + $0)) }
+        let model = makeModel(many + [Fixture.row("x", project: "/p/other", updated: 50)])
+        let walked = { model.highlightableSessions.map(\.sessionID) }
+        let manyKey = Fixture.key("/p/many")
+        XCTAssertEqual(walked().filter { $0.hasPrefix("m") }.count, SidebarOptions.rowsBeforeShowMore)
+        model.sidebarFolds.extraRows[manyKey] = 10
+        XCTAssertEqual(walked().filter { $0.hasPrefix("m") }.count, 9)
+        model.sidebarFolds.collapsedProjects.insert(manyKey)
+        XCTAssertEqual(walked(), ["x"])
     }
 
     func testOpenOnlyListsOpenSessionsAndOnlyProjectsWithOne() {

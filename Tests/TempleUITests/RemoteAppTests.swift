@@ -402,8 +402,8 @@ final class RemoteAppTests: XCTestCase {
     func testAHostsProjectHeadingPutsTheHostOnTheHeadingLine() {
         let remote = ProjectHeaderTitle(ProjectKey(host: HostID(rawValue: "Box-Mentes"), path: "/home/u/temple-cu-1a"))
         XCTAssertEqual(remote, ProjectHeaderTitle(name: "TEMPLE-CU-1A", host: "Box-Mentes"))
-        XCTAssertEqual(remote.hostLabel, "@Box-Mentes", "as typed, not uppercased")
-        XCTAssertEqual(ProjectHeaderTitle(ProjectKey(host: hostID, path: "/home/u/temple-cu-1a")).hostLabel, "@box")
+        XCTAssertEqual(remote.hostLabel, "Box-Mentes", "as typed, not uppercased")
+        XCTAssertEqual(ProjectHeaderTitle(ProjectKey(host: hostID, path: "/home/u/temple-cu-1a")).hostLabel, "box")
         XCTAssertEqual(ProjectHeaderTitle.help(ProjectKey(host: hostID, path: "/home/u/temple-cu-1a")), "box:/home/u/temple-cu-1a")
         let local = ProjectHeaderTitle(ProjectKey(host: .local, path: "/Users/me/temple"))
         XCTAssertEqual(local, ProjectHeaderTitle(name: "TEMPLE", host: nil))

@@ -246,7 +246,12 @@ final class GhosttyRuntimeTests: XCTestCase {
         guard case .imageNotSaved(let error)? = GhosttySurfaceView.pasted(from: pasteboard) else {
             return XCTFail("\(String(describing: GhosttySurfaceView.pasted(from: pasteboard)))")
         }
-        XCTAssertFalse(error.isEmpty)
+        XCTAssertTrue(error.hasPrefix("Temple saves a pasted image as a file before passing it to the agent"), error)
+        XCTAssertTrue(error.contains(" Paste again. If it still fails,"), error)
+        XCTAssertFalse(error.contains("space"), "no disk advice for an error that isn't about space: \(error)")
+        XCTAssertTrue(error.contains("Folder: \(blocker.path)/Temple/"), error)
+        let full = GhosttySurfaceView.imageNotSavedReason(CocoaError(.fileWriteOutOfSpace), folder: blocker)
+        XCTAssertTrue(full.contains("Free some space on this Mac's disk, then paste again."), full)
         XCTAssertNil(GhosttySurfaceView.pastedFiles(from: pasteboard), "no file to hand over")
         guard case .imageNotSaved? = GhosttySurfaceView.droppedContent(from: pasteboard) else {
             return XCTFail("a drop of only the image says so")

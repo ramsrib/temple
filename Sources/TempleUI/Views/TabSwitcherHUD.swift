@@ -97,9 +97,7 @@ struct TabSwitcherHUD: View {
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
                     if let host = ProjectNameLabel.hostTag(tab.projectKey) {
-                        Text(host)
-                            .font(.system(size: 12))
-                            .foregroundStyle(.tertiary)
+                        HostTag(host: host, font: .system(size: 12))
                     }
                 }
                 .lineLimit(1)

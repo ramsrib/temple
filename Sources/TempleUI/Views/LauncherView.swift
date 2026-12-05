@@ -288,12 +288,8 @@ private struct LauncherRow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 if let detailTag {
-                    Text(detailTag)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: 160, alignment: .leading)
+                    HostTag(host: detailTag, font: .system(size: 12), prefix: "on")
+                        .frame(maxWidth: 180, alignment: .leading)
                 }
                 Spacer(minLength: 12)
                 if let shortcut {
@@ -367,11 +363,7 @@ private struct ContinueRow: View {
                             .truncationMode(.middle)
                             .frame(maxWidth: 150, alignment: .trailing)
                         if let tag = ProjectNameLabel.hostTag(project) {
-                            Text(tag)
-                                .font(.system(size: 11))
-                                .foregroundStyle(.tertiary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
+                            HostTag(host: tag)
                                 .frame(maxWidth: 120, alignment: .leading)
                         }
                     }

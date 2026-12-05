@@ -154,6 +154,11 @@ public final class AppModel: ObservableObject {
 
     /// The rail's View Options. Each setter writes only its own key.
     @Published public private(set) var sidebarOptions: SidebarOptions
+    /// What the sidebar has folded away. Kept here, not in the views, so
+    /// the arrow keys walk the rows on screen (Mentes 9cd57d57): from view
+    /// state, the model walked every project's sessions, and ↓ past the
+    /// last visible row highlighted one inside a fold. Not persisted.
+    @Published public var sidebarFolds = SidebarFolds()
     public func setSidebarSort(_ sort: SidebarOptions.Sort) {
         guard sidebarOptions.sort != sort else { return }
         sidebarOptions.sort = sort
@@ -1888,7 +1893,10 @@ public final class AppModel: ObservableObject {
         // a drop is read against what the person sees. The sort's own order
         // put folded projects between shown ones, so a drop on a visible
         // project could be a no-op, or move a hidden one into view.
-        var keys = sidebarBlocks(sidebarProjects(matching: "")).flatMap { $0.shown + $0.folded }.map(\.key)
+        // Closed projects too: a search lists them under Open Only, and a
+        // drop on one must find it.
+        var keys = sidebarBlocks(sidebarProjects(matching: "", includeClosed: true))
+            .flatMap { $0.shown + $0.folded }.map(\.key)
         guard let from = keys.firstIndex(of: key) else { return }
         keys.remove(at: from)
         guard let to = slot(keys), to != from else { return }
@@ -1940,10 +1948,7 @@ public final class AppModel: ObservableObject {
         // has no row) makes its project open too. Only those: a tab with a
         // session goes through the held open group, so opening one doesn't
         // move projects under the pointer.
-        let group = sidebarOpenGroup()
-        var kept = Set(all.filter { $0.sessions.contains { group.isOpen($0.id) } }.map(\.key))
-        kept.formUnion(openSessions.tabs.filter { $0.kind == .session && $0.sessionKey == nil }.map(\.projectKey))
-        if let activeKey = openSessions.activeProjectKey { kept.insert(activeKey) }
+        var kept = alwaysShown(all)
         // Closed projects fill in recency, except under Custom, where the
         // person's own order is the priority: a project dragged to the top
         // is one they expect to see. Recent Activity's list order is recency;
@@ -1982,6 +1987,35 @@ public final class AppModel: ObservableObject {
         }
         // In the list's own order: the sort decides where each one sits.
         return all.filter { kept.contains($0.key) }
+    }
+
+    /// The projects the cap never folds: those with a session open (the
+    /// held open group), with a tab whose agent has no session yet, and the
+    /// active one.
+    private func alwaysShown(_ all: [SessionRowProject]) -> Set<ProjectKey> {
+        let group = sidebarOpenGroup()
+        var kept = Set(all.filter { $0.sessions.contains { group.isOpen($0.id) } }.map(\.key))
+        kept.formUnion(openSessions.tabs.filter { $0.kind == .session && $0.sessionKey == nil }.map(\.projectKey))
+        if let activeKey = openSessions.activeProjectKey { kept.insert(activeKey) }
+        return kept
+    }
+
+    /// Whether the sidebar would show `key` where a drop at `edge` of
+    /// `target` puts it, so a drag shows a line only where the project will
+    /// land (Mentes 9cd57d57). Two places it can't: among a block's folded
+    /// projects, for one the cap always shows (an open project dropped
+    /// there was shown above them again), and in another machine's block,
+    /// which grouping by machine puts it straight back out of.
+    public func projectDropHolds(_ key: ProjectKey, at edge: Edge, of target: ProjectKey) -> Bool {
+        guard key != target else { return false }
+        let all = displayProjects
+        let blocks = sidebarBlocks(all)
+        guard let block = blocks.first(where: { ($0.shown + $0.folded).contains { $0.key == target } }) else { return false }
+        guard (block.shown + block.folded).contains(where: { $0.key == key }) else { return false }
+        guard let index = block.folded.firstIndex(where: { $0.key == target }) else { return true }
+        // Before the first folded project is after the last shown one.
+        let amongFolded = edge == .bottom || index > 0
+        return !(amongFolded && alwaysShown(all).contains(key))
     }
 
     /// The sidebar's project list as blocks: one per machine when grouped
@@ -2034,10 +2068,46 @@ public final class AppModel: ObservableObject {
         return visibleRows.filter { $0.project != nil && $0.state.pinned && (q.isEmpty || $0.displayTitle.localizedCaseInsensitiveContains(q)) }
     }
 
-    /// In the screen's order: each block's shown projects, then its folded
-    /// ones, as an expanded fold lists them.
+    /// The rows on screen, in the screen's order: Pinned, then each
+    /// block's shown projects and, with its fold open, its folded ones; a
+    /// folded host, a folded project and the rows past a project's "Show
+    /// N older" are skipped, as the sidebar skips them.
     public var highlightableSessions: [Session] {
-        pinnedSessions + sidebarBlocks(displayProjects).flatMap { $0.shown + $0.folded }.flatMap(\.sessions)
+        let folds = sidebarFolds
+        let blocks = sidebarBlocks(displayProjects).filter { block in
+            !(block.host.map(folds.collapsedHosts.contains) ?? false)
+        }
+        let projects = blocks.flatMap { folds.expandedBlocks.contains($0.id) ? $0.shown + $0.folded : $0.shown }
+        return pinnedSessions + projects.filter { !folds.collapsedProjects.contains($0.key) }.flatMap { project in
+            let rows = sidebarRows(project)
+            return rows.open + rows.closed
+        }
+    }
+
+    /// What a project lists: its open group whole, then (with no search)
+    /// the closed sessions active in the last week, in the session sort, up
+    /// to six rows in all; each "Show N older" reveals ten more in the same
+    /// sort. A search lists every match, six first.
+    public func sidebarRows(_ project: SessionRowProject) -> (open: [Session], closed: [Session], hidden: Int) {
+        let extra = sidebarFolds.extraRows[project.key] ?? 0
+        let limit = SidebarOptions.rowsBeforeShowMore
+        let sessions = project.sessions
+        let openCount = sessions.prefix { inSidebarOpenGroup($0.id) }.count
+        let open = Array(sessions.prefix(openCount))
+        let rest = Array(sessions.dropFirst(openCount))
+        if !searchText.trimmingCharacters(in: .whitespaces).isEmpty {
+            let shown = Array(sessions.prefix(limit + extra))
+            let closed = Array(shown.dropFirst(min(openCount, shown.count)))
+            return (Array(shown.prefix(openCount)), closed, sessions.count - shown.count)
+        }
+        let recent = rest.filter { inSidebarRecent($0) }
+        let base = Array(recent.prefix(max(0, limit - openCount)))
+        let listed = Set(base.map(\.id))
+        let more = rest.filter { !listed.contains($0.id) }.prefix(extra)
+        // In the sort's order, whichever of them are listed.
+        let shownIDs = listed.union(more.map(\.id))
+        let closed = rest.filter { shownIDs.contains($0.id) }
+        return (open, closed, rest.count - closed.count)
     }
 
     public func moveHighlight(by delta: Int) {

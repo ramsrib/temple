@@ -103,6 +103,16 @@ struct ProjectSwitcherHUD: View {
         return min(middle * step / (width - tileWidth), 1)
     }
 
+    /// The tile's last line: how many tabs the project has open, and on the
+    /// project you are leaving, that you are there. "current" read as "now"
+    /// or "up to date" and took the count's place; "N sessions" left open
+    /// whether it meant open, running, or ever (cold read, 2026-11-29).
+    nonisolated static func caption(tabs: Int, isCurrent: Bool) -> String {
+        let count = "\(tabs) tab\(tabs == 1 ? "" : "s")"
+        guard isCurrent else { return count + " open" }
+        return tabs == 0 ? "You're here" : "You're here · \(count) open"
+    }
+
     private func tile(_ path: ProjectKey, selected: Bool, hostLine: Bool) -> some View {
         let tabs = model.openSessions.tabs.filter { $0.kind == .session && $0.projectKey == path }
         let states = tabs.map(\.activity)
@@ -148,7 +158,7 @@ struct ProjectSwitcherHUD: View {
                 // optical difference: "This Mac" ends on capitals' line and
                 // "1 session" starts on lowercase's, so equal spacing
                 // measured equal (18 px each) and still looked a line apart.
-                Text(isCurrent ? "current" : "\(tabs.count) session\(tabs.count == 1 ? "" : "s")")
+                Text(Self.caption(tabs: tabs.count, isCurrent: isCurrent))
                     .font(.system(size: 12, weight: isCurrent ? .medium : .regular))
                     .tracking(isCurrent ? 0.4 : 0)
                     .foregroundStyle(.tertiary)

@@ -110,7 +110,7 @@ open tabs; any other session returns the next time it is opened
   right), its fold chevron at the right edge, a full-width rule above each
   host after the first, and its first project right under it. It folds and
   unfolds its projects like a project heading, the projects under it
-  without their `@host` tag. Choices are remembered; dragging a project
+  without their host tag. Choices are remembered; dragging a project
   heading switches the project sort to Custom, dragging a session the
   session sort. Someone who dragged projects before View Options existed
   starts on Custom. The dot on an open row says so on hover ("Open tab ·
@@ -197,7 +197,7 @@ open tabs; any other session returns the next time it is opened
 - A session on another machine ([Sessions on a host](#sessions-on-a-host))
   belongs to the project of its folder on that host. That project's heading
   is one line, like a local one, with the host after the name:
-  `› TEMPLE-DEMO  @masterblaster-mentes ───`, the host lowercase as it is
+  `› TEMPLE-DEMO  🖥 masterblaster-mentes ───` (a computer symbol, then the host), the host lowercase as it is
   spelled and quieter than the name, giving way before the name on a narrow sidebar;
   hover it for `host:/path`. A session's missing title, folder or date fills from its
   transcript on the host, looked up by its id when Temple starts and when you
@@ -255,10 +255,10 @@ The sidebar and tab bar form a two-part navigation model:
 - `⌘P` is the keyboard route between projects, shaped like the macOS app switcher
   rather than like `⌘K`: hold `⌘` and tap `P` to walk the projects you have work
   open in, most recently used first, and release `⌘` to land — so one tap returns
-  you to the project you were just in. The project you are leaving is marked
-  *current*. Landing on a project returns you to the session you last used there.
+  you to the project you were just in. Each tile says how many tabs the project
+  has open; the project you are leaving says *You're here* too. Landing on a project returns you to the session you last used there.
   `⌥⌘[` / `⌥⌘]` cycle without showing the switcher. A project on another
-  machine shows the machine (`@host`) on a line of its own under the name,
+  machine shows the machine's name on a line of its own under the name,
   so neither is cut to fit the other. Sessions get a search palette
   (`⌘K`); projects get a switcher, because you hold a handful of them in your head
   and search a hundred sessions.
@@ -707,7 +707,7 @@ things you come to it for, and nothing else
 
 **Start** has a New session row for each agent, named in full (New Claude
 Code session, New Codex session, New Antigravity session), the default agent
-first and the second agent next, as the `+` menu orders them, each saying where it starts ("in acme-api", with `@host` for a project
+first and the second agent next, as the `+` menu orders them, each saying where it starts ("in acme-api", with the host's tag, a computer and its name, for a project
 on another machine): the active project, else the last-used one. With no
 project yet the rows end in "…" and ask for a folder. They show `⌘T` and
 `⌥⌘T` while a project is active (the keys' condition). A last row, **New

@@ -44,3 +44,21 @@ public struct SidebarProjectBlock: Equatable, Sendable, Identifiable {
         self.host = host; self.shown = shown; self.folded = folded
     }
 }
+
+/// What the sidebar has folded away: blocks whose "N more projects" row is
+/// open, hosts and projects folded under their headings, and the rows each
+/// project's "Show N older" has revealed past its first few.
+public struct SidebarFolds: Equatable, Sendable {
+    /// By block id (this Mac's block is the ungrouped list's too).
+    public var expandedBlocks: Set<HostID> = []
+    /// Hosts whose projects are folded under their heading (Group by Host).
+    public var collapsedHosts: Set<HostID> = []
+    public var collapsedProjects: Set<ProjectKey> = []
+    /// Rows revealed past a project's first few, ten a click.
+    public var extraRows: [ProjectKey: Int] = [:]
+    public init() {}
+
+    public mutating func toggle<T: Hashable>(_ value: T, in set: WritableKeyPath<SidebarFolds, Set<T>>) {
+        if self[keyPath: set].contains(value) { self[keyPath: set].remove(value) } else { self[keyPath: set].insert(value) }
+    }
+}

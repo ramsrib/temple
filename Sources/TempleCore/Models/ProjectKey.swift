@@ -15,5 +15,5 @@ public struct ProjectKey: Hashable, Codable, Sendable {
     /// read by every project heading and label on every redraw, and a
     /// host's path is not on this Mac's disk to ask about.
     public var name: String { (path as NSString).lastPathComponent }
-    public var displayName: String { host.isLocal ? name : "\(name) @\(host.rawValue)" }
+    public var displayName: String { host.isLocal ? name : "\(name) on \(host.rawValue)" }
 }

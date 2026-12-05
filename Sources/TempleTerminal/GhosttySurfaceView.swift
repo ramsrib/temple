@@ -965,6 +965,20 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
     /// Where images are written; a test points it somewhere unwritable.
     static var spillRoot: () -> URL = { FileManager.default.temporaryDirectory }
 
+    /// Why a pasted image couldn't be saved, in the system's words, with
+    /// advice that follows them (disk space only when the disk is full)
+    /// and the folder last, where its length doesn't bury the rest (cold
+    /// reads, 2026-12-04).
+    static func imageNotSavedReason(_ error: Error, folder: URL) -> String {
+        let nsError = error as NSError
+        let full = nsError.code == NSFileWriteOutOfSpaceError
+            || (nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(ENOSPC))
+        let retry = full ? "Free some space on this Mac's disk, then paste again." : "Paste again."
+        return "Temple saves a pasted image as a file before passing it to the agent, and macOS didn't let it "
+            + "save one: \(nsError.localizedDescription) \(retry) If it still fails, save the image to a file "
+            + "yourself and drag that file into this terminal. Folder: \(folder.path)"
+    }
+
     /// Write image data to a temp file (`image.png`).
     static func spillImageToFile(from pasteboard: NSPasteboard) -> SpilledImage {
         let png: Data?
@@ -975,7 +989,12 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
         } else {
             return .none
         }
-        guard let png else { return .failed("The image couldn't be converted to PNG.") }
+        // The reason says what to do: a person can't fix a conversion, but
+        // a file of the image can be dropped (cold read, 2026-12-04).
+        guard let png else {
+            return .failed("Its format couldn't be turned into a PNG. Save the image to a file first "
+                           + "(in a browser, Control-click it and choose Save Image As), then drag that file into this terminal.")
+        }
 
         // A folder of its own, so the file can be called what it is: a tab
         // copying it to another machine shows its name.
@@ -991,7 +1010,9 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
             // Nothing half-written is left behind for a path nobody was given.
             try? FileManager.default.removeItem(at: directory)
             GhosttyApp.logger.error("dropped image could not be written: \(String(describing: error), privacy: .public)")
-            return .failed(error.localizedDescription)
+            // Where, so "that folder" is one a person can find, and what to
+            // check before trying again.
+            return .failed(Self.imageNotSavedReason(error, folder: directory))
         }
     }
 

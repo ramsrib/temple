@@ -43,14 +43,14 @@ final class ProjectHeadingLayoutTests: XCTestCase {
     }
 
     private var hostIdeal: CGFloat {
-        ideal(Text(title.hostLabel ?? "").font(.system(size: 11)))
+        ideal(HostTag(host: title.hostLabel ?? ""))
     }
 
     func testTheWholeHostFitsAtTheDefaultSidebarWidth() throws {
-        XCTAssertEqual(title.hostLabel, "@masterblaster-mentes")
+        XCTAssertEqual(title.hostLabel, "masterblaster-mentes")
         let laid = layOut(sidebar: Self.defaultSidebar)
         let host = try XCTUnwrap(laid.host, "the host was laid out")
-        XCTAssertGreaterThanOrEqual(host, hostIdeal - 0.5, "the whole @masterblaster-mentes, the rule giving way first")
+        XCTAssertGreaterThanOrEqual(host, hostIdeal - 0.5, "the whole masterblaster-mentes tag, the rule giving way first")
         XCTAssertGreaterThanOrEqual(laid.name, nameIdeal - 0.5, "the name whole")
     }
 
