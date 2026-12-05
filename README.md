@@ -1,9 +1,9 @@
 # Temple
 
-An IDE for your Claude Code, Codex and Antigravity agents. Temple starts your
-agent sessions in its own terminal tabs, organizes them by project and keeps
-them all a click away, so you stop hunting through terminal tabs to find the
-work you were doing.
+A native Mac terminal for Claude Code, Codex and Antigravity. Temple starts
+your agent sessions in tabs inside one window, organizes them by project and
+keeps them all a click away, so you stop hunting through terminal tabs to find
+the work you were doing.
 
 - Switch between sessions across projects without losing your place: ⌃⇥
   cycles through the tabs you last visited, ⌘P through your projects, and ⌘K

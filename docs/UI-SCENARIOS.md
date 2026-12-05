@@ -83,7 +83,7 @@ export TEMPLE_SNAPSHOT_APPEARANCE=light
 "$demo_app"
 ```
 
-Execute setup sequentially and stop on any error. The final line runs in the foreground as written; a runner must use its supported background-job facility to retain control. Do not assume the PID of `make` is the app PID. Record app PID and executable path from the process list. Compare `ps -axo pid=,command=` with the launch record; the installed app normally runs from `/Applications` as `Temple`, the demo copy as `TempleDemo`. Confirm the demo shows only `acme-api`, `storefront`, `notes-app`, `pipeline`, `dotfiles`, and, when visible, `legacy-tools`. Fake names alone are a second check, not proof of PID identity. Never reuse PID 17819 from the first pass.
+Execute setup sequentially and stop on any error. The final line runs in the foreground as written; a runner must use its supported background-job facility to retain control. Do not assume the PID of `make` is the app PID. Record app PID and executable path from the process list. Compare `ps -axo pid=,command=` with the launch record; the installed app normally runs from `/Applications` as `Temple`, the demo copy as `TempleDemo`. Confirm the demo shows only `acme-api`, `storefront`, `notes-app`, `pipeline`, `infra`, and, when visible, `legacy-tools`. Fake names alone are a second check, not proof of PID identity. Never reuse PID 17819 from the first pass.
 
 For AppleScript target every operation inside:
 
@@ -136,11 +136,11 @@ Fresh seed, empty demo state, import before prune, then wait for launch's comple
 | storefront | 4 | 1 | 5 | 5 | 0 |
 | notes-app | 3 | 0 | 3 | 3 | 0 |
 | pipeline | 3 | 0 | 3 | 3 | 0 |
-| dotfiles | 2 | 0 | 2 | 2 | 0 |
+| infra | 2 | 0 | 2 | 2 | 0 |
 | legacy-tools | 3 | 0 | 3 | 0 | 3 |
 | Total | 23 | 2 | 25 | 22 | 3 |
 
-The fresh sidebar order is acme-api, storefront, notes-app, pipeline, dotfiles. The first project has six visible rows and **Show 3 more**. All other active projects fit the six-row cap. There are no open terminals or pinned rows. The fixture has only six projects, so **N MORE PROJECTS** needs an extension with more than eight visible projects.
+The fresh sidebar order is acme-api, storefront, notes-app, pipeline, infra. The first project has six visible rows and **Show 3 more**. All other active projects fit the six-row cap. There are no open terminals or pinned rows. The fixture has only six projects, so **N MORE PROJECTS** needs an extension with more than eight visible projects.
 
 | Project | Exact seeded titles, in fixture order |
 |---|---|
@@ -150,7 +150,7 @@ The fresh sidebar order is acme-api, storefront, notes-app, pipeline, dotfiles. 
 | storefront (Codex) | convert the legacy sass to css modules |
 | notes-app | offline sync conflicts are duplicating notes; swiftui list scroll jank on large documents; add full text search over the local db |
 | pipeline | the nightly job silently drops rows, help me find where; parallelize the backfill, it takes 6 hours; set up alerting for the ingestion lag |
-| dotfiles | clean up my zsh startup, it takes 400ms; script to sync my brew packages across machines |
+| infra | terraform wants to recreate the load balancer, why?; move the CI cache to the shared bucket |
 | legacy-tools | port the release script from bash to python; why does the nightly build only fail on tuesdays; document the old deploy runbook before we retire it |
 
 The legacy-tools sessions are respectively 9, 20 and 45 days old. `--prune` deletes only their transcripts after membership import, mimicking retention cleanup. `pruned.txt` records their paths; `<path>.kept` preserves a copy. Their project folder still exists, so expect **No transcript**, not **No folder**. Copying a kept file back does not restore membership visibility. UUIDs and calendar headers change with seed time and timezone; do not hardcode the first pass's dates or 18:08 timestamps.
@@ -240,8 +240,8 @@ Fixture variants must be described in the run log with titles, IDs, membership, 
 #### SID-001: Groups, badges and expansion
 - **Priority:** P1. **Safety:** Safe in demo, use disclosures only.
 - **Preconditions:** Fresh active sidebar, no pins or manual order.
-- **Steps:** Inspect five uppercase group labels, hairline rules, Claude/Codex badges and acme-api's six rows. Click **Show 3 more**, then **Show fewer**. Fold/unfold acme-api and scroll to dotfiles.
-- **Expected:** Nine acme-api rows appear when expanded; folding stays within its group's box. Both dotfiles rows are reachable above notice/footer. Header hover reveals a project `+` without starting anything.
+- **Steps:** Inspect five uppercase group labels, hairline rules, Claude/Codex badges and acme-api's six rows. Click **Show 3 more**, then **Show fewer**. Fold/unfold acme-api and scroll to infra.
+- **Expected:** Nine acme-api rows appear when expanded; folding stays within its group's box. Both infra rows are reachable above notice/footer. Header hover reveals a project `+` without starting anything.
 - **Notes:** Rows are approximately 32 points high; no scrollbar is expected in this rail.
 
 #### SID-002: Project and session caps
@@ -282,7 +282,7 @@ Fixture variants must be described in the run log with titles, IDs, membership, 
 #### SID-007: Project drag ordering
 - **Priority:** P1. **Safety:** Needs care, real drag support and demo-state persistence.
 - **Preconditions:** Five active projects; no agent launch.
-- **Steps:** Drag dotfiles header above acme-api's header, then below storefront's body. Fold a target and drop in its lower header half. Inspect launcher order; relaunch only under approved demo lifecycle setup.
+- **Steps:** Drag infra header above acme-api's header, then below storefront's body. Fold a target and drop in its lower header half. Inspect launcher order; relaunch only under approved demo lifecycle setup.
 - **Expected:** Insertion line, header-shaped preview and dimmed source group agree with the drop. Header means above, body/lower collapsed half means below. Order persists; launcher heading becomes **Projects** and follows its first five. An unplaced new fake project appears above the placed block.
 - **Notes:** ADR-017. Do not treat failed synthetic drags as successful ordering. A missed drop must not paste a path into a terminal.
 
@@ -973,7 +973,7 @@ Retired IDs: TER-001, TER-002, TER-003, TER-005. Their reserved headings remain 
 | WIN-003 | SKIP | Layout observed at approximately 901×653, 1000×700 and 1470×923. Traffic lights and sidebar aligned outside Shortcuts. Exact minimum and sidebar bounds unproven; splitter drag did not resize. |
 | WIN-004 | SKIP | ⌘B collapse/reopen passed on launcher; controls moved beside traffic lights and notice remained. Drag-hover and animation-frame branches not exercised. |
 | WIN-005 | SKIP | Wide one-row, compact two-row and narrow merged-filter tiers observed; Restore stayed visible. Exact below-600 detail tier and every search/scroll combination untested. |
-| SID-001 | PASS | Show 3 more revealed all nine acme-api rows; Show fewer and group fold/unfold worked. Both dotfiles rows reached above notice/footer. |
+| SID-001 | PASS | Show 3 more revealed all nine acme-api rows; Show fewer and group fold/unfold worked. Both infra rows reached above notice/footer. |
 | SID-002 | SKIP | Base fixture has only five active projects and nine rows in its largest project. |
 | SID-003 | SKIP | Arrow input did not open a chip, but moving highlight was not conclusively captured; no unsafe Return workaround used. |
 | SID-004 | SKIP | Magnifier search deploy showed staging row; replacing with orders worked; Esc cleared/closed. Hidden-rail focus, × and empty-blur branches not exercised. |

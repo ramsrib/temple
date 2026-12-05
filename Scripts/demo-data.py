@@ -65,9 +65,9 @@ CLAUDE_SESSIONS = {
         ("swiftui list scroll jank on large documents", 700),
         ("add full text search over the local db", 6000),
     ],
-    "dotfiles": [
-        ("clean up my zsh startup, it takes 400ms", 130),
-        ("script to sync my brew packages across machines", 5000),
+    "infra": [
+        ("terraform wants to recreate the load balancer, why?", 130),
+        ("move the CI cache to the shared bucket", 5000),
     ],
 }
 
@@ -221,17 +221,20 @@ def main():
         cwd = f"{PROJECTS}/{name}"
         sid = str(uuid.uuid4())
         when = now - timedelta(minutes=minutes_ago)
+        stamp = when.isoformat().replace("+00:00", "Z")
+        # Every rollout line carries its own timestamp, as Codex writes them.
         lines = [
-            {"type": "session_meta", "payload": {
+            {"timestamp": stamp, "type": "session_meta", "payload": {
                 "session_id": sid, "cwd": cwd, "originator": "codex-tui",
-                "timestamp": when.isoformat().replace("+00:00", "Z")}},
+                "timestamp": stamp}},
         ]
         if minutes_ago == newest:
             lines.append(rate_limits_record(when))
         write(f"{day}/rollout-{when:%Y-%m-%dT%H-%M-%S}-{sid}.jsonl", lines, when)
         history.append({"session_id": sid, "ts": int(when.timestamp()), "text": title})
+    # Codex appends to history.jsonl as prompts arrive, so it is oldest first.
     with open(f"{CODEX_STORE}/history.jsonl", "w") as fh:
-        for entry in history:
+        for entry in sorted(history, key=lambda e: e["ts"]):
             fh.write(json.dumps(entry) + "\n")
 
     write_antigravity_store()
