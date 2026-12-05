@@ -372,14 +372,19 @@ Settings tab is the one agent-less exception.
   ("Restart Claude Code in this tab?") when the agent is working, or has commands
   running that the restart may end, listed by name (a dev server, a
   watcher, a background task: any shell under the agent, never its own
-  helpers such as `caffeinate` or an MCP server), or, on a host Temple
-  couldn't ask, saying so (then Return doesn't restart, since the restart
-  needs that host too). On a host the run is stopped, then a new one
-  starts in the same tab; a stop that doesn't happen says so in the tab,
-  as Stop does. In the running-sessions list, a session no tab here shows
-  opens in a tab and restarts once attached. A tab still learning its
-  session id (a new Codex or Antigravity tab) can't restart until it has
-  one.
+  helpers such as `caffeinate` or an MCP server), or when Temple couldn't
+  check, saying so (then Return doesn't restart; on a host the restart
+  needs that host too). A tab on a host reattached a moment ago asks too,
+  since Temple can't tell yet whether its agent is working, and there too
+  Return doesn't restart. On a host the
+  run is stopped, then a new one starts in the same tab; a stop that
+  doesn't happen says so in the tab, as Stop does. In the running-sessions
+  list, a session no tab here shows opens in a tab and restarts once
+  attached to that run (asking first, as above); a session whose tab here
+  shows another run of it offers no Restart for this one. A Codex or
+  Antigravity session resumes even when nothing was sent from the tab,
+  since the agent named it itself. A tab still learning its session id (a
+  new Codex or Antigravity tab) can't restart until it has one.
 - A spawned shell reports `TERM_PROGRAM=Temple` and `TERM_PROGRAM_VERSION`,
   not the terminal library underneath, so tools that ask which terminal they
   are in name the right app. The Ghostty resource variables and
@@ -1010,9 +1015,10 @@ Changes apply live where applicable.
   tabs and sessions from that host: when it last reached it ("Temple last
   reached it 4 min ago, …"), or, once they fail, since when, the latest
   try and why ("Temple's attempts to reach it have failed since 11:40,
-  most recently at 11:52: ssh: … Connection refused."), and that it tries
-  again only when a tab or session from the host needs it, or on a test.
-  The newest fact comes first. It sets the dot, whose tooltip, and
+  most recently at 11:52: ssh: … Connection refused."). A query that ran
+  out of time is not counted as a failure (it may have reached a slow
+  host), and a test that gets through ends a failing run: a failure after
+  it starts a new one. The newest fact comes first. It sets the dot, whose tooltip, and
   Settings' list, say it in a few words that name the source and the time
   ("Temple reached it 4 min ago", "Tested at 10:02: Codex not found",
   "Couldn't reach it since 11:40"). A connection getting through clears

@@ -63,7 +63,7 @@ public final class ReachabilityRecorder: @unchecked Sendable {
 
 /// An exec that tells a recorder whether each query reached the host: its
 /// marker arrived (`reachedCommand`), or ssh, the master or the network
-/// failed first. A cancelled query says nothing about the host.
+/// failed first. A cancelled or timed-out query says nothing about it.
 struct ReachabilityExec: RemoteExec {
     let base: RemoteExec
     let recorder: ReachabilityRecorder
@@ -80,7 +80,11 @@ struct ReachabilityExec: RemoteExec {
             }
             return output
         } catch {
-            if !Task.isCancelled, !(error is CancellationError) {
+            // A cancelled query says nothing about the host, nor does a
+            // deadline (the query may have reached it and then waited on its
+            // disk; ssh's own ConnectTimeout reports a host that never
+            // answered) or ssh failing to start here.
+            if !Task.isCancelled, !(error is CancellationError), !(error is RemoteExecError) {
                 recorder.failed(at: now(), why: Self.firstLine(error.localizedDescription) ?? "the query failed")
             }
             throw error

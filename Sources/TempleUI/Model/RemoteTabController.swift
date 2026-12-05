@@ -360,8 +360,8 @@ public final class RemoteTabController {
         // Restart from the running-sessions list, for a session no tab here
         // showed: opened to restart, it restarts once attached. A run that
         // ended meanwhile was created anew, which is the restart already.
-        if let key = tab.sessionKey, model.restartOnAttach.remove(key) != nil, !plan.creating {
-            model.requestRestart(tabID: tab.id, justAttached: true)
+        if model.takeRestartOnAttach(tab, handle: plan.handle), !plan.creating {
+            model.requestRestart(tabID: tab.id)
         }
     }
 

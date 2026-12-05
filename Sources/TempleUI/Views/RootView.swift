@@ -169,7 +169,7 @@ public struct RootView: View {
                isPresented: Binding(get: { model.openSessions.pendingRestart != nil },
                                     set: { if !$0 { model.openSessions.cancelRestart() } })) {
             Button("Cancel", role: .cancel) { model.openSessions.cancelRestart() }
-            if model.openSessions.pendingRestart.map({ RestartCopy.restartIsDefault($0.commands) }) ?? true {
+            if model.openSessions.pendingRestart.map({ RestartCopy.restartIsDefault($0.commands, mayBeWorking: $0.mayBeWorking) }) ?? true {
                 Button("Restart") { model.openSessions.confirmRestart() }
                     .keyboardShortcut(.defaultAction)
             } else {
@@ -177,7 +177,8 @@ public struct RootView: View {
             }
         } message: {
             if let question = model.openSessions.pendingRestart, let tab = model.openSessions.pendingRestartTab {
-                Text(RestartCopy.message(tab.agent, working: question.working, commands: question.commands, host: tab.host))
+                Text(RestartCopy.message(tab.agent, working: question.working, mayBeWorking: question.mayBeWorking,
+                                         commands: question.commands, host: tab.host))
             }
         }
         // A working agent on a host: Detach (the default; it keeps working

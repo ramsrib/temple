@@ -3454,7 +3454,10 @@ owner's own complaint about the Settings list).
   wraps the exec it makes for every query (`ReachabilityExec`): a query
   whose marker arrived reached the host; one where ssh, the master or the
   network failed first did not, with ssh's own line (its known-hosts
-  warning skipped) as the reason. A cancelled query says nothing. The
+  warning skipped) as the reason. A cancelled query says nothing, nor does
+  one that ran out of Temple's deadline (it may have reached the host and
+  waited on its disk; ssh's own `ConnectTimeout` reports a host that never
+  answered) or one whose ssh failed to start on this Mac. The
   record (`HostReachability`: last reached, failing since, last failure)
   is memory only, like a test's findings, and an edit or removal of the
   host forgets it. The connection test is untouched and records nothing
@@ -3463,7 +3466,10 @@ owner's own complaint about the Settings list).
   last test makes the host red; a test after it decides again. A query
   that gets through after a failed test makes it green. A test's warning
   (a CLI or tmux unusable, the PATH unread, logind) stands until the next
-  test, since a query proves the host answers, not what is installed.
+  test, since a query proves the host answers, not what is installed. The
+  recorder hears only queries, so its failing run can start before a test
+  that got through; the model starts the run again at the first failure
+  after that test.
 - **Every fact says where it came from and when, newest first.** Four
   cold reads shaped the words. The first took "Connected" for a live
   connection and one "Last reached" time for the age of the test's tool
@@ -3474,8 +3480,10 @@ owner's own complaint about the Settings list).
   10:02:" (or says no test ran), and Temple's own connections say when
   they last got through ("Temple last reached it 4 min ago, while
   updating your tabs and sessions from this host.") or since when they
-  fail, the latest try, why, and when Temple tries again (only when a tab
-  or session from the host needs it, or on a test; there is no schedule).
+  fail, the latest try and why. An earlier draft also said Temple tries
+  again only when a tab or session needs the host; open tabs on a host
+  recheck on their own schedule, so that sentence was false and was
+  dropped.
   The dot's tooltip and Settings' label name the source and the time, and
   a warning by what it is ("Temple reached it 4 min ago", "Tested at
   10:02: Codex not found", "Couldn't reach it since 11:40"). The
@@ -3520,18 +3528,39 @@ child processes running, as Close warns for a working agent.
   answers `ps -A -o pid= -o ppid= -o args=` with the pane's pid, the same
   on Linux and macOS (`ProcessListing`). The question appears when the
   agent is working, has commands, or the host couldn't be asked; otherwise
-  Restart acts at once. "May stop": a command started to outlive its shell
+  Restart acts at once. This Mac's check looks under the pid the launch
+  reported for the agent (`SessionTab.agentPID`, from the launch wrapper's
+  `.agentProcess`; libghostty reports a placeholder 0 for its child), and
+  a tab with no pid, or a process table that couldn't be read, asks with
+  that reason rather than restarting at once. A tab on a host reattached
+  a moment ago asks as well ("may still be working", the reading Close
+  uses), and Cancel is its default button, as when Temple couldn't look.
+  A cold read of the dialog shaped the words: "attached" became
+  "connected", the cut-off work is said to be lost and need asking again,
+  and the unreachable-host case says the tab stays open. "May stop": a command started to outlive its shell
   survives, so the question doesn't promise. When the host couldn't be
   asked, Restart is not the default button: the restart needs that host
   too. The words say what each side really refreshes: this Mac's agent
   starts with Temple's own environment (only its login and settings are
   read anew); a host's gets the login-shell environment as it is now.
 - **One restart at a time, and Close wins.** A tab whose restart waits for
-  its agent to end cannot restart again; closing it meanwhile closes it.
+  its agent to end, or whose command check is still out, cannot restart
+  again; closing it meanwhile closes it.
+- **An answer is about what was asked.** The question records the surface
+  that ran and, on a host, the run; an answer, or a host's command check
+  coming back, after a launch replaced either restarts nothing.
+- **Resumed when there is a conversation.** A session the agent named
+  itself (Codex, Antigravity: adopted from its own store) resumes even
+  when nothing was sent from this tab; a Temple-minted id (Claude) resumes
+  once something was sent.
 - **The running-sessions list** restarts the session's tab when one is
-  open here; otherwise it opens the session in a tab, as Open does, and
-  restarts it once attached (`restartOnAttach`). A run that ended in
-  between was created anew by that open, which is the restart already.
+  open here and shows that run; otherwise it opens the session in a tab,
+  as Open does, and restarts it once attached to that same run, within a
+  minute (`restartOnAttach`, spent on the first attach either way). A run
+  that ended in between was created anew by that open, which is the
+  restart already. A tab here showing another run of the session (kept by
+  Resume anyway) is never restarted for this one, and the list offers no
+  Restart for it.
 
 ## ADR-050 — An Antigravity tab on this Mac follows its process across `/clear`
 
@@ -3558,7 +3587,8 @@ open names the conversation loaded, and it moves to the new id's
   join moves the tab, and a failed write is tried again at the next ask.
   Then the tab's id changes: its title, activity, process registration and
   saved tab follow, and the launch's folder is recorded on the new row as a
-  tab-sourced fact. The old row is not touched: it is an ordinary row that
+  tab-sourced fact. The tab's transcript hint becomes the new
+  conversation's file, and marks carried from the old row are dropped. The old row is not touched: it is an ordinary row that
   no tab shows.
 - **Not before something is asked in it.** `/clear` makes the new
   conversation's database and a 0-step summary row at once, and a lone
@@ -3575,7 +3605,8 @@ open names the conversation loaded, and it moves to the new id's
   (the join's conflict), or that another tab here already shows, is not
   followed, and not asked about again while the process keeps it loaded;
   once the process loads another, coming back to it is asked afresh. The
-  tab stays where it was.
+  tab stays where it was. A new tab refused this way stays new and keeps
+  watching, so a later conversation of its own is still adopted.
 - **Nothing moves once quitting starts.** The watch stops and `follow`
   refuses, as the tab set is frozen for restore.
 - **This Mac only, for now** (the watch starts only for a tab on this Mac;

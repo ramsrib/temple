@@ -163,9 +163,10 @@ struct RemoteSessionsList: View {
                             }
                             .help(RemoteCopy.openTrackedHelp)
                         }
-                        if let id = session.sessionID {
+                        if let id = session.sessionID,
+                           model.openSessions.offersRestartFromList(sessionID: id, host: sheet.request.host, handle: session.handle) {
                             Button(RestartCopy.listButton) {
-                                if model.openSessions.restartFromList(sessionID: id, host: sheet.request.host,
+                                if model.openSessions.restartFromList(sessionID: id, host: sheet.request.host, handle: session.handle,
                                                                       open: { sheet.open(session, rows: model.sessions) }) {
                                     close()
                                     model.tabShownFromSessionsSheet()

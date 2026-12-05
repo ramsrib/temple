@@ -39,10 +39,11 @@ final class HostReachabilityTests: XCTestCase {
         let start = clock.now
         _ = try await exec(.success(refused), recorder, clock).run(script: "true", args: [], deadline: 5)
         clock.now += 60
-        _ = try? await exec(.failure(RemoteExecError.deadline(seconds: 10)), recorder, clock)
-            .run(script: "true", args: [], deadline: 5)
+        let other = RemoteOutput(status: 255, stdout: "", stderr: "ssh: connect to host box port 22: Operation timed out\n",
+                                 reachedCommand: false)
+        _ = try await exec(.success(other), recorder, clock).run(script: "true", args: [], deadline: 5)
         XCTAssertEqual(recorder.value.failingSince, start)
-        XCTAssertEqual(recorder.value.lastFailure, "Didn't answer within 10 seconds.")
+        XCTAssertEqual(recorder.value.lastFailure, "ssh: connect to host box port 22: Operation timed out")
         XCTAssertEqual(recorder.value.updatedAt, clock.now)
         XCTAssertTrue(recorder.value.isFailing)
 
@@ -67,6 +68,16 @@ final class HostReachabilityTests: XCTestCase {
         let task = Task { try await exec(.success(refused), recorder, clock).run(script: "true", args: [], deadline: 5) }
         task.cancel()
         _ = try? await task.value
+        XCTAssertEqual(recorder.value, HostReachability())
+    }
+
+    /// A query that ran out of time may have reached the host and waited
+    /// on it (ssh's own ConnectTimeout reports one that never answered),
+    /// and ssh failing to start is this Mac's trouble: neither is recorded.
+    func testADeadlineOrALaunchFailureRecordsNothing() async throws {
+        let recorder = ReachabilityRecorder(), clock = Clock()
+        _ = try? await exec(.failure(RemoteExecError.deadline(seconds: 10)), recorder, clock)
+            .run(script: "true", args: [], deadline: 5)
         XCTAssertEqual(recorder.value, HostReachability())
     }
 

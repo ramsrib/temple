@@ -25,12 +25,17 @@ enum RestartCopy {
     /// Commands shown by name; the rest are counted.
     static let shownCommands = 5
 
-    static func message(_ agent: Agent, working: Bool, commands: RunningCommands, host: HostID) -> String {
+    static func message(_ agent: Agent, working: Bool, mayBeWorking: Bool = false, commands: RunningCommands,
+                        host: HostID) -> String {
         let name = agent.displayName
         var parts: [String] = []
         if working {
-            parts.append("\(name) is still working. Restarting cuts off what it's doing, "
-                         + "and the restarted session won't carry on with it by itself.")
+            parts.append("\(name) is still working. Restarting cuts off what it is doing. "
+                         + "Whatever it was in the middle of will be lost, and you will need to ask it again.")
+        } else if mayBeWorking {
+            parts.append("\(name) may still be working: Temple connected to it a moment ago and can't tell yet. "
+                         + "Restarting cuts off anything it is doing. "
+                         + "Anything it was in the middle of will be lost, and you will need to ask it again.")
         }
         switch commands {
         case .found(let list) where !list.isEmpty:
@@ -44,18 +49,23 @@ enum RestartCopy {
             parts.append(([lead] + lines).joined(separator: "\n"))
         case .found:
             break
+        case .unknown(let reason) where host.isLocal:
+            parts.append("Temple couldn't check whether \(name) has commands running: \(RemoteCopy.trimmed(reason)). "
+                         + "Restarting may stop any commands \(name) started, depending on how they were started.")
         case .unknown(let reason):
             parts.append("Temple couldn't check what \(name) has running on \(host.rawValue): \(RemoteCopy.trimmed(reason)). "
-                         + "Restarting needs to reach \(host.rawValue) too, so it may not work. If it can't, \(name) keeps running there, "
-                         + "and this tab disconnects from it and says it couldn't be stopped.")
+                         + "Restarting needs to reach \(host.rawValue) too, so it may not work. If it can't, \(name) may still be running on \(host.rawValue). "
+                         + "This tab will stay open, no longer connected to \(name), with a note that it couldn't be stopped.")
         }
         parts.append(what(agent, host: host))
         return parts.joined(separator: "\n\n")
     }
 
     /// Whether Restart is the question's default (Return) button: not when
-    /// the host couldn't be asked, since the restart needs that host too.
-    static func restartIsDefault(_ commands: RunningCommands) -> Bool {
+    /// Temple couldn't look (on a host, the restart needs that host too),
+    /// nor when it can't tell yet whether the agent is working.
+    static func restartIsDefault(_ commands: RunningCommands, mayBeWorking: Bool = false) -> Bool {
+        if mayBeWorking { return false }
         if case .unknown = commands { return false }
         return true
     }

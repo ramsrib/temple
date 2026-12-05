@@ -124,6 +124,9 @@ private struct SessionTerminalView: View {
                 endedScreen
             } else if let surface = tab.surface {
                 TerminalSurfaceHost(surface: surface)
+                    // The representable only mounts in makeNSView: a surface
+                    // replaced within one update (Restart) must be a new view.
+                    .id(ObjectIdentifier(surface))
                     // ⌘F. Floats over the terminal's top-right corner, so the
                     // surface keeps its size and the agent's prompt line, at
                     // the bottom, stays clear of it.

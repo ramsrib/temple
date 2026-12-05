@@ -518,6 +518,12 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
         }
         registry.unregister(session: old)
         tab.sessionID = sessionID
+        // What the tab carried for the old conversation is not the new
+        // one's: a later join (Restart's relaunch) must not write the old
+        // transcript path, marks or note onto this row.
+        tab.transcriptHint = open.locator
+        tab.carriedMarks = nil
+        tab.peerTabNote = nil
         if let directory = tab.launchObservation?.directory { launchDirectoryHandler?(key, directory) }
         if !isQuitting { touchHandler?(key, now()) }
         if case .running(let pid) = tab.surface?.processState ?? .notStarted {
@@ -758,10 +764,14 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
             TempleUILog.launch.notice("launch failed before the agent ran: \(category.rawValue, privacy: .public)")
             tab.launchFailure = LaunchFailure(category: category, message: message)
         case .agentProcess(let pid):
+            guard tab.host.isLocal else { return }
+            // Restart asks what runs under it (the surface's own pid is a
+            // placeholder).
+            tab.agentPID = pid
             // Every Antigravity launch, new or resumed, is watched for its
             // life: the lock moves on `/clear` and an in-TUI `/resume`
             // (ADR-050).
-            if tab.agent == .antigravity, tab.host.isLocal { watchProcess(tab, pid: pid) }
+            if tab.agent == .antigravity { watchProcess(tab, pid: pid) }
         case .finished:
             break
         }
@@ -825,6 +835,14 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
                     // can't be told is not claimed as created either.
                     let loaded = createdAt.map { $0 < launchedAt.addingTimeInterval(-2) } ?? true
                     if tab.isProvisional {
+                        guard id != declined else { continue }
+                        // Another tab here shows it: not this one's too. Stays
+                        // provisional, and a later conversation is still adopted.
+                        if model.tabs.contains(where: { $0.id != tabID && $0.sessionKey == SessionKey(id: id, host: host) }) {
+                            TempleUILog.launch.notice("Antigravity tab didn't adopt \(id, privacy: .public): another tab shows it")
+                            declined = id
+                            continue
+                        }
                         switch model.adopt(sessionID: id, for: tabID, locator: locator, via: loaded ? .opened : .created,
                                            requireWrittenJoin: true) {
                         case .joined:
@@ -832,7 +850,10 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
                             continue // and keep following it
                         case .failed:
                             continue // the write failed: ask again, and join again
-                        case .refused, nil:
+                        case .refused:
+                            declined = id // the other agent's: a later conversation may be this tab's
+                            continue
+                        case nil:
                             return
                         }
                     }
@@ -1206,7 +1227,19 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     public struct RestartQuestion: Equatable {
         public let tabID: SessionTab.ID
         public let working: Bool
+        /// Reattached a moment ago: Temple can't tell yet whether it works.
+        public let mayBeWorking: Bool
         public let commands: RunningCommands
+        /// What the question is about: the surface that ran then, and on a
+        /// host the run it was attached to. A launch that replaced either
+        /// meanwhile is not restarted on this answer.
+        let surface: ObjectIdentifier?
+        let handle: String?
+
+        public static func == (a: Self, b: Self) -> Bool {
+            a.tabID == b.tabID && a.working == b.working && a.mayBeWorking == b.mayBeWorking
+                && a.commands == b.commands && a.surface == b.surface && a.handle == b.handle
+        }
     }
 
     @Published public var pendingRestart: RestartQuestion?
@@ -1218,12 +1251,20 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     /// This Mac's tabs whose agent is ending to start again in place.
     var restartingTabIDs: Set<SessionTab.ID> = []
 
-    /// Sessions on a host opened from the running-sessions list to be
-    /// restarted: each restarts once its tab is attached.
-    var restartOnAttach: Set<SessionKey> = []
+    /// Tabs opened from the running-sessions list to restart a run on a
+    /// host: each restarts once attached, to that run, within
+    /// `restartOnAttachWindow`. A tab closed meanwhile, a failed attach or
+    /// a later reconnect never restarts on it.
+    struct RestartOnAttach: Equatable { let handle: String; let until: Date }
+    var restartOnAttach: [SessionTab.ID: RestartOnAttach] = [:]
+    var restartOnAttachWindow: TimeInterval = 60
 
-    /// The commands an agent here has running (tests stand in for it).
-    var runningCommandsHere: (Int32) -> [String] = { LocalHostLauncher.runningCommands(under: $0) }
+    /// Restart's command checks still out: one per tab at a time.
+    var restartChecksInFlight: Set<SessionTab.ID> = []
+
+    /// The commands an agent here has running (tests stand in for it); nil
+    /// when the process table couldn't be read.
+    var runningCommandsHere: (Int32) -> [String]? = { LocalHostLauncher.runningCommands(under: $0) }
 
     /// A tab whose agent runs now, with a session id: it can stop and
     /// resume the same session in place, under a fresh environment (a new
@@ -1235,54 +1276,89 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
         return true
     }
 
-    /// Restart, asking first when the agent is working or has commands
-    /// running (or, on a host, when Temple couldn't look), as Close asks
-    /// for a working agent.
-    /// `justAttached`: a tab that only now attached to a run, whose
-    /// "working" says nothing yet about its agent.
-    public func requestRestart(tabID: SessionTab.ID, justAttached: Bool = false) {
-        guard let tab = tabs.first(where: { $0.id == tabID }), canRestart(tab) else { return }
+    /// Restart, asking first when the agent is working, may be (reattached
+    /// a moment ago), or has commands running (or Temple couldn't look), as
+    /// Close asks for a working agent. Whether it works is read when the
+    /// check answers, so a prompt sent meanwhile counts.
+    public func requestRestart(tabID: SessionTab.ID) {
+        guard let tab = tabs.first(where: { $0.id == tabID }), canRestart(tab),
+              !restartChecksInFlight.contains(tabID) else { return }
         if isAtRestNow(tab) { settleNow(tab) }
+        let surface = tab.surface.map { ObjectIdentifier($0) }
         if tab.remote != nil {
+            let handle = tab.remote?.handle
+            restartChecksInFlight.insert(tabID)
             remoteTabs.runningCommands(tab) { [weak self] commands in
-                guard let self, let tab = self.tabs.first(where: { $0.id == tabID }), self.canRestart(tab) else { return }
-                self.askOrRestart(tab, commands: commands, justAttached: justAttached)
+                guard let self else { return }
+                self.restartChecksInFlight.remove(tabID)
+                guard let tab = self.tabs.first(where: { $0.id == tabID }), self.canRestart(tab),
+                      tab.surface.map({ ObjectIdentifier($0) }) == surface, tab.remote?.handle == handle else { return }
+                self.askOrRestart(tab, commands: commands)
             }
             return
         }
-        guard case .running(let pid)? = tab.surface?.processState else { return }
-        askOrRestart(tab, commands: .found(runningCommandsHere(pid)), justAttached: justAttached)
+        let commands: RunningCommands
+        if let pid = tab.agentPID, let list = runningCommandsHere(pid) {
+            commands = .found(list)
+        } else {
+            commands = .unknown(reason: tab.agentPID == nil ? "its process isn't known" : "the process list couldn't be read")
+        }
+        askOrRestart(tab, commands: commands)
     }
 
     /// Restart from the running-sessions list: the session's tab if one is
-    /// open here, else a tab opened for it (as Open does), which restarts
-    /// once attached. Whether anything was started.
+    /// open here showing that run, else a tab opened for it (as Open does),
+    /// which restarts once attached to that run. Whether anything was
+    /// started; never a tab showing another run of the same session (one
+    /// kept by Resume anyway).
     @discardableResult
-    public func restartFromList(sessionID: String, host: HostID, open: () -> Bool) -> Bool {
+    public func restartFromList(sessionID: String, host: HostID, handle: String, open: () -> Bool) -> Bool {
         let key = SessionKey(id: sessionID, host: host)
-        if let tab = sessionTab(for: key), tab.hasLiveProcess {
-            activate(tab)
-            requestRestart(tabID: tab.id)
-            return true
+        if let tab = sessionTab(for: key) {
+            guard tab.remote?.handle == nil || tab.remote?.handle == handle else { return false }
+            if tab.hasLiveProcess, tab.remote?.handle == handle {
+                activate(tab)
+                requestRestart(tabID: tab.id)
+                return true
+            }
         }
-        restartOnAttach.insert(key)
-        guard open() else { restartOnAttach.remove(key); return false }
+        guard open(), let tab = sessionTab(for: key) else { return false }
+        restartOnAttach[tab.id] = RestartOnAttach(handle: handle, until: now().addingTimeInterval(restartOnAttachWindow))
         return true
     }
 
-    private func askOrRestart(_ tab: SessionTab, commands: RunningCommands, justAttached: Bool) {
-        let working = !justAttached && tab.activity == .running
-        if !working, commands == .found([]) {
+    /// Whether the list offers Restart for this run: not while a tab here
+    /// shows another run of the same session.
+    public func offersRestartFromList(sessionID: String, host: HostID, handle: String) -> Bool {
+        guard let tab = sessionTab(for: SessionKey(id: sessionID, host: host)), let shown = tab.remote?.handle else { return true }
+        return shown == handle
+    }
+
+    /// The restart a list asked for, if this attach is it: the same tab,
+    /// the same run, in time. Spent either way.
+    func takeRestartOnAttach(_ tab: SessionTab, handle: String) -> Bool {
+        guard let pending = restartOnAttach.removeValue(forKey: tab.id) else { return false }
+        return pending.handle == handle && now() < pending.until
+    }
+
+    private func askOrRestart(_ tab: SessionTab, commands: RunningCommands) {
+        let mayBeWorking = workingIsUncertain(tab)
+        let working = !mayBeWorking && tab.activity == .running
+        if !working, !mayBeWorking, commands == .found([]) {
             restart(tab)
         } else {
-            pendingRestart = RestartQuestion(tabID: tab.id, working: working, commands: commands)
+            pendingRestart = RestartQuestion(tabID: tab.id, working: working, mayBeWorking: mayBeWorking,
+                                             commands: commands, surface: tab.surface.map { ObjectIdentifier($0) },
+                                             handle: tab.remote?.handle)
         }
     }
 
     public func confirmRestart() {
         guard let question = pendingRestart else { return }
         pendingRestart = nil
-        guard let tab = tabs.first(where: { $0.id == question.tabID }), canRestart(tab) else { return }
+        guard let tab = tabs.first(where: { $0.id == question.tabID }), canRestart(tab),
+              tab.surface.map({ ObjectIdentifier($0) }) == question.surface,
+              tab.remote?.handle == question.handle else { return }
         restart(tab)
     }
 
@@ -1294,7 +1370,10 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     /// something; a tab that sent nothing starts its new session again.
     private func restart(_ tab: SessionTab) {
         TempleUILog.launch.notice("restart requested for a tab on \(tab.host.rawValue, privacy: .public)")
-        if tab.inputSubmitted { tab.isResume = true }
+        // A session the agent named itself (adopted from its own store) has
+        // a conversation to resume; a Temple-minted id has one once the
+        // person sent something.
+        if tab.inputSubmitted || tab.agent.mintsOwnID { tab.isResume = true }
         if tab.remote != nil {
             remoteTabs.restart(tab)
             return

@@ -30,6 +30,8 @@ final class FakeRemoteHost: RemoteSessionHost {
     /// What `runningCommands` answers (Restart's question).
     var commands: RunningCommands = .found([])
     var commandChecks: [String] = []
+    /// Holds a command check until released.
+    var commandsGate: (() async -> Void)?
     /// Per run, over `stopResult`.
     var stopResults: [String: RemoteStopResult] = [:]
     /// Holds a stop until released (a quit's hung query), by handle; a
@@ -230,6 +232,7 @@ final class FakeRemoteHost: RemoteSessionHost {
 
     func runningCommands(_ handle: String) async -> RunningCommands {
         commandChecks.append(handle)
+        if let commandsGate { await commandsGate() }
         return commands
     }
 
@@ -1725,6 +1728,66 @@ final class RemoteLifecycleTests: XCTestCase {
         model.requestRestart(tabID: tab.id)
         await settle(self.model.pendingRestart != nil)
         XCTAssertEqual(model.pendingRestart?.commands, .unknown(reason: "ssh: connect to host box port 22: Connection refused"))
+    }
+
+    /// Restart from Running sessions on <host>, for a run no tab here
+    /// shows: the tab opens on that run and then asks, since a reattached
+    /// agent may still be working. Confirming stops that run.
+    func testRestartFromTheListOpensTheRunAndThenAsks() async throws {
+        remote.runs = [.init(handle: "kept", sessionID: "s1", resume: true)]
+        let row = Fixture.row("s1", project: "/home/u/project", host: hostID)
+        rows[row.id] = row
+        XCTAssertTrue(model.offersRestartFromList(sessionID: "s1", host: hostID, handle: "kept"))
+        var opened = 0
+        XCTAssertTrue(model.restartFromList(sessionID: "s1", host: hostID, handle: "kept") {
+            opened += 1
+            self.model.openSession(row)
+            return true
+        })
+        XCTAssertEqual(opened, 1)
+        await settle(self.model.pendingRestart != nil, "the attach asks")
+        let question = try XCTUnwrap(model.pendingRestart)
+        XCTAssertTrue(question.mayBeWorking)
+        XCTAssertFalse(question.working)
+        XCTAssertEqual(remote.commandChecks, ["kept"])
+        XCTAssertTrue(model.restartOnAttach.isEmpty, "spent")
+        model.confirmRestart()
+        await settle(self.remote.stops.map(\.handle) == ["kept"], "the run it was about is stopped")
+    }
+
+    /// A tab here showing another run of the session (kept by Resume
+    /// anyway): the list offers no Restart for this one, and asking anyway
+    /// neither opens nor restarts anything.
+    func testRestartFromTheListLeavesATabShowingAnotherRunAlone() async throws {
+        let tab = await openRow()
+        let shown = try XCTUnwrap(tab.remote?.handle)
+        XCTAssertTrue(model.offersRestartFromList(sessionID: "s1", host: hostID, handle: shown))
+        XCTAssertFalse(model.offersRestartFromList(sessionID: "s1", host: hostID, handle: "other"))
+        var opened = false
+        XCTAssertFalse(model.restartFromList(sessionID: "s1", host: hostID, handle: "other") { opened = true; return true })
+        XCTAssertFalse(opened)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertNil(model.pendingRestart)
+        XCTAssertTrue(remote.commandChecks.isEmpty)
+        XCTAssertTrue(remote.stops.isEmpty)
+    }
+
+    /// The tab's run changed while the command check was out: the answer is
+    /// about a run the tab no longer shows, so nothing is asked or restarted.
+    func testARestartCheckForAReplacedRunIsDropped() async throws {
+        let gate = Gate()
+        let tab = await openRow()
+        tab.activity = .idle
+        remote.commands = .found([])
+        remote.commandsGate = { await gate.wait() }
+        model.requestRestart(tabID: tab.id)
+        model.requestRestart(tabID: tab.id)
+        tab.remote?.handle = "replaced"
+        await gate.open()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(remote.commandChecks.count, 1, "one check per tab at a time")
+        XCTAssertNil(model.pendingRestart)
+        XCTAssertTrue(remote.stops.isEmpty)
     }
 
     func testClosingAWorkingTabAsksDetachOrStop() async throws {

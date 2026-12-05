@@ -18,8 +18,9 @@ extension HostRegistry {
 extension LocalHostLauncher {
     /// The commands an agent on this Mac has running under it (Restart's
     /// question, Mentes 339281ee).
-    public nonisolated static func runningCommands(under pid: Int32) -> [String] {
-        BackgroundCommands.under(pid, in: ProcessTree.descendants(of: pid))
+    /// Nil when the process table couldn't be read.
+    public nonisolated static func runningCommands(under pid: Int32) -> [String]? {
+        ProcessTree.descendants(of: pid).map { BackgroundCommands.under(pid, in: $0) }
     }
 
     /// This Mac's folder evidence, the one implementation the local session

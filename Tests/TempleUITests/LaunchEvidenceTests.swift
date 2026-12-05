@@ -362,6 +362,39 @@ final class AntigravityAdoptionTests: XCTestCase {
         XCTAssertEqual(identity.asked.prefix(3).map(\.pid), [4242, 4242, 4242])
         XCTAssertEqual(identity.asked.prefix(3).map(\.started), [nil, started, started], "later asks carry the start time, so a reused pid is caught")
         XCTAssertEqual(identity.reconciled, 0, "Codex's rollout reconciler is never asked")
+        XCTAssertEqual(tab.agentPID, 4242, "Restart's command check looks under it")
+    }
+
+    /// Every agent's tab on this Mac keeps its launch's pid, for Restart;
+    /// only Antigravity's is watched for its conversation.
+    func testAClaudeTabKeepsItsAgentsPidAndIsNotWatched() async {
+        let identity = ScriptedIdentity([])
+        let model = model(identity, events: [.directoryEstablished("/p"), .agentProcess(pid: 4242)])
+        let tab = model.newSession(agent: .claude, project: ProjectKey(host: .local, path: "/p"))
+        await settle { tab.agentPID != nil }
+        XCTAssertEqual(tab.agentPID, 4242)
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(identity.asked.isEmpty)
+    }
+
+    /// A new tab whose process holds a conversation it may not take (another
+    /// agent's id on this host) stays new and keeps watching: a later
+    /// conversation of its own is adopted.
+    func testANewTabThatWasRefusedKeepsWatching() async {
+        let a = ProcessIdentity.session(id: id, locator: locator(id), createdAt: Date(), started: started)
+        let b = ProcessIdentity.session(id: cleared, locator: locator(cleared), createdAt: Date(), started: started)
+        let identity = ScriptedIdentity([a, a, b])
+        let model = model(identity, events: [.directoryEstablished("/p"), .agentProcess(pid: 4242)])
+        var opens: [String] = []
+        model.openedHandler = { open in
+            opens.append(open.id)
+            return open.id == self.id ? .refused(.agent(.claude)) : .joined
+        }
+        let tab = model.newSession(agent: .antigravity, project: ProjectKey(host: .local, path: "/p"))
+        await settle { tab.sessionID == self.cleared }
+        XCTAssertEqual(tab.sessionID, cleared)
+        XCTAssertFalse(tab.isProvisional)
+        XCTAssertEqual(opens, [id, cleared], "the refused one was asked about once")
     }
 
     func testAConversationOlderThanTheLaunchJoinsAsOpened() async {
@@ -442,6 +475,7 @@ final class AntigravityAdoptionTests: XCTestCase {
         XCTAssertEqual(opens.map(\.id), [id, cleared], "the new conversation is joined before the tab moves")
         XCTAssertEqual(opens.last?.via, .created)
         XCTAssertEqual(folders[SessionKey(id: cleared, host: .local)], "/p", "the launch's folder is the new row's too")
+        XCTAssertEqual(tab.transcriptHint, locator(cleared), "the old conversation's file is not read for the new one")
         await settle { identity.answers.isEmpty && identity.asked.count >= 4 }
         XCTAssertEqual(identity.asked.count, 4, "asked until the process ended")
     }

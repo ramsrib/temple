@@ -200,8 +200,6 @@ final class RemoteHostsTests: XCTestCase {
         XCTAssertEqual(status().label, "Not tested since Temple started")
         XCTAssertEqual(status().line, HostTestSummary.notTested)
         let notTested = "Not tested since Temple started: test the connection to check what's installed there."
-        let tries = " Temple doesn't retry on a schedule: it tries again the next time a tab or session from this host "
-            + "needs the host, or when you test the connection."
 
         // Reached by the sessions, never tested.
         hosts.recordReachability(HostReachability(lastReached: clock, updatedAt: clock), for: name)
@@ -232,7 +230,7 @@ final class RemoteHostsTests: XCTestCase {
         let failure = "ssh: connect to host 10.0.0.2 port 2222: Connection refused"
         hosts.recordReachability(HostReachability(lastReached: clock - 150, failingSince: failedAt,
                                                   lastFailure: failure, updatedAt: failedAt), for: name)
-        XCTAssertEqual(status().line, "Temple's attempts to reach it have failed since \(at(failedAt)): \(failure)." + tries
+        XCTAssertEqual(status().line, "Temple's attempts to reach it have failed since \(at(failedAt)): \(failure)."
                        + "\nTested at \(at(testedAt)): \(warned.statusLine)")
         clock += 600
         hosts.recordReachability(HostReachability(lastReached: failedAt - 150, failingSince: failedAt,
@@ -240,7 +238,7 @@ final class RemoteHostsTests: XCTestCase {
         XCTAssertEqual(status().tone, .failure)
         XCTAssertEqual(status().label, "Couldn't reach it since \(at(failedAt))")
         XCTAssertTrue(status().line.hasPrefix("Temple's attempts to reach it have failed since \(at(failedAt)), "
-                      + "most recently at \(at(clock)): \(failure)." + tries + "\n"), status().line)
+                      + "most recently at \(at(clock)): \(failure).\n"), status().line)
         // A late report from before the failure changes nothing.
         hosts.recordReachability(HostReachability(lastReached: failedAt - 5, updatedAt: failedAt - 5), for: name)
         XCTAssertEqual(status().tone, .failure)
@@ -251,6 +249,20 @@ final class RemoteHostsTests: XCTestCase {
         hosts.recordSummary(retest, for: name)
         XCTAssertEqual(status().tone, retest.isAdvisory ? .advisory : .ok)
         XCTAssertEqual(status().line, "Tested at \(at(clock)): \(retest.statusLine)")
+        // The recorder never heard that test: its next failure still dates
+        // the streak from before it. The test ended that streak, so the
+        // failure starts a new one.
+        let retestedAt = clock
+        clock += 30
+        hosts.recordReachability(HostReachability(lastReached: failedAt - 150, failingSince: failedAt,
+                                                  lastFailure: failure, updatedAt: clock), for: name)
+        XCTAssertEqual(status().label, "Couldn't reach it since \(at(clock))")
+        let newStreak = clock
+        clock += 30
+        hosts.recordReachability(HostReachability(lastReached: failedAt - 150, failingSince: failedAt,
+                                                  lastFailure: failure, updatedAt: clock), for: name)
+        XCTAssertEqual(status().label, "Couldn't reach it since \(at(newStreak))", "the new streak keeps its start")
+        XCTAssertGreaterThan(newStreak, retestedAt)
 
         // A failed test, then a query that got through: reached, the
         // test's reason kept.

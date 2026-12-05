@@ -4,9 +4,10 @@ import TempleCore
 
 public enum ProcessTree {
     /// Every process under `root` (children, theirs, and so on), with
-    /// their arguments; empty when it has none or the table can't be read.
-    public static func descendants(of root: pid_t) -> [ProcessEntry] {
-        let table = processTable()
+    /// their arguments; empty when it has none, nil when the table can't be
+    /// read (which says nothing about what runs).
+    public static func descendants(of root: pid_t) -> [ProcessEntry]? {
+        guard root > 0, let table = processTable() else { return nil }
         var children: [pid_t: [pid_t]] = [:]
         for entry in table where entry.pid != entry.parent { children[entry.parent, default: []].append(entry.pid) }
         var found: [ProcessEntry] = []
@@ -23,15 +24,15 @@ public enum ProcessTree {
     }
 
     /// pid, parent and name of every process.
-    static func processTable() -> [(pid: pid_t, parent: pid_t, name: String)] {
+    static func processTable() -> [(pid: pid_t, parent: pid_t, name: String)]? {
         var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0]
         var size = 0
-        guard sysctl(&mib, 4, nil, &size, nil, 0) == 0, size > 0 else { return [] }
+        guard sysctl(&mib, 4, nil, &size, nil, 0) == 0, size > 0 else { return nil }
         // Room for processes started between the two calls.
         size += size / 8
         let stride = MemoryLayout<kinfo_proc>.stride
         var procs = [kinfo_proc](repeating: kinfo_proc(), count: size / stride)
-        guard procs.withUnsafeMutableBytes({ sysctl(&mib, 4, $0.baseAddress, &size, nil, 0) }) == 0 else { return [] }
+        guard procs.withUnsafeMutableBytes({ sysctl(&mib, 4, $0.baseAddress, &size, nil, 0) }) == 0 else { return nil }
         return procs.prefix(size / stride).map { proc in
             var comm = proc.kp_proc.p_comm
             let name = withUnsafeBytes(of: &comm) { raw in String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self) }

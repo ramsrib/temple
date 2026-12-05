@@ -137,6 +137,11 @@ public final class SessionTab: ObservableObject, Identifiable {
     var coordinator: AnyObject?
     /// Optional join hint, consumed at spawn; it never supplies launch facts.
     var transcriptHint: TranscriptLocator?
+    /// The agent's pid on this Mac, as its launch reported it (the launch
+    /// shell `exec`s the agent, so its pid is the agent's). The surface
+    /// can't say: libghostty owns the PTY and reports a placeholder. Nil
+    /// until the launch reports it, and once the surface is let go.
+    var agentPID: Int32?
     /// Another Temple's name and colour for this session, written by the
     /// launch's join only if that join makes the row (a peer row's Open).
     var carriedMarks: CarriedMarks?
@@ -213,6 +218,7 @@ public final class SessionTab: ObservableObject, Identifiable {
         guard let old = surface, !hasLiveProcess else { return }
         surface = nil
         spawnedAt = nil
+        agentPID = nil
         find.surface = nil
         processAdoption?.cancel(); processAdoption = nil
         launchResult?.cancel()

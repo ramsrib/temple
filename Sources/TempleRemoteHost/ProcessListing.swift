@@ -9,7 +9,8 @@ public enum ProcessListing {
     public enum Answer: Sendable, Equatable {
         /// The pane's pid and every process on the host.
         case listed(root: Int32, table: [ProcessEntry])
-        /// The session's pane is gone: nothing runs under it.
+        /// tmux said the session doesn't exist: nothing runs under it. Any
+        /// other tmux failure (a missing socket, an error) is `failed`.
         case gone
         case failed(String)
     }
@@ -18,8 +19,11 @@ public enum ProcessListing {
     static let script = #"""
     sock=$1; s=$2
     t() { if [ -n "$sock" ]; then tmux -S "$sock" "$@"; else tmux -L temple "$@"; fi; }
-    p=$(t display-message -p -t "=$s:" '#{pane_pid}' 2>/dev/null)
-    case $p in ''|*[!0-9]*) echo gone; exit 0 ;; esac
+    if ! p=$(t display-message -p -t "=$s:" '#{pane_pid}' 2>&1); then
+      case $p in *"can't find session"*|*"session not found"*) echo gone; exit 0 ;; esac
+      printf 'failed %s\n' "$(printf '%s' "$p" | head -n 1)"; exit 0
+    fi
+    case $p in ''|*[!0-9]*) printf 'failed tmux gave no pane: %s\n' "$p"; exit 0 ;; esac
     printf 'pane %s\n' "$p"
     ps -A -o pid= -o ppid= -o args= || exit 3
     """#
@@ -42,6 +46,10 @@ public enum ProcessListing {
         var lines = text.split(whereSeparator: \.isNewline).makeIterator()
         guard let first = lines.next() else { return .failed("the host's answer was empty") }
         if first == "gone" { return .gone }
+        if first.hasPrefix("failed ") {
+            let why = first.dropFirst(7).trimmingCharacters(in: .whitespaces)
+            return .failed(why.isEmpty ? "tmux couldn't find the session's pane" : why)
+        }
         guard first.hasPrefix("pane "), let root = Int32(first.dropFirst(5)) else {
             return .failed("the host's answer couldn't be read")
         }

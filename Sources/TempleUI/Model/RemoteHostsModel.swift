@@ -156,6 +156,13 @@ public final class RemoteHostsModel: ObservableObject {
     func recordReachability(_ value: HostReachability, for name: String) {
         guard record(named: name) != nil else { return }
         if let known = reachability[name]?.updatedAt, let incoming = value.updatedAt, incoming < known { return }
+        var value = value
+        // The recorder hears only queries: a successful test since the
+        // streak began ends it, so a failure after the test starts a new one.
+        if let since = value.failingSince, let tested = testedAt[name], summaries[name]?.failure == nil,
+           since < tested, let at = value.updatedAt, at > tested {
+            value.failingSince = reachability[name]?.failingSince.flatMap { $0 > tested ? $0 : nil } ?? at
+        }
         reachability[name] = value
     }
 
@@ -278,8 +285,7 @@ struct HostStatus: Equatable {
         var text = "Temple's attempts to reach it have failed since \(clock(since, now: now))"
         if last > since { text += ", most recently at \(clock(last, now: now))" }
         if let why, !why.isEmpty { text += ": " + why + (why.hasSuffix(".") ? "" : ".") } else { text += "." }
-        return text + " Temple doesn't retry on a schedule: it tries again the next time a tab or session from this host "
-            + "needs the host, or when you test the connection."
+        return text
     }
 
     /// "just now", "4 min ago", "2 hr ago", then a clock time.
