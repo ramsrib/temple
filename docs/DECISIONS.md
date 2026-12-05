@@ -2877,8 +2877,9 @@ Hosts list had problems of their own, decided with it.
 - **A project is named, and its machine tagged, separately.**
   `ProjectNameLabel` puts a `HostTag` (a computer symbol, then the host's
   name) beside or under the name, each truncating on its own and the
-  host first; `ProjectKey.displayName` ("temple on box") is for
-  sentences only. One string cut from the middle lost both halves. The
+  host first; `ProjectKey.displayName` ("temple @box") is for
+  sentences and the control API's project name, which the `temple` CLI
+  prints, so it keeps its shipped form. One string cut from the middle lost both halves. The
   tag was `@host` until cold reads took the "@" for a user handle
   (2026-11-29), and a bare host name, or "on host", beside a project for
   a branch or part of its name (2026-12-04); the computer says what the

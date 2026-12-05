@@ -8,7 +8,7 @@ import TempleCore
 /// "on host" for a git branch ("On branch main", 2026-12-04): the computer
 /// says what the name is.
 ///
-/// Never one string. `ProjectKey.displayName` ("mentes-ai on mac-mini-personal")
+/// Never one string. `ProjectKey.displayName` ("mentes-ai @mac-mini-personal")
 /// is for sentences; a label that truncated it from the middle showed
 /// "mentes…ersonal", losing which project AND which machine. Here the two
 /// truncate separately, and the machine gives way first. This Mac is never
