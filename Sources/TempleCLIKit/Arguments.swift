@@ -213,12 +213,13 @@ public enum ArgumentParser {
               agent report [program_status]
                                  What the agent last reported about its own work,
                                  as sent. State is idle (at rest), working (with
-                                 optional progress), done (finished, not yet
-                                 seen), blocked (needs you) or error (failed).
+                                 optional progress), done (finished), blocked
+                                 (needs you) or error (failed).
                                  When blocked, kind (permission, question, auth)
-                                 says what it needs. May also include app, title,
-                                 message and when it came (at). Absent when the
-                                 agent has reported nothing.
+                                 says what it needs. Always includes when Temple
+                                 received it (at); may also include app, title and
+                                 message. Absent before the first report or after
+                                 the agent clears it.
             """
         case .history:
             return """

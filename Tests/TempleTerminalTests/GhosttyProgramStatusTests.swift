@@ -21,8 +21,11 @@ final class GhosttyProgramStatusTests: XCTestCase {
     }
 
     /// Runs `script` (with `$1` a file it may write) in a real surface,
-    /// until `until` holds or 3 s pass.
-    private func run(_ script: String, recorder: Recorder, until: (String) -> Bool) throws -> String {
+    /// until `until` holds and `reports` reports have arrived, or 5 s pass.
+    /// The surface stays open until then: reports still queued for the app
+    /// thread when it closes are dropped.
+    private func run(_ script: String, recorder: Recorder, reports: Int = 0,
+                     until: (String) -> Bool) throws -> String {
         let dir = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("temple-7501-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -35,8 +38,8 @@ final class GhosttyProgramStatusTests: XCTestCase {
         defer { surface.terminate() }
         try XCTSkipIf(view.surface == nil, "no native surface in this environment")
         var received = ""
-        let deadline = Date().addingTimeInterval(3)
-        while !until(received), Date() < deadline {
+        let deadline = Date().addingTimeInterval(5)
+        while !(until(received) && recorder.reports.count >= reports), Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
             received = (try? String(contentsOfFile: out, encoding: .utf8)) ?? ""
         }
@@ -74,9 +77,7 @@ final class GhosttyProgramStatusTests: XCTestCase {
         printf 'end' > "$1"
         sleep 5
         """#
-        _ = try run(script, recorder: recorder, until: { $0 == "end" })
-        let deadline = Date().addingTimeInterval(2)
-        while recorder.reports.count < 4, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        _ = try run(script, recorder: recorder, reports: 4, until: { $0 == "end" })
 
         XCTAssertEqual(recorder.reports, [
             ProgramStatusReport(state: .working, progress: 40, app: "claude-code"),
@@ -117,9 +118,7 @@ final class GhosttyProgramStatusTests: XCTestCase {
         let recorder = Recorder()
         let script = (claude + codex + antigravity).map { "printf '\($0)'" }.joined(separator: "\n")
             + "\nprintf end > \"$1\"\nsleep 5"
-        _ = try run(script, recorder: recorder, until: { $0 == "end" })
-        let deadline = Date().addingTimeInterval(2)
-        while recorder.reports.count < 14, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        _ = try run(script, recorder: recorder, reports: 14, until: { $0 == "end" })
 
         let done = "Ran `touch /tmp/osc7501-agy.txt` ([osc7501-agy.txt](file:///tmp/osc7501-agy.txt)), exited with code 0."
         XCTAssertEqual(recorder.reports, [

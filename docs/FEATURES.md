@@ -931,7 +931,7 @@ Every open session has an activity dot in both its tab chip and sidebar row:
 |---|---|
 | Green | The agent is running. |
 | Gray | The tab is open and idle. |
-| Orange, pulsing | A background session needs attention — the one dot that moves. |
+| Orange, pulsing | A session needs attention — the one dot that moves. Usually a background one; an agent that reports it is blocked stays orange on screen too (below). |
 | Red | The process exited during the retained launch-failure window. |
 
 Temple derives these states from signals available through the terminal. A
@@ -947,13 +947,35 @@ send their reports. Working is running. Blocked (a permission prompt, a
 question, a login) needs attention in any tab, and stays orange while you look
 at it, until the agent moves on. Done, an error, or a turn that ends without
 saying done need attention in a background tab and are idle in the tab you're
-on; idle is idle. Viewing a tab clears attention, except for blocked. A title change, Return, a bell or the
+on; idle is idle on screen, and in a background tab keeps attention you
+haven't looked at yet. Viewing a tab clears attention, except for blocked. A
+report you have already seen, sent again right after itself, doesn't turn
+the tab orange again; a different one, or the same one after another
+report, does. A title change, Return, a bell or the
 settle timer no longer changes that tab's state; a bell or OSC 9/777 still
 posts its notification. A new run starts on the guesses again until the
 agent reports. Only the agent's own record counts, not its subagents'. Tabs
-on a host keep the guesses: tmux drops these reports. Claude Code sends none
-while `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` is set, in its settings or the
-environment.
+on a host keep the guesses: tmux drops these reports.
+
+**Claude Code and `CLAUDE_CODE_DISABLE_TERMINAL_TITLE`.** Claude Code uses
+one switch for its tab titles and its state reports. When the value Claude
+Code ends up with is non-empty (`0` and `false` count as set; Claude Code
+2.1.337), it sends no reports. That value comes from the environment Temple
+launches it with and the `env` of its settings files
+(`~/.claude/settings.json`, a project's `.claude/settings.json` and
+`.claude/settings.local.json`), where one file can override another. Its tabs then run on
+the guesses above; Codex and Antigravity tabs are not affected. To check a
+tab: `temple sessions get <id>` shows an `agent report` line
+(`program_status` in `--json`) once the agent has reported, and none while
+the switch is on (no line can also mean the agent cleared its record). To
+get Claude Code's reports, remove the variable (or set it empty) in those
+settings files and your shell's startup files, then start the session
+again: a running session keeps the environment it started with. If Temple
+itself was opened with the variable set, its new tabs pass it on: quit and
+reopen Temple.
+The trade-off: Claude Code then sets its own tab titles again, so a tool
+that sets that variable to name tabs itself will see its names replaced.
+Temple never unsets it for you (a setting you made wins).
 
 A background bell or OSC signal also produces a native macOS notification with
 the project, session, and supplied message. Clicking the notification focuses
@@ -1230,7 +1252,8 @@ it ships in, the same number About shows.
   `program_status` is what the agent last reported about itself (OSC 7501)
   since the tab launched, as it sent it: `{"state", "kind", "progress",
   "app", "title", "message", "at"}`, each left out when the agent didn't
-  send it. `state` is `idle`, `working`, `done`, `blocked` or `error`;
+  send it; `state` and `at` (when Temple received the report) are always
+  there. `state` is `idle`, `working`, `done`, `blocked` or `error`;
   `kind` says what a blocked agent needs (`permission`, `question`,
   `auth`); `message` and `title` are the agent's text. Left out when the
   agent has reported nothing, or cleared its report; kept in memory only.

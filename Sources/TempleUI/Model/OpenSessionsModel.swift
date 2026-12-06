@@ -562,7 +562,9 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
             // agent already stopped working (that's what rang), so it settles to
             // idle rather than back to running (Item E). An agent that reports
             // itself blocked still can't go on without you (ADR-052).
-            if tab.programStatus?.report.state == .blocked { blockedSeen.insert(tab.id) }
+            if let report = tab.programStatus?.report, [.blocked, .done, .error].contains(report.state) {
+                seenReport[tab.id] = report
+            }
             if tab.activity == .needsAttention, tab.programStatus?.report.state != .blocked { tab.activity = .idle }
         }
         tab.surface?.focus()
@@ -917,9 +919,12 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     /// inference (title, Return, bell, settle timer) stands aside until the
     /// next spawn (ADR-052).
     var statusReportingTabs: Set<SessionTab.ID> = []
-    /// Reporting tabs whose current `blocked` you have looked at: once the
-    /// agent moves on, nothing about it is unseen.
-    var blockedSeen: Set<SessionTab.ID> = []
+    /// The last report that wanted you (blocked, done or error) that you
+    /// have looked at, per reporting tab. An agent may send the same report
+    /// again: a repeat of one you saw is not news, while a different one, or
+    /// one after new work, is. Once a prompt you saw ends, nothing about it
+    /// is unseen.
+    var seenReport: [SessionTab.ID: ProgramStatusReport] = [:]
     /// The last title each terminal reported, shown or not, for recency.
     var lastReportedTitle: [SessionTab.ID: String] = [:]
     /// Last bell/notification per tab — guards the idle→running promotion.
@@ -981,7 +986,7 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     func markSpawned(_ tab: SessionTab, startsAgent: Bool = true) {
         inputSinceSpawn.remove(tab.id)
         statusReportingTabs.remove(tab.id)
-        blockedSeen.remove(tab.id)
+        seenReport.removeValue(forKey: tab.id)
         if startsAgent { activeSinceSpawn.remove(tab.id) } else { activeSinceSpawn.insert(tab.id) }
         if startsAgent || tab.remote == nil { unsettledReattach.remove(tab.id) } else { unsettledReattach.insert(tab.id) }
     }
@@ -1477,7 +1482,7 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
         inputSinceSpawn.remove(tabID)
         unsettledReattach.remove(tabID)
         statusReportingTabs.remove(tabID)
-        blockedSeen.remove(tabID)
+        seenReport.removeValue(forKey: tabID)
         lastReportedTitle.removeValue(forKey: tabID)
         // Nothing a closed tab's launch reports later can reach anyone.
         tab.launchResult?.cancel()
@@ -2016,26 +2021,36 @@ extension OpenSessionsModel: TerminalSurfaceDelegate {
         statusReportingTabs.insert(tab.id)
         cancelSettle(for: tab.id)
         let previous = tab.programStatus?.report.state
-        let seen = blockedSeen.remove(tab.id) != nil
+        let seen = seenReport[tab.id]
+        // The same report again, with nothing in between, of one you saw.
+        let seenRepeat = seen == report && previous == report.state
         tab.programStatus = report.state == .clear ? nil : .init(report: report, at: now())
         let onScreen = tab.id == activeTabID
         switch report.state {
         case .working:
             tab.activity = .running
+            seenReport.removeValue(forKey: tab.id)
         case .blocked:
             // It can't go on without you, whichever tab you are on.
             tab.activity = .needsAttention
-            if onScreen || seen && previous == .blocked { blockedSeen.insert(tab.id) }
+            if onScreen || seenRepeat { seenReport[tab.id] = report } else { seenReport.removeValue(forKey: tab.id) }
         case .done, .error:
-            // Finished, or failed: attention unless you're watching.
-            tab.activity = onScreen ? .idle : .needsAttention
+            // Finished, or failed: attention unless you're watching or have
+            // already seen this very report.
+            if onScreen {
+                tab.activity = .idle
+                seenReport[tab.id] = report
+            } else if !seenRepeat {
+                tab.activity = .needsAttention
+                seenReport.removeValue(forKey: tab.id)
+            }
         case .idle, .clear:
             if onScreen || tab.activity == .running && previous != .working {
                 tab.activity = .idle
             } else if previous == .working {
                 // A turn that ended out of sight without saying done.
                 tab.activity = .needsAttention
-            } else if previous == .blocked && seen {
+            } else if previous == .blocked && seen?.state == .blocked {
                 // The prompt you saw is gone.
                 tab.activity = .idle
             }

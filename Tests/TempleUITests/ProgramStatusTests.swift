@@ -233,6 +233,55 @@ final class ProgramStatusTests: XCTestCase {
         XCTAssertEqual(a.activity, .needsAttention)
     }
 
+    /// Seeing one prompt is not seeing the next: a new question that came
+    /// while you were away still wants you after it ends.
+    func testANewPromptAfterOneYouSawStillWantsYou() {
+        let (model, a, surface) = twoTabs()
+        let b = model.activeTab!
+        surface.simulateProgramStatus(.init(state: .blocked, kind: .permission, message: "approve Bash: ls"))
+        model.activate(a)
+        model.activate(b)
+        surface.simulateProgramStatus(.init(state: .blocked, kind: .question, message: "Which file?"))
+        surface.simulateProgramStatus(.init(state: .idle))
+        XCTAssertEqual(a.activity, .needsAttention)
+    }
+
+    /// An agent may say the same thing twice; a repeat of the prompt you saw
+    /// is still the prompt you saw.
+    func testTheSamePromptRepeatedIsStillSeen() {
+        let (model, a, surface) = twoTabs()
+        let b = model.activeTab!
+        let prompt = ProgramStatusReport(state: .blocked, kind: .permission, message: "approve Bash: ls")
+        surface.simulateProgramStatus(prompt)
+        model.activate(a)
+        model.activate(b)
+        surface.simulateProgramStatus(prompt)
+        surface.simulateProgramStatus(.init(state: .idle))
+        XCTAssertEqual(a.activity, .idle)
+    }
+
+    /// A finished turn you have seen doesn't come back orange because the
+    /// agent says done again; done after new work does.
+    func testARepeatedDoneYouSawDoesNotWantYouAgain() {
+        let (model, a, surface) = twoTabs()
+        let b = model.activeTab!
+        let done = ProgramStatusReport(state: .done, app: "codex")
+        surface.simulateProgramStatus(.init(state: .working, app: "codex"))
+        surface.simulateProgramStatus(done)
+        model.activate(a)
+        model.activate(b)
+        XCTAssertEqual(a.activity, .idle)
+        surface.simulateProgramStatus(done)
+        XCTAssertEqual(a.activity, .idle, "nothing new")
+        surface.simulateProgramStatus(.init(state: .error, message: "rate limited"))
+        XCTAssertEqual(a.activity, .needsAttention, "a different report is news")
+        model.activate(a)
+        model.activate(b)
+        surface.simulateProgramStatus(.init(state: .working, app: "codex"))
+        surface.simulateProgramStatus(done)
+        XCTAssertEqual(a.activity, .needsAttention, "another turn finished")
+    }
+
     func testAClearOnItsOwnLeavesTheGuessesInCharge() {
         let model = Fixture.openModel(factory: FakeTerminalSurfaceFactory())
         model.openSession(Fixture.row("a", project: "/p/a"))

@@ -3750,8 +3750,12 @@ answer. Claude Code and Antigravity report only after that answer. Upstream
   right after `working` is a turn that ended out of sight without saying
   done, so it needs attention too; attention a background tab already had
   is kept until you look (its work is still unseen), except a `blocked` you
-  had looked at, which clears when the agent moves on. A `clear` before any
-  state report leaves the inference in charge.
+  had looked at, which clears when the agent moves on. Temple remembers the
+  last `blocked`, `done` or `error` report you looked at: the same report
+  sent again with nothing between is not news (a seen `done` stays gray, a
+  seen prompt stays seen), while a different report, or one after
+  `working`, wants you again. A `clear` before any state report leaves the
+  inference in charge.
 - **The inference stands aside for that spawn**, as the specification asks
   a terminal to do for OSC 9;4: the settle timer doesn't decay it, a title
   doesn't promote it, Return doesn't mark it running, and a bell doesn't
@@ -3776,14 +3780,22 @@ Claude Code 2.1.337 probes, then sends `idle`, `working` (with a message),
 `blocked kind=permission` ("approve Bash: …"), `idle` after Esc, ended
 with BEL. Codex 0.174.0 reports without asking (ST-terminated) and sends
 `clear` on exit. Antigravity 1.5.25 probes and reports `blocked` on its own
-folder-trust prompt. All three end a finished turn with `working` → `done`. Those bytes are replayed
-through the real engine (`GhosttyProgramStatusTests`) and the model
-(`ProgramStatusTests`).
+folder-trust prompt. All three end a finished turn with `working` → `done`.
+The three captured sequences above are replayed byte for byte through the
+real engine (`GhosttyProgramStatusTests`). The model tests
+(`ProgramStatusTests`) cover representative transitions as reports:
+Claude Code's turn and permission prompt, Antigravity's trust prompt and
+finished turn, and the `working` → `done` turn all three share.
 
 **Known limit.** Claude Code sends nothing while
-`CLAUDE_CODE_DISABLE_TERMINAL_TITLE` is set, in its settings' `env` or the
-environment: its capability check treats tab writes as off. Temple doesn't
-override a person's setting (AGENTS.md: a user override wins).
+the value of `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` it ends up with (from
+the environment and its settings files' `env`, which override one another)
+is non-empty (a JavaScript truthiness test in 2.1.337, so `0` and `false`
+count): its capability check treats tab writes as off, and the one switch
+covers titles and reports.
+Temple doesn't override a person's setting (AGENTS.md: a user override
+wins); FEATURES.md ("Notifications & activity") tells the person how to
+check a tab and what removing the variable costs.
 
 **Accepted.** A report longer than 255 bytes travels to the app thread on
 the heap, and Ghostty drops a message whose surface has closed without

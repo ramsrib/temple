@@ -73,7 +73,7 @@ index 9a12b9c..eafc816 100644
    ghostty_action_start_search_s start_search;
    ghostty_action_search_total_s search_total;
 diff --git a/src/Surface.zig b/src/Surface.zig
-index 369bb23..128afef 100644
+index 369bb23..9f505d1 100644
 --- a/src/Surface.zig
 +++ b/src/Surface.zig
 @@ -1186,6 +1186,11 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
@@ -88,10 +88,10 @@ index 369bb23..128afef 100644
          .selection_scroll_tick => |active| {
              self.selection_scroll_active = active;
              try self.selectionScrollTick();
-@@ -1454,6 +1459,70 @@ fn childExitedAbnormally(
+@@ -1453,6 +1458,70 @@ fn childExitedAbnormally(
+     t.modes.set(.cursor_visible, false);
  }
  
- /// Called when the terminal detects there is a password input prompt.
 +/// Pass a program status report (OSC 7501) to the apprt. `data` is the
 +/// report's pairs as the parser validated them.
 +fn programStatus(
@@ -156,11 +156,11 @@ index 369bb23..128afef 100644
 +    return buf[0..src.len :0];
 +}
 +
+ /// Called when the terminal detects there is a password input prompt.
  fn passwordInput(self: *Surface, v: bool) !void {
      {
-         self.renderer_state.mutex.lockUncancelable(global.io());
 diff --git a/src/apprt/action.zig b/src/apprt/action.zig
-index 708898e..7455a24 100644
+index 708898e..982e99e 100644
 --- a/src/apprt/action.zig
 +++ b/src/apprt/action.zig
 @@ -364,6 +364,12 @@ pub const Action = union(Key) {
@@ -184,10 +184,10 @@ index 708898e..7455a24 100644
  
          test "ghostty.h Action.Key" {
              try lib.checkGhosttyHEnum(Key, "GHOSTTY_ACTION_");
-@@ -799,6 +806,79 @@ pub const Pwd = struct {
+@@ -798,6 +805,79 @@ pub const Pwd = struct {
+     }
  };
  
- /// The desktop notification to show.
 +pub const ProgramStatus = struct {
 +    state: State,
 +    kind: Kind,
@@ -261,9 +261,9 @@ index 708898e..7455a24 100644
 +    }
 +};
 +
+ /// The desktop notification to show.
  pub const DesktopNotification = struct {
      title: [:0]const u8,
-     body: [:0]const u8,
 diff --git a/src/apprt/gtk/class/application.zig b/src/apprt/gtk/class/application.zig
 index 08d5d7c..a6db7ad 100644
 --- a/src/apprt/gtk/class/application.zig
