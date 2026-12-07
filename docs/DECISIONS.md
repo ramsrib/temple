@@ -3565,7 +3565,37 @@ child processes running, as Close warns for a working agent.
 - **Resumed when there is a conversation.** A session the agent named
   itself (Codex, Antigravity: adopted from its own store) resumes even
   when nothing was sent from this tab; a Temple-minted id (Claude) resumes
-  once something was sent.
+  once something was sent. A Return that only answered Claude's
+  folder-trust prompt counts too, so a Restart before the first prompt
+  resumes a conversation that doesn't exist and, in a tab on this Mac,
+  Claude says so; close the tab and open a new one. Left as is (Mentes 552d66f5, 2026-12-07): every
+  fix tried could instead start a fresh session over a conversation that
+  exists (a transcript Temple hadn't seen yet, a Claude config folder
+  Temple doesn't scan), which is worse than a visible error. On a host,
+  when the run's conversation was never confirmed and the check after the
+  stop finds none (or can't tell), the tab asks whether to start a new
+  session instead.
+- **A host's login environment is read again** (Mentes 976a0614,
+  2026-12-07): the PATH, Claude's config root and Codex's home were cached
+  for the connection, so a CLI installed or moved since the first query
+  wasn't found by Restart. The request belongs to the restarted tab
+  (`RemoteTabState.freshEnvironment`, `OpenRequest.freshEnvironment`): it
+  goes with that tab's opens, a decision's follow-up and a Reconnect
+  included, until one of them creates a run and the tab's terminal for it
+  starts, or an open is refused and the tab loses its remote state. An
+  attach never spends it: a request left over only means the tab's next
+  new run reads the login shell again, which costs a few seconds at most.
+  Spending it on signs that the run had answered (a title, the pane's
+  report) was tried and dropped in review: a shell's title can come before
+  tmux attaches. A run it creates launches without the cache,
+  its script asking the login shell for PATH and both roots, as a first
+  launch does. A resume still starts against the root its conversation
+  was found in; a login shell that doesn't answer in time leaves ssh's
+  own environment, as for any launch. Two designs were dropped in review:
+  dropping the cache let queries running at the same moment race the reset
+  and fall back to ssh's default PATH (a healthy host looked broken), and
+  a per-host "next launch is fresh" count could be spent by another tab's
+  open while the restart's was still out.
 - **The running-sessions list** restarts the session's tab when one is
   open here and shows that run; otherwise it opens the session in a tab,
   as Open does, and restarts it once attached to that same run, within a

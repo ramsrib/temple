@@ -375,9 +375,10 @@ Settings tab is the one agent-less exception.
   this Mac it reads its saved login and settings afresh (environment
   variables are not read again, so a change in your shell profile doesn't
   reach it); on a host it gets the host's login-shell environment as it
-  is now (a changed `CLAUDE_CODE_OAUTH_TOKEN`, an updated PATH). A session
-  you sent something to resumes from its transcript; a new one you sent
-  nothing yet starts again under its id. It asks first
+  is now (a changed `CLAUDE_CODE_OAUTH_TOKEN`, an updated PATH, read again
+  at the restart, so a CLI installed or moved there since is found). A
+  session you sent something to resumes from its transcript; a new one you
+  sent nothing yet starts again under its id. It asks first
   ("Restart Claude Code in this tab?") when the agent is working, or has commands
   running that the restart may end, listed by name (a dev server, a
   watcher, a background task: any shell under the agent, never its own

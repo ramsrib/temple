@@ -242,8 +242,10 @@ public protocol RemoteSessionHost: HostLauncher {
     /// Decides attach or create (one transaction), recovers an uncollected
     /// record first, and writes the run before returning. Throws (refusing
     /// the open) when the run store cannot be read or written.
+    /// `freshEnvironment`: a Restart's open; a run it creates launches with
+    /// the host's login environment as it is now (ADR-049).
     func open(agent: Agent, sessionID: String, resume: Bool, directory: String, resumeAnyway: Bool,
-              startNew: Bool, resumeUnconfirmed: Bool) async throws -> RemoteOpenResult
+              startNew: Bool, resumeUnconfirmed: Bool, freshEnvironment: Bool) async throws -> RemoteOpenResult
     /// Temple's own reattach after a connection failure: an attach to the
     /// one run the tab was in, and nothing else (`.ended` when that run is
     /// over; never a creation, a resume or a newer run).
@@ -302,7 +304,8 @@ public protocol RemoteSessionHost: HostLauncher {
     /// A new session of an agent that mints its own id (`handle` nil),
     /// written before anything spawns, or a pending one reopened by its
     /// handle (attach-only while it runs).
-    func openPending(agent: Agent, handle: String?, directory: String) async throws -> RemotePendingOpenResult
+    func openPending(agent: Agent, handle: String?, directory: String,
+                     freshEnvironment: Bool) async throws -> RemotePendingOpenResult
     /// The automatic check; claims before it answers `.adopted`.
     func identify(_ handle: String) async -> RemoteIdentity
     /// The candidates to ask about; never adopts.
@@ -409,6 +412,10 @@ public struct RemoteTabState: Equatable {
     /// nothing, and the last one on its own if it ends before any sign of
     /// life.
     public var automatic = false
+    /// Restart asked for this tab's next run to launch with the host's login
+    /// environment as it is now (ADR-049). Carried through this tab's own
+    /// opens (a decision's follow-up, a Reconnect) until one is spawned.
+    var freshEnvironment = false
     /// An automatic reattach's client ended before any sign of life: no
     /// more on Temple's own until a person opens the tab again.
     public var automaticAttachFailed = false

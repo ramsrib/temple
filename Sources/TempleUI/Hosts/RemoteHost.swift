@@ -88,13 +88,14 @@ final class RemoteHostLauncher: RemoteSessionHost {
     }
 
     func open(agent: Agent, sessionID: String, resume: Bool, directory: String, resumeAnyway: Bool,
-              startNew: Bool, resumeUnconfirmed: Bool) async throws -> RemoteOpenResult {
+              startNew: Bool, resumeUnconfirmed: Bool, freshEnvironment: Bool) async throws -> RemoteOpenResult {
         let outcome: RemoteSessions.OpenOutcome
         do {
             outcome = try await sessions.open(.init(agent: agent, sessionID: sessionID, mode: resume ? .resume : .new,
                                                     directory: directory, extraArguments: extraArgs(agent),
                                                     resumeAnyway: resumeAnyway, startNew: startNew,
-                                                    resumeUnconfirmed: resumeUnconfirmed))
+                                                    resumeUnconfirmed: resumeUnconfirmed,
+                                                    freshEnvironment: freshEnvironment))
         } catch let failure as AttachPreparationFailed {
             // An ordinary open (a restored tab, the sidebar) that found the
             // session's run live and failed attaching: bound to that run all
@@ -281,6 +282,7 @@ final class RemoteHostLauncher: RemoteSessionHost {
 
     func retire() { sessions.retire() }
 
+
     func readPeerTemple() async -> PeerRead {
         do {
             switch try await sessions.readPeerTemple() {
@@ -314,11 +316,12 @@ final class RemoteHostLauncher: RemoteSessionHost {
 
     // MARK: Identity of a new Codex or Antigravity session
 
-    func openPending(agent: Agent, handle: String?, directory: String) async throws -> RemotePendingOpenResult {
+    func openPending(agent: Agent, handle: String?, directory: String,
+                     freshEnvironment: Bool) async throws -> RemotePendingOpenResult {
         let outcome: RemoteSessions.PendingOpenOutcome
         do {
             outcome = try await sessions.openPending(agent: agent, handle: handle, directory: directory,
-                                                     extraArguments: extraArgs(agent))
+                                                     extraArguments: extraArgs(agent), freshEnvironment: freshEnvironment)
         } catch let failure as AttachPreparationFailed {
             throw RemoteReattachFailure(handle: failure.handle, attachment: failure.attachment, message: failure.localizedDescription)
         } catch let gone as PendingRunGone {

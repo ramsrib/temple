@@ -165,6 +165,8 @@ public final class RemoteTabController {
         // Temple's own retries continue the schedule; a person's open starts it over.
         state.preparationFailures = automatic ? (tab.remote?.preparationFailures ?? 0) : 0
         state.recheckSpent = automatic ? (tab.remote?.recheckSpent ?? 0) : 0
+        state.freshEnvironment = tab.remote?.freshEnvironment ?? false
+        let fresh = state.freshEnvironment
         // The run a reattach is bound to is the tab's from the start, so a
         // Stop for it finds the tab while the open is out.
         state.handle = reattachHandle
@@ -198,12 +200,12 @@ public final class RemoteTabController {
                     if !automatic, case .success(.ended) = result {
                         result = .success(try await host.open(agent: agent, sessionID: sid, resume: resume, directory: directory,
                                                               resumeAnyway: resumeAnyway, startNew: startNew,
-                                                              resumeUnconfirmed: resumeUnconfirmed))
+                                                              resumeUnconfirmed: resumeUnconfirmed, freshEnvironment: fresh))
                     }
                 } else {
                     result = .success(try await host.open(agent: agent, sessionID: sid, resume: resume, directory: directory,
                                                           resumeAnyway: resumeAnyway, startNew: startNew,
-                                                          resumeUnconfirmed: resumeUnconfirmed))
+                                                          resumeUnconfirmed: resumeUnconfirmed, freshEnvironment: fresh))
                 }
             } catch {
                 result = .failure(error)
@@ -326,6 +328,10 @@ public final class RemoteTabController {
             tab.activity = .exited(status: -1)
             return
         }
+        // A Restart's request for a fresh login environment (ADR-049) is
+        // spent by the creation it was made into, once its terminal runs;
+        // an attach never spends it.
+        if plan.creating { tab.remote?.freshEnvironment = false }
         RemoteLog.notice("\(host.hostName) \(plan.handle) #\(plan.attachment): \(plan.creating ? "created" : "attached")\(tab.remote?.automatic == true ? " (automatic)" : "")")
         // Only a created pane reports a folder; an attach replays what its
         // creation's pane reported, once persisted.
@@ -1115,6 +1121,9 @@ public final class RemoteTabController {
                 tab.launchPreparationError = nil
                 tab.activity = .idle
                 tab.remote?.phase = .disconnected
+                // A CLI moved or updated on the host since the PATH was
+                // cached is found: the new run reads it again.
+                tab.remote?.freshEnvironment = true
                 self.ensureSurface(for: tab, on: host, resumeAnyway: false)
                 if self.model.activeTabID == tab.id { tab.surface?.focus() }
             case .leftRunning(let reason, let detail):
@@ -1456,6 +1465,8 @@ public final class RemoteTabController {
         state.suggestions = startNew ? [] : (tab.remote?.suggestions ?? [])
         state.preparationFailures = automatic ? (tab.remote?.preparationFailures ?? 0) : 0
         state.recheckSpent = automatic ? (tab.remote?.recheckSpent ?? 0) : 0
+        state.freshEnvironment = tab.remote?.freshEnvironment ?? false
+        let fresh = state.freshEnvironment
         let previousAttachment = tab.remote?.attachment
         // A refusal this launch remembers for the run is said again whenever
         // it reopens, with Try again (round 3).
@@ -1469,7 +1480,8 @@ public final class RemoteTabController {
         let agent = tab.agent
         operations.run(host: tab.host, .open) { [weak self] in
             let result: Result<RemotePendingOpenResult, Error>
-            do { result = .success(try await host.openPending(agent: agent, handle: handle, directory: directory)) } catch {
+            do { result = .success(try await host.openPending(agent: agent, handle: handle, directory: directory,
+                                                                           freshEnvironment: fresh)) } catch {
                 result = .failure(error)
             }
             guard let self, self.gate.admit(.pendingOpenResult, ticket), let tab = ticket.tab else {

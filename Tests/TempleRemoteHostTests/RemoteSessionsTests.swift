@@ -850,6 +850,37 @@ final class RemoteSessionsTests: XCTestCase {
         XCTAssertEqual(sessions.pathState, .unresolved)
     }
 
+    /// Restart's open launches with the host's login environment as it is
+    /// now (Mentes 976a0614): its run asks the login shell for PATH and
+    /// roots itself, while the cache queries use, and any other open, are
+    /// left as they were.
+    func testAFreshOpenAsksTheLoginShellAndLeavesTheCacheAlone() async throws {
+        let host = StandIn()
+        host.extra = ["CLAUDE_CONFIG_DIR": "/current/root"]
+        let store = try RemoteStateStore()
+        let sessions = controller(host, store: store)
+        _ = try await sessions.queryExec()
+        let cached = try plan(await sessions.open(request(.new)))
+        guard case .resolved = cached.launch.path else { return XCTFail("cached PATH: \(cached.launch.path)") }
+        XCTAssertEqual(cached.launch.claudeConfig, .set("/current/root"))
+        try await sessions.abandon(cached.handle, reason: "test")
+        let state = sessions.pathState
+
+        var restart = request(.new)
+        restart.freshEnvironment = true
+        let fresh = try plan(await sessions.open(restart))
+        XCTAssertEqual(fresh.launch.path, .unresolved, "the launch asks the login shell")
+        XCTAssertNil(fresh.launch.claudeConfig, "the root comes from the same login shell")
+        let script = TmuxKeepAlive().createScript(fresh.launch)
+        XCTAssertTrue(script.contains("pm=resolve") && !script.contains("pm=resolved"))
+        XCTAssertEqual(sessions.pathState, state, "queries keep their cache")
+        try await sessions.abandon(fresh.handle, reason: "test")
+
+        let next = try plan(await sessions.open(request(.new)))
+        XCTAssertEqual(next.launch.path, cached.launch.path, "an ordinary open uses the cache")
+        try await sessions.abandon(next.handle, reason: "test")
+    }
+
     final class HeldEnvironmentExec: RemoteExec, @unchecked Sendable {
         private let lock = NSLock()
         private var released = false

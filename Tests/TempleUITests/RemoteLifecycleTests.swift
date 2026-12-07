@@ -44,6 +44,8 @@ final class FakeRemoteHost: RemoteSessionHost {
     /// attaching (a restored tab after a sleep).
     var openAttachPreparationError: String?
     var openGate: (() async -> Void)?
+    /// Holds only the opens of one session.
+    var openGateBySession: [String: () async -> Void] = [:]
     /// Holds an exit check until released.
     var exitGate: (() async -> Void)?
     var diagnosticsText: String?
@@ -81,10 +83,14 @@ final class FakeRemoteHost: RemoteSessionHost {
 
     func live(_ sessionID: String) -> Int? { runs.lastIndex { $0.sessionID == sessionID && !$0.ended && !$0.dismissed } }
 
+    /// Each open's `freshEnvironment` (Restart, ADR-049), by session.
+    private(set) var freshOpens: [(sessionID: String, fresh: Bool)] = []
     func open(agent: Agent, sessionID: String, resume: Bool, directory: String, resumeAnyway: Bool,
-              startNew: Bool, resumeUnconfirmed: Bool) async throws -> RemoteOpenResult {
+              startNew: Bool, resumeUnconfirmed: Bool, freshEnvironment: Bool) async throws -> RemoteOpenResult {
         opens.append((sessionID, resume, directory, resumeAnyway, startNew, resumeUnconfirmed))
+        freshOpens.append((sessionID, freshEnvironment))
         if let openGate { await openGate() }
+        if let gate = openGateBySession[sessionID] { await gate() }
         if let openError { throw openError }
         if let freshOpenError { throw freshOpenError }
         if let index = live(sessionID), !resumeAnyway, !startNew {
@@ -310,7 +316,8 @@ final class FakeRemoteHost: RemoteSessionHost {
     var pendingOpenGate: (() async -> Void)?
     private(set) var pendingOpens: [(handle: String?, directory: String)] = []
     private(set) var pendingOpenAgents: [Agent] = []
-    func openPending(agent: Agent, handle: String?, directory: String) async throws -> RemotePendingOpenResult {
+    func openPending(agent: Agent, handle: String?, directory: String,
+                     freshEnvironment: Bool) async throws -> RemotePendingOpenResult {
         pendingOpens.append((handle, directory))
         pendingOpenAgents.append(agent)
         if let pendingOpenGate { await pendingOpenGate() }
@@ -1721,6 +1728,8 @@ final class RemoteLifecycleTests: XCTestCase {
         await settle(tab.remote?.handle != nil && tab.remote?.handle != firstHandle && tab.hasLiveProcess,
                      "a new run in the same tab")
         XCTAssertEqual(remote.stops.map(\.handle), [firstHandle])
+        XCTAssertEqual(remote.freshOpens.map(\.fresh), [false, true], "the restart's open reads the host's PATH again")
+        XCTAssertEqual(tab.remote?.freshEnvironment, false, "spent by the creation it was made into")
         XCTAssertTrue(model.tabs.contains { $0 === tab })
         XCTAssertEqual(model.tabs.filter { $0.kind == .session }.count, 1)
 
@@ -1728,6 +1737,71 @@ final class RemoteLifecycleTests: XCTestCase {
         model.requestRestart(tabID: tab.id)
         await settle(self.model.pendingRestart != nil)
         XCTAssertEqual(model.pendingRestart?.commands, .unknown(reason: "ssh: connect to host box port 22: Connection refused"))
+    }
+
+    /// Restart's fresh login environment belongs to its own tab's open
+    /// (sol round 4): another tab whose run is created while the restart's
+    /// open is out launches as usual.
+    func testRestartsFreshEnvironmentIsNotSpentByAnotherTab() async throws {
+        let tab = await openRow()
+        tab.activity = .idle
+        remote.commands = .found([])
+        let restartGate = Gate()
+        remote.openGateBySession["s1"] = { await restartGate.wait() }
+        model.requestRestart(tabID: tab.id)
+        await settle(self.remote.freshOpens.count == 2, "the restart's open is out")
+        let other = Fixture.row("s2", project: "/home/u/other", host: hostID)
+        rows[other.id] = other
+        model.openSession(other)
+        let otherTab = try XCTUnwrap(model.activeTab)
+        await settle(otherTab.hasLiveProcess, "the other tab's run is created first")
+        await restartGate.open()
+        await settle(tab.hasLiveProcess, "then the restart's")
+        XCTAssertEqual(remote.freshOpens.filter { $0.sessionID == "s2" }.map(\.fresh), [false])
+        XCTAssertEqual(remote.freshOpens.filter { $0.sessionID == "s1" }.map(\.fresh), [false, true])
+        XCTAssertNotEqual(otherTab.remote?.freshEnvironment, true)
+    }
+
+    /// A decision the restart's open asks for keeps the request for the
+    /// open its answer makes, and the request lasts until the run answers.
+    func testRestartsFreshEnvironmentCarriesThroughADecision() async throws {
+        let tab = await openRow()
+        tab.activity = .idle
+        tab.inputSubmitted = true
+        remote.commands = .found([])
+        remote.decision = true
+        model.requestRestart(tabID: tab.id)
+        await settle(tab.remote?.phase == .needsDecision(checked: true), "the restart asks")
+        XCTAssertEqual(tab.remote?.freshEnvironment, true)
+        model.remoteTabs.startNewSession(tab)
+        await settle(tab.hasLiveProcess, "the answer's open spawns")
+        XCTAssertEqual(remote.freshOpens.map(\.fresh), [false, true, true])
+        XCTAssertEqual(tab.remote?.freshEnvironment, false, "spent by the creation it was made into")
+    }
+
+    /// The restart's open attaches to a run another client started
+    /// meanwhile (sol rounds 5 and 6): an attach never spends the request,
+    /// whatever the tab shows, so a creation after it (the attach failed,
+    /// the run ended) still launches with the login environment as it is
+    /// now.
+    func testRestartsFreshEnvironmentOutlivesAnUnconfirmedAttach() async throws {
+        model.earlyExitGraceSeconds = 30
+        let tab = await openRow()
+        tab.activity = .idle
+        remote.commands = .found([])
+        let restartGate = Gate()
+        remote.openGateBySession["s1"] = { await restartGate.wait() }
+        model.requestRestart(tabID: tab.id)
+        await settle(self.remote.freshOpens.count == 2, "the restart's open is out")
+        remote.runs.append(.init(handle: "elsewhere", sessionID: "s1", resume: true))
+        await restartGate.open()
+        await settle(tab.remote?.handle == "elsewhere" && tab.hasLiveProcess, "the open attaches")
+        factory.created.last?.simulateTitle("tmux")
+        XCTAssertEqual(tab.remote?.freshEnvironment, true, "an attach never spends it")
+        remote.liveness = .absent
+        factory.created.last?.simulateExit(status: 0)
+        await settle(self.remote.freshOpens.count > 2, "a later open of this tab")
+        XCTAssertEqual(remote.freshOpens.last?.fresh, true)
     }
 
     /// Restart from Running sessions on <host>, for a run no tab here
