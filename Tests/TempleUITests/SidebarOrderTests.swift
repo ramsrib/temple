@@ -247,6 +247,38 @@ final class SidebarOrderTests: XCTestCase {
         XCTAssertFalse(shownNames(model).contains("q0"))
     }
 
+    /// Under Recent Activity, a quiet project that shows anyway (it has a
+    /// session open) or that the fold revealed takes a drop like any other,
+    /// and the project lands where it was dropped (Mentes aa11b161).
+    func testADropOnARevealedQuietProjectHoldsUnderRecentActivity() {
+        clock = Date(timeIntervalSince1970: 10 * Self.day)
+        let model = makeModel(mixedRecency())
+        model.setSidebarSort(.recentActivity)
+        open(model, "q1")
+        pump()
+        let q1 = Fixture.key("/p/q1"), r0 = Fixture.key("/p/r0"), r1 = Fixture.key("/p/r1"), q0 = Fixture.key("/p/q0")
+        XCTAssertTrue(shownNames(model).contains("q1"))
+
+        XCTAssertTrue(model.projectDropHolds(r0, at: .bottom, of: q1))
+        XCTAssertTrue(model.projectDropHolds(q1, at: .top, of: r1))
+        model.moveProject(r0, after: q1)
+        let order = model.sidebarBlocks(model.displayProjects).flatMap { $0.shown + $0.folded }.map(\.key)
+        XCTAssertEqual(order.firstIndex(of: q1).map { $0 + 1 }, order.firstIndex(of: r0), "\(order.map(\.name))")
+
+        XCTAssertEqual(model.sidebarOptions.sort, .custom, "a drop is a custom order")
+
+        // One the fold revealed, on a sidebar still sorted by activity.
+        let fresh = makeModel(mixedRecency())
+        fresh.setSidebarSort(.recentActivity)
+        fresh.sidebarFolds.expandedBlocks.insert(.local)
+        let block = fresh.sidebarBlocks(fresh.displayProjects)[0]
+        XCTAssertTrue(block.folded.contains { $0.key == q0 }, "\(block.folded.map(\.key.name))")
+        XCTAssertTrue(fresh.projectDropHolds(r1, at: .bottom, of: q0))
+        fresh.moveProject(r1, after: q0)
+        let after = fresh.sidebarBlocks(fresh.displayProjects).flatMap { $0.shown + $0.folded }.map(\.key)
+        XCTAssertEqual(after.firstIndex(of: q0).map { $0 + 1 }, after.firstIndex(of: r1), "\(after.map(\.name))")
+    }
+
     /// Under Custom the person's order still decides: a quiet project they
     /// placed fills the cap as before.
     func testUnderCustomQuietProjectsStillFill() {
