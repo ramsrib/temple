@@ -140,8 +140,19 @@ Then either:
   `base64 -i developer-id.p12 | gh secret set TEMPLE_DEVELOPER_ID_P12 -R ramsrib/temple`
   and `gh secret set NOTARY_KEY_P8 -R ramsrib/temple < AuthKey_<KEYID>.p8`.
   The Developer ID certificate expires on 2027-02-01, with the intermediate
-  that issued it: after renewing it, export the new one and set
-  `TEMPLE_DEVELOPER_ID_P12` and its password again, or signing fails.
+  that issued it (the original "Developer ID Certification Authority"). A
+  release after that fails at signing; renew it then:
+  1. Create a new Developer ID Application certificate
+     (developer.apple.com, Certificates) and install it in mac-personal's
+     login keychain. It chains to the G2 intermediate, which the workflow
+     already imports.
+  2. Export only that identity as `.p12` (the 2026-11-02 export filtered the
+     keychain export to the one identity, repacked it and test-imported it)
+     and set `TEMPLE_DEVELOPER_ID_P12` and `TEMPLE_DEVELOPER_ID_P12_PASSWORD`
+     again.
+  3. Run a verify (`-f verify=true`, next unused version) and check the app
+     is *Notarized Developer ID*.
+  4. Update the expiry date here.
 
 The tag is pushed as `github-actions[bot]`, and the release is created by the
 repository's own token, so which `gh` account starts the run does not matter
