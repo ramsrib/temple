@@ -701,7 +701,7 @@ public final class TempleDB: @unchecked Sendable {
                 sql: "INSERT INTO session_state (id, joined_via, joined_at, host) VALUES (?, ?, ?, ?) ON CONFLICT(id, host) DO NOTHING",
                 arguments: [sessionID, via.rawValue, at, host.rawValue])
             let inserted = database.changesCount > 0
-            guard let row = try Row.fetchOne(database, sql: "SELECT agent, transcript_path, incarnation FROM session_state WHERE id = ? AND host = ?",
+            guard let row = try Row.fetchOne(database, sql: "SELECT agent, transcript_path, incarnation, title, generated_title, directory FROM session_state WHERE id = ? AND host = ?",
                                              arguments: [sessionID, host.rawValue]) else {
                 return (false, false, nil, false)
             }
@@ -716,17 +716,23 @@ public final class TempleDB: @unchecked Sendable {
             }
             var coreChanged = false
             if let core {
+                let titleAgent = oldAgent ?? agent
+                let titleDirectory: String? = row["directory"] ?? core.directory
+                let fillTitle = SessionState.fillsTitle(core.title, over: row["title"], agent: titleAgent, directory: titleDirectory)
+                let clearGenerated = fillTitle && (row["generated_title"] as String?).map {
+                    SessionState.titleIsMissing($0, agent: titleAgent, directory: titleDirectory) } == true
                 try database.execute(sql: """
                     UPDATE session_state SET
                         directory_source = CASE WHEN directory IS NULL AND ? IS NOT NULL THEN ? ELSE directory_source END,
-                        directory = COALESCE(directory, ?), title = COALESCE(title, ?),
+                        directory = COALESCE(directory, ?), title = CASE WHEN ? THEN ? ELSE title END,
+                        generated_title = CASE WHEN ? THEN NULL ELSE generated_title END,
                         last_active_at = COALESCE(last_active_at, ?), started_at = COALESCE(started_at, ?)
                     WHERE id = ? AND host = ? AND ((directory IS NULL AND ? IS NOT NULL)
-                        OR (title IS NULL AND ? IS NOT NULL) OR (last_active_at IS NULL AND ? IS NOT NULL)
+                        OR ? OR (last_active_at IS NULL AND ? IS NOT NULL)
                         OR (started_at IS NULL AND ? IS NOT NULL))
                     """, arguments: [core.directory, core.directorySource?.rawValue, core.directory,
-                                       core.title, core.lastActiveAt, core.startedAt, sessionID, host.rawValue,
-                                       core.directory, core.title, core.lastActiveAt, core.startedAt])
+                                       fillTitle, core.title, clearGenerated, core.lastActiveAt, core.startedAt, sessionID, host.rawValue,
+                                       core.directory, fillTitle, core.lastActiveAt, core.startedAt])
                 coreChanged = database.changesCount > 0
             }
             if inserted, !marks.isEmpty {
@@ -1218,16 +1224,24 @@ public final class TempleDB: @unchecked Sendable {
             var fields: Set<SessionCoreField> = []
             if (row["agent"] as String?) == nil && agent != nil { fields.insert(.agent) }
             if (row["directory"] as String?) == nil && directory != nil { fields.insert(.directory) }
-            if (row["title"] as String?) == nil && title != nil { fields.insert(.title) }
+            let rowAgent = (row["agent"] as String?).flatMap(Agent.init(rawValue:)) ?? agent
+            let titleDirectory: String? = row["directory"] ?? directory
+            let fillTitle = SessionState.fillsTitle(title, over: row["title"], agent: rowAgent, directory: titleDirectory)
+            // The agent's last retitle, when it named nothing too, goes with
+            // it: the open-time reconcile copies it back over the title.
+            let clearGenerated = fillTitle && (row["generated_title"] as String?).map {
+                SessionState.titleIsMissing($0, agent: rowAgent, directory: titleDirectory) } == true
+            if fillTitle { fields.insert(.title) }
             if (row["last_active_at"] as Date?) == nil && lastActiveAt != nil { fields.insert(.lastActiveAt) }
             if (row["started_at"] as Date?) == nil && startedAt != nil { fields.insert(.startedAt) }
             guard !fields.isEmpty else { return .unchanged }
             try database.execute(sql: """
                 UPDATE session_state SET agent = COALESCE(agent, ?),
                     directory_source = CASE WHEN directory IS NULL AND ? IS NOT NULL THEN 'transcript' ELSE directory_source END,
-                    directory = COALESCE(directory, ?), title = COALESCE(title, ?),
+                    directory = COALESCE(directory, ?), title = CASE WHEN ? THEN ? ELSE title END,
+                    generated_title = CASE WHEN ? THEN NULL ELSE generated_title END,
                     last_active_at = COALESCE(last_active_at, ?), started_at = COALESCE(started_at, ?) WHERE \(owner.sql)
-                """, arguments: [agent?.rawValue, directory, directory, title, lastActiveAt, startedAt] + owner.arguments)
+                """, arguments: [agent?.rawValue, directory, directory, fillTitle, title, clearGenerated, lastActiveAt, startedAt] + owner.arguments)
             return .changed(fields)
         }
         if case .changed = outcome { committedRowChange(SessionKey(id: sessionID, host: host)) }

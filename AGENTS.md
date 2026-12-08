@@ -307,7 +307,8 @@ during that refactor:
   Placeholders and Claude's lossy directory decode are display hints on
   `TranscriptSummary`; storing one makes a guess permanent, because fills only
   write NULL columns.
-- **Fills are NULL-only; the tab's directory wins.** Only a launch that
+- **Fills are NULL-only (a title that names nothing counts as NULL,
+  ADR-054); the tab's directory wins.** Only a launch that
   *reports* entering its folder records it (`tab`-sourced, replacing any prior
   value): `HostLauncher.prepare` returns the command, the agent's own argv for
   the failure header, and a `LaunchResultChannel`; the folder is written on

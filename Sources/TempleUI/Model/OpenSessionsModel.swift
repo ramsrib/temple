@@ -1773,6 +1773,13 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
 
     /// Rebuild the per-project tab set + order as **inert chips** (no surface
     /// spawns until a chip is clicked). Call once at launch.
+    /// A row's title, unless it names nothing for `agent` (judged by the
+    /// tab's agent: a legacy row may not know its own).
+    static func named(_ title: String?, agent: Agent, directory: String?) -> String? {
+        guard let title, !agent.isPlaceholderTitle(title, directory: directory) else { return nil }
+        return title
+    }
+
     public func restore() {
         let saved = persistence.load()
         guard !saved.isEmpty else { return }
@@ -1787,7 +1794,7 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
             let directory = row?.directory ?? p.projectPath
             return SessionTab(kind: .session, sessionID: p.sessionID, agent: agent,
                               projectPath: directory,
-                              title: row.flatMap { $0.state.customName ?? $0.state.title } ?? p.title,
+                              title: row.flatMap { $0.state.customName ?? Self.named($0.state.title, agent: agent, directory: directory) } ?? p.title,
                               isResume: true, host: p.host)
         }
         // The order ⌘P walked at quit, for the projects that came back. One
@@ -1943,7 +1950,10 @@ extension OpenSessionsModel: TerminalSurfaceDelegate {
         guard !title.isEmpty else { return }
         if (lastReportedTitle[tab.id] ?? tab.title) != title, let key = tab.sessionKey { touchHandler?(key, nil) }
         lastReportedTitle[tab.id] = title
-        if shown {
+        // A title that names nothing ("Claude Code" from a resumed Claude
+        // that has not named its session) is still activity, but never
+        // replaces the name the tab and its row already have.
+        if shown, !tab.agent.isPlaceholderTitle(title, directory: tab.projectPath) {
             tab.title = title
             // Agents retitle themselves as the work moves on, and record that
             // title nowhere on disk — hand it up so the sidebar and ⌘K can keep it.

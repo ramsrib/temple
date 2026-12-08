@@ -164,6 +164,45 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(store.loadSummary(at: file)?.title, "recorded title")
     }
 
+    /// Claude writes the name it gives a session as `ai-title` records, and a
+    /// `/rename` as `custom-title`, again and again through the file. The
+    /// last of each counts, and a rename beats Claude's own name.
+    func testClaudesOwnNameIsTheRecordedTitle() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ClaudeSessionStore(root: root.appendingPathComponent("claude"))
+        let named = root.appendingPathComponent("claude/-work-project/named.jsonl")
+        try writeTranscript("""
+        {"type":"user","cwd":"/work/project","message":{"content":"first prompt"}}
+        {"type":"ai-title","aiTitle":"Topology ERD","sessionId":"named"}
+        {"type":"summary","summary":"old summary"}
+        {"type":"ai-title","aiTitle":"  Restructure   plan ","sessionId":"named"}
+        {"type":"ai-title","aiTitle":"","sessionId":"named"}
+        """, at: named)
+        let summary = try XCTUnwrap(store.loadSummary(at: named))
+        XCTAssertEqual(summary.firstPrompt, "first prompt")
+        XCTAssertEqual(summary.recordedTitle, "Restructure plan")
+        XCTAssertEqual(summary.title, "Restructure plan")
+
+        let renamed = root.appendingPathComponent("claude/-work-project/renamed.jsonl")
+        try writeTranscript("""
+        {"type":"user","cwd":"/work/project","message":{"content":"first prompt"}}
+        {"type":"custom-title","customTitle":"My name","sessionId":"renamed"}
+        {"type":"ai-title","aiTitle":"Claude's name","sessionId":"renamed"}
+        """, at: renamed)
+        XCTAssertEqual(try XCTUnwrap(store.loadSummary(at: renamed)).recordedTitle, "My name")
+
+        // A name that names nothing is skipped, down to the first prompt.
+        let generic = root.appendingPathComponent("claude/-work-project/generic.jsonl")
+        try writeTranscript("""
+        {"type":"user","cwd":"/work/project","message":{"content":"Fix the parser"}}
+        {"type":"custom-title","customTitle":"Claude Code","sessionId":"generic"}
+        """, at: generic)
+        let unnamed = try XCTUnwrap(store.loadSummary(at: generic))
+        XCTAssertNil(unnamed.recordedTitle)
+        XCTAssertEqual(unnamed.title, "Fix the parser")
+    }
+
     func testCodexTailPromptIsAHintNotAFirstPrompt() throws {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

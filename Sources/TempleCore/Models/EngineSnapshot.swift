@@ -100,7 +100,12 @@ public struct AuthorizedFacts: Equatable, Sendable {
         var fields: Set<SessionCoreField> = [.agent]
         if summary.lastEntryAt != nil { fields.insert(.lastActiveAt) }
         if summary.cwd != nil { fields.insert(.directory) }
-        if summary.titleFact != nil { fields.insert(.title) }
+        // A title fact that itself names nothing (a first prompt of "Claude
+        // Code") fills nothing: it would only replace one such title with
+        // another, and keep the title wanted for ever.
+        if let title = summary.titleFact, !summary.agent.isPlaceholderTitle(title, directory: summary.cwd) {
+            fields.insert(.title)
+        }
         if summary.createdAt != nil { fields.insert(.startedAt) }
         return fields
     }
@@ -109,17 +114,39 @@ public struct AuthorizedFacts: Equatable, Sendable {
     /// field they supply, or a hint (path or agent) the row does not have.
     public func wouldChange(_ row: SessionState) -> Bool {
         if row.transcriptPath != locator.path || row.agent == nil { return true }
-        return !suppliedFields.isDisjoint(with: row.missingCoreFields)
+        // The title is judged as the fill judges it, against the row's own
+        // folder ("claude: <folder>" names nothing only in that folder).
+        if let summary, SessionState.fillsTitle(summary.titleFact, over: row.title, agent: row.agent ?? agent,
+                                                 directory: row.directory ?? summary.cwd) { return true }
+        return !suppliedFields.subtracting([.title]).isDisjoint(with: row.missingCoreFields)
     }
 }
 
 public extension SessionState {
-    /// The core fields a transcript could still fill (NULL in the row).
+    /// A row's title a transcript may fill: none, or one that names nothing
+    /// (`Agent.isPlaceholderTitle`), such as the "Claude Code" a resumed
+    /// Claude titled its tab with before Temple ignored it. Such a title is
+    /// shown as no title already; a recorded fact is never worse.
+    static func titleIsMissing(_ title: String?, agent: Agent?, directory: String?) -> Bool {
+        guard let title else { return true }
+        return agent?.isPlaceholderTitle(title, directory: directory) ?? false
+    }
+
+    /// Whether a fill may write `incoming` over a row title of `current`:
+    /// the row's names nothing and the incoming one names something.
+    static func fillsTitle(_ incoming: String?, over current: String?, agent: Agent?, directory: String?) -> Bool {
+        guard let incoming else { return false }
+        return titleIsMissing(current, agent: agent, directory: directory)
+            && !titleIsMissing(incoming, agent: agent, directory: directory)
+    }
+
+    /// The core fields a transcript could still fill (NULL in the row, or a
+    /// title that names nothing).
     var missingCoreFields: Set<SessionCoreField> {
         var missing: Set<SessionCoreField> = []
         if agent == nil { missing.insert(.agent) }
         if directory == nil { missing.insert(.directory) }
-        if title == nil { missing.insert(.title) }
+        if Self.titleIsMissing(title, agent: agent, directory: directory) { missing.insert(.title) }
         if lastActiveAt == nil { missing.insert(.lastActiveAt) }
         if startedAt == nil { missing.insert(.startedAt) }
         return missing

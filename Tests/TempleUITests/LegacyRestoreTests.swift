@@ -113,6 +113,27 @@ final class LegacyRestoreTests: XCTestCase {
     /// A restored active tab whose row and saved tab both lack a folder says
     /// so, and opens by itself once the row learns one — unless the user has
     /// moved on.
+    /// A row titled "Claude Code" (saved before Temple ignored it), and one
+    /// that does not know its agent: the chip shows the name the tab was
+    /// saved with, judged by the tab's agent, before it is ever opened.
+    func testARestoredChipShowsItsSavedNameOverARowTitleThatNamesNothing() throws {
+        let db = try TempleDB.inMemory()
+        try db.join(sessionID: "active", via: .opened, agent: .claude,
+                    core: SessionCore(directory: directory.path, title: "Other"))
+        try db.join(sessionID: "agentless", via: .opened)
+        try db.setTitle("✳ Claude Code", sessionID: "agentless", host: .local)
+        let persistence = DBTabPersistence(db: db)
+        persistence.save([PersistedTab(sessionID: "active", agent: .claude, projectPath: directory.path, title: "Other", isActive: true),
+                          PersistedTab(sessionID: "agentless", agent: .claude, projectPath: directory.path, title: "Fix the parser")])
+        let app = AppModel(surfaceFactory: FakeTerminalSurfaceFactory(),
+                           engines: [FakeEngine(CatalogFixtureIndex(projects: []))],
+                           database: db, settings: SettingsStore(defaults: Fixture.uniqueDefaults()))
+        app.start()
+        let chip = try XCTUnwrap(app.openSessions.tabs.first { $0.sessionID == "agentless" })
+        XCTAssertNil(chip.surface)
+        XCTAssertEqual(app.tabDisplayTitle(chip), "Fix the parser")
+    }
+
     func testAnUnplaceableActiveTabShowsWhyAndOpensOnceTheRowKnows() throws {
         let db = try TempleDB.inMemory()
         try db.join(sessionID: "unplaced", via: .opened, agent: .codex)

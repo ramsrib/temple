@@ -55,6 +55,12 @@ public struct ClaudeFormat: TranscriptFormat {
         var previewText: String?
         var branch: String?
         var summary: String?
+        // Claude's own name for the session: the last `/rename` (or
+        // `--name`), else the last name it gave the session itself. Both
+        // are written again and again through the file, so the tail holds
+        // the latest when it holds one; the head's is kept otherwise.
+        var renamed: String?
+        var named: String?
         // Stamps in file order; appends are chronological, so the last one
         // that parses is the latest, found after the loop.
         var stamps: [String] = []
@@ -99,6 +105,10 @@ public struct ClaudeFormat: TranscriptFormat {
                 if let value = obj["summary"] as? String, !value.isEmpty {
                     summary = TranscriptText.cleanTitle(value)
                 }
+                if type == "custom-title", let value = obj["customTitle"] as? String,
+                   case let title = TranscriptText.cleanTitle(value), !title.isEmpty { renamed = title }
+                if type == "ai-title", let value = obj["aiTitle"] as? String,
+                   case let title = TranscriptText.cleanTitle(value), !title.isEmpty { named = title }
             }
         }
         guard validTypedLine else { return .unparseable }
@@ -125,7 +135,10 @@ public struct ClaudeFormat: TranscriptFormat {
             model: model,
             messageCount: count > 0 ? count : nil,
             lastMessagePreview: previewText.map { TranscriptText.cleanTitle($0, cap: 160) },
-            recordedTitle: summary,
+            // A name that names nothing (a `/rename Claude Code`) is skipped,
+            // so the next one, or the first prompt, can still title the row.
+            recordedTitle: [renamed, named, summary].lazy.compactMap { $0 }
+                .first { !Agent.claude.isGenericTitle($0) },
             directoryHint: cwd == nil ? Self.decodeDirName(encodedDirName) : nil,
             laterPromptHint: firstPrompt == nil ? tailPrompt.map { TranscriptText.cleanTitle($0) } : nil,
             legacyTitleHint: legacyTitle.map { TranscriptText.cleanTitle($0) },

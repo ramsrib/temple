@@ -45,12 +45,21 @@ The sidebar is the browse index; it is not the set of running processes. Temple
 discovers Claude Code sessions under `~/.claude`, Codex sessions under
 `~/.codex` and Antigravity CLI conversations under `~/.gemini/antigravity-cli`,
 reads their true working directories, and groups them by project.
-Session titles prefer the title an agent gives itself as the work moves on;
-Temple records that title, because the CLIs write it nowhere on disk and it would
-otherwise be lost when the session closes. A session with no such title yet falls
-back to the first human prompt
+Session titles prefer the title an agent gives itself in its tab; Temple
+records that title, so it survives the session closing. A session with no such
+title yet takes the name its agent recorded in the session's files: Claude
+Code's own name for it (or a `/rename` made in Claude Code) and Antigravity's
+title (Codex: below). So a session Claude Code named while you ran it in
+another terminal shows that name. Otherwise it falls back to the first human prompt
 ([ADR-007](./DECISIONS.md#adr-007--session-index-is-built-from-the-clis-on-disk-stores),
-[ADR-011](./DECISIONS.md#adr-011--title-source-first-human-prompt-cli-summaries-unreliable)).
+[ADR-011](./DECISIONS.md#adr-011--title-source-first-human-prompt-cli-summaries-unreliable),
+[ADR-054](./DECISIONS.md#adr-054--claude-codes-claude-code-is-not-a-name)).
+A title that names nothing never replaces a session's name: Claude Code titles
+a tab "Claude Code" (or "✳ Claude Code") until it names the session, and a
+resumed session it never named stays that way, so after a restart its tabs
+keep the names they had. A session already saved as "Claude Code" takes its
+recorded name, else its first prompt. Claude Code names a session once, near
+its first prompt, and does not rename it as the work moves on.
 
 Temple browses only **its own sessions**: every session it has started,
 opened in a tab, or that you have pinned, renamed, colored or archived. A
@@ -69,7 +78,8 @@ open tabs; any other session returns the next time it is opened
 - **A session with no name of its own reads "Untitled Session"**, in the
   sidebar, tabs, `⌘K`, `⌃⇥` and History: one that has only the placeholder
   it started with, or the title an agent's terminal carries before it sets
-  one (its command and folder, "claude: storefront"). Renaming it and
+  one (its command and folder, "claude: storefront", or Claude Code's
+  "Claude Code"). Renaming it and
   saving without typing leaves it untitled.
 - Inside each project, **open sessions come first**, in the session sort
   (not the tab strip's order: the two are separate), at full strength and
@@ -979,6 +989,7 @@ itself was opened with the variable set, its new tabs pass it on: quit and
 reopen Temple.
 The trade-off: Claude Code then sets its own tab titles again, so a tool
 that sets that variable to name tabs itself will see its names replaced.
+Its "Claude Code" title never replaces a name (above).
 Temple never unsets it for you (a setting you made wins).
 
 A background bell or OSC signal also produces a native macOS notification with

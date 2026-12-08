@@ -879,6 +879,64 @@ extension DBTests {
         XCTAssertNil(try db.sessionState("absent"))
     }
 
+    /// "Claude Code" is what a resumed Claude titled its tab before Temple
+    /// ignored it, and twelve real rows kept it: a title that names nothing
+    /// is filled like a missing one, by either path. A real title never is.
+    func testAFillReplacesATitleThatNamesNothingAndNothingElse() throws {
+        let (db, path) = try database()
+        try db.join(sessionID: "s", via: .opened, agent: .claude)
+        try db.setTitle("✳ Claude Code", sessionID: "s", host: .local)
+        XCTAssertTrue(try XCTUnwrap(db.sessionState("s")).missingCoreFields.contains(.title))
+        XCTAssertEqual(try db.fillCoreFields(sessionID: "s", host: .local, title: "Ghostty engine cache"), .changed([.title]))
+        XCTAssertEqual(try db.sessionState("s")?.title, "Ghostty engine cache")
+        XCTAssertEqual(try db.fillCoreFields(sessionID: "s", host: .local, title: "Another"), .unchanged)
+        XCTAssertEqual(try db.sessionState("s")?.title, "Ghostty engine cache")
+        // The retitle went to both columns; the open-time reconcile copies
+        // generated_title over title, so the repair must survive a reopen.
+        XCTAssertNil(try db.sessionState("s")?.generatedTitle)
+        XCTAssertEqual(try TempleDB(path: path).sessionState("s")?.title, "Ghostty engine cache")
+
+        try db.join(sessionID: "j", via: .opened, agent: .claude)
+        try db.setTitle("Claude Code", sessionID: "j", host: .local)
+        try db.join(sessionID: "j", via: .opened, agent: .claude, core: SessionCore(directory: "/p", directorySource: .transcript, title: "Recorded"))
+        XCTAssertEqual(try db.sessionState("j")?.title, "Recorded")
+        XCTAssertNil(try db.sessionState("j")?.generatedTitle)
+        try db.join(sessionID: "j", via: .opened, agent: .claude, core: SessionCore(title: "Later"))
+        XCTAssertEqual(try db.sessionState("j")?.title, "Recorded")
+
+        // A fact that names nothing itself fills nothing, and says so.
+        try db.join(sessionID: "p", via: .opened, agent: .claude)
+        try db.setTitle("Claude Code", sessionID: "p", host: .local)
+        XCTAssertEqual(try db.fillCoreFields(sessionID: "p", host: .local, title: "Claude Code"), .unchanged)
+        XCTAssertEqual(try db.fillCoreFields(sessionID: "p", host: .local, title: "✳ Claude Code"), .unchanged)
+
+        // The words are Claude's: the same title on a Codex row is a title.
+        try db.join(sessionID: "c", via: .opened, agent: .codex)
+        try db.setTitle("Claude Code", sessionID: "c", host: .local)
+        XCTAssertEqual(try db.fillCoreFields(sessionID: "c", host: .local, title: "Prompt"), .unchanged)
+        XCTAssertEqual(try db.sessionState("c")?.title, "Claude Code")
+    }
+
+    /// The engine asks whether facts could change a row the way the fill
+    /// judges it: against the row's folder, so "claude: <folder>" from a
+    /// transcript in another folder is a title, and one in the row's is not.
+    func testFactsWouldChangeATitleOnlyWhereTheFillWould() throws {
+        let locator = TranscriptLocator(host: .local, path: "/t/s.jsonl")
+        func facts(_ title: String, cwd: String) -> AuthorizedFacts {
+            AuthorizedFacts(authorization: .init(runEpoch: 1, opRevision: 1, incarnation: "i"),
+                locator: locator, agent: .claude, signature: TranscriptSignature(modifiedAt: Date(), size: 1, identity: 1),
+                coverage: 1, sharedRevision: nil,
+                summary: TranscriptSummary(id: "s", agent: .claude, locator: locator, modifiedAt: Date(), cwd: cwd, firstPrompt: title))
+        }
+        let row = SessionState(id: "s", pinned: false, archived: false, customName: nil, color: nil, generatedTitle: nil,
+            lastOpenedAt: nil, joinedVia: .opened, joinedAt: nil, agent: .claude, transcriptPath: locator.path,
+            directory: "/work/new", title: "Claude Code", lastActiveAt: Date(), startedAt: Date())
+        XCTAssertTrue(facts("claude: old", cwd: "/work/old").wouldChange(row))
+        XCTAssertFalse(facts("claude: new", cwd: "/work/new").wouldChange(row))
+        XCTAssertFalse(facts("✳ Claude Code", cwd: "/work/new").wouldChange(row))
+        XCTAssertTrue(facts("Fix the parser", cwd: "/work/new").wouldChange(row))
+    }
+
     func testJoinCoreIsNullOnlyAndHostQueriesAreScoped() throws {
         let (db, _) = try database()
         let remote = HostID(rawValue: "remote-alias")

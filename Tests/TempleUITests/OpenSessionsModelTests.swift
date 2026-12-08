@@ -174,6 +174,30 @@ final class OpenSessionsModelTests: XCTestCase {
         XCTAssertEqual(model.activeTab?.title, "Row title")
     }
 
+    /// A row titled "Claude Code" (saved before Temple ignored it) is no
+    /// name: the restored chip keeps the title it was saved with.
+    func testARestoredChipKeepsItsSavedTitleOverOneThatNamesNothing() throws {
+        // A legacy row may not know its agent: the saved tab's decides.
+        for rowAgent in [Agent.claude, nil] {
+            let factory = FakeTerminalSurfaceFactory()
+            let persistence = UserDefaultsTabPersistence(defaults: Fixture.uniqueDefaults())
+            persistence.save([PersistedTab(sessionID: "row", agent: .claude, projectPath: "/saved", title: "Fix the parser")])
+            let model = OpenSessionsModel(surfaceFactory: factory, appearanceProvider: { .default },
+                runtime: SessionRuntimeController(), registry: InMemoryProcessRegistry(), persistence: persistence)
+            model.sessionRow = { _ in
+                Session(state: SessionState(id: "row", pinned: false, archived: false,
+                    customName: nil, color: nil, generatedTitle: "✳ Claude Code",
+                    lastOpenedAt: nil, joinedVia: .opened, joinedAt: nil,
+                    agent: rowAgent, directory: "/row-directory", title: "✳ Claude Code"))
+            }
+            model.restore()
+            let tab = try XCTUnwrap(model.tabs.first)
+            XCTAssertEqual(tab.title, "Fix the parser", "row agent \(String(describing: rowAgent))")
+            model.activate(tab)
+            XCTAssertEqual(tab.title, "Fix the parser", "resuming keeps it too")
+        }
+    }
+
     /// A local saved tab whose row is archived restores as an inert chip
     /// exactly as before: the restore's skip is for sessions on hosts only.
     func testALocalArchivedRowStillRestoresAsBefore() throws {
@@ -706,6 +730,25 @@ final class OpenSessionsModelTests: XCTestCase {
         model.surface(surface, didUpdateTitle: "")
         XCTAssertEqual(model.tabs.first?.title, "Agent title")
         XCTAssertEqual(recorded, ["a": "Agent title"])
+    }
+
+    /// A resumed Claude titles its tab "Claude Code" until it names the
+    /// session, and one it never named stays that way: that title is
+    /// activity, but replaces neither the tab's name nor the row's.
+    func testClaudesGenericTitleKeepsTheNameTheTabHas() {
+        let model = Fixture.openModel(factory: FakeTerminalSurfaceFactory())
+        model.openSession(Fixture.session("a", project: "/p/a"))
+        var recorded: [String: String] = [:]
+        model.titleHandler = { recorded[$0.id] = $1 }
+        let surface = try! XCTUnwrap(model.tabs.first?.surface)
+        model.surface(surface, didUpdateTitle: "Ghostty engine cache")
+        for generic in ["Claude Code", "✳ Claude Code", "⠂ Claude Code", "claude: a "] {
+            model.surface(surface, didUpdateTitle: generic)
+        }
+        XCTAssertEqual(model.tabs.first?.title, "Ghostty engine cache")
+        XCTAssertEqual(recorded, ["a": "Ghostty engine cache"])
+        model.surface(surface, didUpdateTitle: "Claude Code review notes")
+        XCTAssertEqual(recorded, ["a": "Claude Code review notes"], "a title that only starts with the words is a title")
     }
 
     func testSwitchingProjectReturnsToItsLastActiveSession() {

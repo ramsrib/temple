@@ -1702,7 +1702,7 @@ public final class RemoteTabController {
             concludeEnded(tab, id: id, host: host)
             return
         }
-        if !tab.title.isEmpty, tab.title != tab.agent.newSessionTitle { model.titleHandler?(SessionKey(id: id, host: hostID), tab.title) }
+        if !tab.title.isEmpty, !tab.agent.isPlaceholderTitle(tab.title, directory: tab.projectPath) { model.titleHandler?(SessionKey(id: id, host: hostID), tab.title) }
         becomeSession(tab, id: id, host: host)
         // Temple's own yes says so, in the tab only.
         if let linked {

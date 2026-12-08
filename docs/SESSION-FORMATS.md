@@ -34,13 +34,16 @@ Temple session, background agents, and importing sessions started elsewhere
 - `{"type":"assistant","message":{…}, …}`
 - `{"type":"queue-operation","operation":"enqueue","content":"…", …}`
 - `{"type":"summary","summary":"…"}` (rare)
-- `{"type":"ai-title","aiTitle":"…","sessionId":"…"}` — rare: 5 of ~1,900
-  transcripts, repeated hundreds of times in each; 4 are background sessions,
-  the fifth has an `agent-name` line but no `sessionKind:"bg"` lines. Treat it
-  as a background-session feature; ADR-011 still holds for what Temple
-  launches.
+- `{"type":"ai-title","aiTitle":"…","sessionId":"…"}` — the name Claude
+  gives a session, the same words it sets as the terminal title. Written
+  again every ~20 lines through the file. Claude writes it only while it
+  sets its own titles: with `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` set, none
+  (5 of ~1,900 transcripts in 2026-09, 19 in 2026-12). It names a session
+  once, near its first prompt (18 of 19 files have one distinct name), and
+  a session started with titles off gets none when resumed with them on
+  (Claude Code 2.1.339). The last one read is the recorded title (ADR-054).
 - `{"type":"custom-title","customTitle":"…","sessionId":"…"}` — a `/rename` or
-  `--name`; rare.
+  `--name`; rare. The last one read beats `ai-title`.
 - `{"type":"agent-name","agentName":"…"}` — the name agent view shows.
 - Plus bookkeeping Temple ignores: `attachment` (hook output), `mode`,
   `permission-mode`, `file-history-snapshot`, `last-prompt`, `pr-link`,

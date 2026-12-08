@@ -198,7 +198,10 @@ public final class SessionTab: ObservableObject, Identifiable {
         guard surface == nil, isResume, session.host == host else { return }
         self.agent = agent
         self.projectPath = directory
-        self.title = session.state.customName ?? session.state.title ?? self.title
+        // A row title that names nothing ("Claude Code") never replaces the
+        // name the tab was saved with.
+        self.title = session.state.customName
+            ?? OpenSessionsModel.named(session.state.title, agent: agent, directory: directory) ?? self.title
     }
 
     public var isUtility: Bool { kind != .session }

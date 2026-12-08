@@ -3868,3 +3868,56 @@ is the same folder, told apart by its name, which would not survive it.
 `ProjectSwitcherHUD.firstVisible` holds the rule and
 `ProjectSwitcherLayoutTests` pins it. `make demo DEMO_PROJECTS=16` opens a
 tab in 16 demo projects, enough to see the row scroll at any window width.
+
+## ADR-054 — Claude Code's "Claude Code" is not a name
+
+**Date:** 2026-12-08 · **Status:** Accepted
+
+When Claude Code sets its own terminal title (`CLAUDE_CODE_DISABLE_TERMINAL_TITLE`
+unset), it titles the tab "Claude Code" (on some versions behind a status
+glyph, "✳ Claude Code") until it names the session after its topic. It
+names a session once, near its first prompt, and writes that name into the
+transcript as `ai-title` records; a session started with titles off has no
+name, and resuming it with titles on does not give it one (Claude Code
+2.1.339; SESSION-FORMATS.md). Temple recorded every title a tab got as the
+session's title, so the 0.18.1 upgrade, which relaunched every tab, saved
+"Claude Code" over twelve real names (owner, 2026-12-08).
+
+**Decision.**
+
+- "Claude Code", with any leading run of non-letters, is a title that names
+  nothing for a Claude session (`Agent.isGenericTitle`, part of
+  `isPlaceholderTitle`). From a tab it is activity, as any title change, but
+  it replaces neither the tab's title nor the row's.
+- A row whose title names nothing is filled like a row with none: the
+  transcript's title fact replaces it (`SessionState.titleIsMissing`, used by
+  the engine's wanted fields and both fill statements). This is the one
+  exception to "fills are NULL-only", and it is narrow: such a title is
+  already shown as no title, and a recorded fact or the first prompt is never
+  worse. A real title is never replaced by a fill, and a fact that names
+  nothing itself (a first prompt of "Claude Code") fills nothing. The
+  retitle went to `generated_title` too, and the open-time reconcile copies
+  that column over `title`, so a fill that replaces such a title clears a
+  `generated_title` that names nothing. A saved tab's title stands in for
+  such a row title on restore and resume.
+- A Claude `/rename` to exactly "Claude Code" reads as no name. Accepted:
+  the words are the CLI's own default, and the tab's title, the first prompt
+  or a rename in Temple still name the session.
+- Claude's recorded title is now the last `custom-title` (a `/rename`), else
+  the last `ai-title`, else the old `summary`. A session Claude named in
+  another terminal, or one Temple first sees in History, takes that name.
+  The facts version moves to 4, so summaries kept across launches are read
+  again.
+
+**Not done.** No "newest wins" between a tab's title and the file's: the
+`ai-title` is the same words Claude sets on its tab, so they do not disagree.
+A rename in Temple still wins over both. Codex and Antigravity have no
+generic title known to Temple; none was found among the saved rows. The
+twelve names lost were tab-titler's, which no transcript records; they come
+back only from tab-titler's own cache.
+
+**Why.** Claude Code's own titles are the default for everyone who does not
+set the variable, so every Temple restart was erasing the names of every tab
+not prompted since. Treating the words as "no name" reuses the rule rows
+already follow for "claude: storefront", and reading `ai-title` gives Temple
+the name in the one place Claude records it.

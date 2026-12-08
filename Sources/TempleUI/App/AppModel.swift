@@ -1429,8 +1429,11 @@ public final class AppModel: ObservableObject {
     /// the title it was saved with, and for a new tab says what it is. The
     /// row's placeholder ("New Claude session") never beats a real title.
     func sessionTabTitle(_ tab: SessionTab) -> String {
+        // The row's title is judged with the tab's agent where the row has
+        // none (a legacy row): its "Claude Code" is no name either.
         if let key = tab.sessionKey, let row = presentedByID[key],
-           let title = row.state.customName ?? row.ownTitle { return title }
+           let title = row.state.customName ?? OpenSessionsModel.named(row.state.title, agent: row.agent ?? tab.agent,
+                                                                       directory: row.directory ?? tab.projectPath) { return title }
         // Everywhere a tab is named (chips, ⌃⇥, notifications, the command
         // line): a tab title that names nothing reads as the rows do.
         return tab.agent.isPlaceholderTitle(tab.title, directory: tab.projectPath) ? Session.untitled : tab.title
