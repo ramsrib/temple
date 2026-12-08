@@ -1,0 +1,142 @@
+import XCTest
+import SwiftUI
+import AppKit
+@testable import TempleUI
+import TempleCore
+import TempleTerminalAPI
+
+/// A working agent's mark moves only on the agent's own report (ADR-056).
+@MainActor
+final class WorkingMarkTests: XCTestCase {
+    /// Surfaces hold their model weakly.
+    private var held: OpenSessionsModel?
+
+    private func background() -> (SessionTab, FakeTerminalSurface) {
+        let model = Fixture.openModel(factory: FakeTerminalSurfaceFactory())
+        held = model
+        model.openSession(Fixture.row("a", project: "/p/a"))
+        model.openSession(Fixture.row("b", project: "/p/b"))
+        let a = model.openTab(forSessionID: "a")!
+        return (a, a.surface as! FakeTerminalSurface)
+    }
+
+    func testOnlyAWorkingReportMovesTheMark() {
+        let (tab, surface) = background()
+        XCTAssertFalse(tab.agentReportsWorking, "no report yet")
+        surface.simulateProgramStatus(.init(state: .working))
+        XCTAssertTrue(tab.agentReportsWorking)
+        for state in [ProgramStatusReport.State.blocked, .done, .error, .idle] {
+            surface.simulateProgramStatus(.init(state: .working))
+            surface.simulateProgramStatus(.init(state: state))
+            XCTAssertFalse(tab.agentReportsWorking, "\(state) is not working")
+        }
+        surface.simulateProgramStatus(.init(state: .working))
+        surface.simulateProgramStatus(.init(state: .clear))
+        XCTAssertFalse(tab.agentReportsWorking, "a clear ends the report")
+    }
+
+    func testTemplesOwnGuessesNeverMoveTheMark() {
+        let (tab, surface) = background()
+        surface.simulateSubmitInput()
+        surface.simulateTitle("⠋ Working")
+        XCTAssertEqual(tab.activity, .running, "the guess says running")
+        XCTAssertFalse(tab.agentReportsWorking, "but no agent said so")
+    }
+
+    func testAnExitedAgentHoldsStill() {
+        let (tab, surface) = background()
+        surface.simulateProgramStatus(.init(state: .working))
+        surface.simulateExit()
+        XCTAssertFalse(tab.agentReportsWorking)
+    }
+
+    func testAReportAfterTheExitDoesNotMoveTheMark() {
+        let (tab, surface) = background()
+        surface.simulateExit(status: 1)
+        surface.simulateProgramStatus(.init(state: .working))
+        XCTAssertFalse(tab.agentReportsWorking, "the process is gone")
+        XCTAssertEqual(tab.activity, .exited(status: 1), "the late report is ignored")
+        XCTAssertNil(tab.programStatus)
+    }
+
+    /// Antigravity's mark keeps its coloured crown (ADR-055): CoreSVG once
+    /// dropped it, and a wipe over a plain blue mark still changes pixels.
+    func testAntigravitysMarkHasItsCrown() throws {
+        let renderer = ImageRenderer(content: AgentBadge(agent: .antigravity, size: 48).padding(8).background(Color.white))
+        renderer.scale = 2
+        let image = try XCTUnwrap(renderer.nsImage)
+        let rep = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(image.tiffRepresentation)))
+        var warm = 0, blue = 0
+        for y in 0..<rep.pixelsHigh { for x in 0..<rep.pixelsWide {
+            guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+            if c.redComponent > c.blueComponent + 0.25 && c.saturationComponent > 0.4 { warm += 1 }
+            if c.blueComponent > c.redComponent + 0.25 { blue += 1 }
+        } }
+        XCTAssertGreaterThan(warm, 50, "the crown's red and orange are drawn")
+        XCTAssertGreaterThan(blue, warm, "under a mostly blue body")
+    }
+
+    func testReduceMotionHoldsTheMarkStill() {
+        XCTAssertTrue(WorkingMark.moves(working: true, reduceMotion: false))
+        XCTAssertFalse(WorkingMark.moves(working: true, reduceMotion: true))
+        XCTAssertFalse(WorkingMark.moves(working: false, reduceMotion: false))
+    }
+
+    func testEachAgentMovesInItsOwnManner() {
+        XCTAssertEqual(WorkingMotion.of(.claude), .glyphs)
+        XCTAssertEqual(WorkingMotion.of(.codex), .wipe)
+        XCTAssertEqual(WorkingMotion.of(.antigravity), .wipe)
+    }
+
+    func testClaudesGlyphsGoThereAndBack() {
+        let seconds = WorkingMotion.glyphSeconds
+        let shown = (0..<20).map { WorkingMotion.glyph(at: (Double($0) + 0.5) * seconds) }
+        XCTAssertEqual(Array(shown.prefix(10)), ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"])
+        XCTAssertEqual(Array(shown.suffix(10)), Array(shown.prefix(10)), "the cycle repeats")
+    }
+
+    func testTheWipeCrossesOncePerPass() {
+        let pass = WorkingMotion.wipeSeconds
+        XCTAssertEqual(WorkingMotion.wipePhase(at: 0), 0, accuracy: 1e-9)
+        XCTAssertEqual(WorkingMotion.wipePhase(at: pass / 2), 0.5, accuracy: 1e-9)
+        XCTAssertEqual(WorkingMotion.wipePhase(at: pass * 3 + pass / 4), 0.25, accuracy: 1e-6)
+    }
+
+    func testOnlyCodexsMarkTakesTheTextColour() {
+        XCTAssertTrue(Agent.codex.markIsTemplate)
+        XCTAssertFalse(Agent.claude.markIsTemplate)
+        XCTAssertFalse(Agent.antigravity.markIsTemplate, "Antigravity keeps its own colours")
+    }
+
+    /// Renders frames of each motion and checks that they differ over time,
+    /// in both appearances. With WORKING_MARK_FRAMES=<dir> it also writes
+    /// them out, enlarged, for a look.
+    func testEachMotionDrawsDifferentFrames() throws {
+        let out = ProcessInfo.processInfo.environment["WORKING_MARK_FRAMES"]
+        for scheme in [ColorScheme.light, .dark] {
+            for agent in Agent.allCases {
+                let times = agent == .claude
+                    ? (0..<6).map { (Double($0) + 0.5) * WorkingMotion.glyphSeconds }
+                    : (0..<6).map { Double($0) / 6 * WorkingMotion.wipeSeconds }
+                var frames: [Data] = []
+                for (i, t) in times.enumerated() {
+                    let view = WorkingFrame(agent: agent, size: 48, time: t)
+                        .frame(width: 48, height: 48)
+                        .padding(8)
+                        .background(scheme == .dark ? Color(white: 0.12) : .white)
+                        .environment(\.colorScheme, scheme)
+                    let renderer = ImageRenderer(content: view)
+                    renderer.scale = 2
+                    let image = try XCTUnwrap(renderer.nsImage, "\(agent) renders")
+                    let png = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(image.tiffRepresentation))?
+                        .representation(using: .png, properties: [:]))
+                    frames.append(png)
+                    if let out {
+                        try png.write(to: URL(fileURLWithPath: out).appendingPathComponent("\(scheme)-\(agent.rawValue)-\(i).png"))
+                    }
+                }
+                XCTAssertGreaterThan(Set(frames).count, 3, "\(agent) in \(scheme) moves")
+            }
+        }
+    }
+}

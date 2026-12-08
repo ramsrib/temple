@@ -2025,6 +2025,10 @@ extension OpenSessionsModel: TerminalSurfaceDelegate {
     public func surface(_ surface: TerminalSurface, didReportProgramStatus report: ProgramStatusReport) {
         guard !isQuitting, let tab = tab(for: surface), tab.kind == .session, tab.remote == nil,
               report.isRoot else { return }
+        // A report read from the pipe after the process exited speaks for a
+        // process that is gone: it must not turn an exited tab green and
+        // hide its launch-failure header.
+        if case .exited = surface.processState { return }
         // A clear on its own says nothing about the agent's state; it takes
         // over from the guesses only with a report of one.
         guard report.state != .clear || statusReportingTabs.contains(tab.id) else { return }

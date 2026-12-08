@@ -159,7 +159,9 @@ open tabs; any other session returns the next time it is opened
   a time, and **Show fewer** folds the list back.
 - Filesystem watching, an index cache, and retries for files caught mid-write
   keep the index current without blocking launch.
-- Agent badges distinguish Claude Code, Codex and Antigravity. Ambient and
+- Agent badges distinguish Claude Code, Codex and Antigravity: Claude Code's
+  star in its terracotta, Antigravity's peaked mark in its own blue with its
+  coloured crown, Codex's mark in the text colour (ADR-055). Ambient and
   automation noise is hidden by the default noise filter. Subagent transcripts
   of any CLI are
   never listed: they belong to the session that spawned them
@@ -335,6 +337,7 @@ the terminal; there is no bottom composer and no intervening shell.
 - A tab you aren't looking at draws nothing and gives back its GPU memory;
   showing it again catches up at once (ADR-051).
 - Each session chip shows its agent, title, activity dot, and close control.
+  A working agent's mark moves in place of the dot (below, ADR-056).
   Double-clicking a chip renames the session in place: Enter commits, Esc
   cancels, and an emptied field reverts to the automatic title.
 - A chip can carry one of seven fixed color marks (context menu → Color),
@@ -970,6 +973,18 @@ settle timer no longer changes that tab's state; a bell or OSC 9/777 still
 posts its notification. A new run starts on the guesses again until the
 agent reports. Only the agent's own record counts, not its subagents'. Tabs
 on a host keep the guesses: tmux drops these reports.
+
+**A working agent's mark moves** (ADR-056). While an agent reports that it
+is working, its mark in the tab chip and in the `⌃⇥` switcher moves in the
+agent's own manner, in place of the green dot: Claude Code's star cycles
+through the glyphs its own spinner uses, and a band of full colour runs
+across Codex's and Antigravity's marks, which dim around it. Only the
+agent's report starts it, never Temple's guesses, so a tab on a host and a
+tab whose agent doesn't report keep the still mark and the dot. With
+Reduce Motion on, the mark holds still and the green dot shows instead.
+While the window is covered or minimized, the motion pauses until you can
+see it again. The sidebar, `⌘K` and History
+keep the still mark.
 
 **Claude Code and `CLAUDE_CODE_DISABLE_TERMINAL_TITLE`.** Claude Code uses
 one switch for its tab titles and its state reports. When the value Claude

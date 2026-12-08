@@ -263,7 +263,7 @@ public final class SessionTab: ObservableObject, Identifiable {
         public let report: ProgramStatusReport
         public let at: Date
     }
-    public internal(set) var programStatus: ProgramStatus?
+    @Published public internal(set) var programStatus: ProgramStatus?
 
     func attach(surface: TerminalSurface, at: Date = Date()) {
         self.surface = surface

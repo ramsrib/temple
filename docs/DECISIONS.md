@@ -3921,3 +3921,73 @@ set the variable, so every Temple restart was erasing the names of every tab
 not prompted since. Treating the words as "no name" reuses the rule rows
 already follow for "claude: storefront", and reading `ai-title` gives Temple
 the name in the one place Claude records it.
+
+## ADR-055 — Antigravity's mark keeps its own colours
+
+**Date:** 2026-12-08 · **Status:** Accepted
+
+Temple drew Antigravity's mark as a one-colour arch tinted to the text, like
+Codex's. It was also the wrong shape: Antigravity's own mark is a peaked
+"A" whose legs flare out, not a round arch. Next to Claude Code's
+terracotta star it did not read as Antigravity at all (owner: "making it
+pure black doesn't look like its original logo"). Mentes 1eaf7235.
+
+**Decisions.**
+
+- **Redrawn, not copied.** `Resources/antigravity.svg` is Temple's own
+  drawing of the shape, measured row by row from the app's icon: a blue
+  body with a green, yellow, orange and red crown that fades into it. No
+  artwork is taken from Antigravity's bundle.
+- **Not a template.** `Agent.markIsTemplate` is true for Codex alone, so
+  Antigravity's mark keeps its colours in every place a mark is drawn:
+  tabs, the sidebar, `⌘K`, `⌃⇥`, History, the launcher, menus and
+  Settings. An exited tab still greys it (`.grayscale`).
+- **Two copies of the path, no `<use>`.** macOS's SVG renderer (CoreSVG)
+  dropped the masked crown when it was drawn through `<use>`; the file
+  repeats the path instead.
+
+## ADR-056 — A working agent's mark moves, in that agent's manner
+
+**Date:** 2026-12-08 · **Status:** Accepted
+
+Claude Code animates its own star while it works; Temple showed a still
+mark and a green dot. The owner asked for the mark to move in the tab and
+the switchers, each agent in its own style, and chose the motions from
+mockups (Mentes 5b758410). Rejected on the way: a mark that turns (not
+noticeable at tab size), a spinner beside the mark (two icons), a spinner
+in place of the mark (Codex and Antigravity looked alike), and a quick
+sweep (too fast). Third-party animations were inspiration only; nothing of
+theirs is shipped.
+
+**Decisions.**
+
+- **The motions.** Claude Code: its spinner's glyphs (· ✢ ✳ ✶ ✻ ✽ and
+  back), about 120 ms each, in its terracotta, in place of the mark.
+  Codex and Antigravity: the mark dimmed, with a band at full strength
+  crossing it left to right every 1.4 s. Codex's mark is in the text
+  colour, Antigravity's in its own (ADR-055). `WorkingMark`,
+  `WorkingMotion`.
+- **Only on the agent's report.** It moves while the tab's own OSC 7501
+  root record says `working` (ADR-052) and the process is alive
+  (`SessionTab.agentReportsWorking`), never on Temple's guesses (a title,
+  Return, quiet): a mark still moving after the agent stopped is worse
+  than one that never moved. Tabs on a host have no reports (tmux drops
+  them), so they keep the still mark and the dot.
+- **It replaces the green dot** while it moves; the dot says the same
+  thing. Blocked, done and error are unchanged: the mark is still and the
+  orange dot pulses as before.
+- **Where:** the tab chip and the `⌃⇥` switcher, the two places a glance
+  at running work happens. The sidebar, `⌘K` and History keep the still
+  mark: a list that moves in several rows at once is noise.
+- **When it holds still:** with Reduce Motion on the mark is still and the
+  green dot is back. In a window that is fully covered or minimized
+  (`NSWindow.occlusionState`) the motion pauses on its frame, since
+  nothing on screen would change and redrawing would only cost power.
+  A tab whose process has exited never moves: a report read after the
+  exit is ignored altogether, so it no longer turns an exited tab green
+  and hides its launch-failure header (an ADR-052 gap found in review).
+- **Not done: pausing marks scrolled out of sight.** Chips beyond the tab
+  strip's edge and switcher rows below its fold keep moving. They are a
+  few small views at 30 frames a second at most; measuring each one's
+  visibility costs more code than the power it would save.
+

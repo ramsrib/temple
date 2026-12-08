@@ -3,9 +3,9 @@ import AppKit
 import TempleCore
 
 /// Loads + caches the bundled marks (`Resources/claude.svg`, `codex.svg`,
-/// `antigravity.svg`). Codex's OpenAI mark and Antigravity's arch are
-/// monochrome → rendered as templates so they tint to the foreground; Claude
-/// keeps its brand terracotta.
+/// `antigravity.svg`). Codex's OpenAI mark is monochrome → rendered as a
+/// template so it tints to the foreground; Claude keeps its brand
+/// terracotta, and Antigravity its own colours (ADR-055).
 enum AgentIcon {
     private static var cache: [Agent: NSImage] = [:]
 
@@ -50,8 +50,10 @@ struct AgentBadge: View {
 }
 
 extension Agent {
-    /// A one-colour mark, drawn in the text's colour.
-    var markIsTemplate: Bool { self != .claude }
+    /// A one-colour mark, drawn in the text's colour. Claude's and
+    /// Antigravity's keep their own colours: a one-colour Antigravity mark
+    /// did not read as Antigravity's (owner, 2026-12-08; ADR-055).
+    var markIsTemplate: Bool { self == .codex }
 
     /// "a Claude Code session", "an Antigravity session".
     var aSession: String { (self == .antigravity ? "an " : "a ") + displayName + " session" }

@@ -16,6 +16,7 @@ import TempleCore
 /// switchers take.
 struct TabSwitcherHUD: View {
     @EnvironmentObject var model: AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var tabs: [SessionTab] { model.switchableTabs }
 
@@ -81,7 +82,9 @@ struct TabSwitcherHUD: View {
                         .font(.system(size: 14))
                         .foregroundStyle(.secondary)
                 } else {
-                    AgentBadge(agent: tab.agent, size: 16)
+                    ObservingTab(tab) { tab in
+                        WorkingMark(agent: tab.agent, size: 16, working: tab.agentReportsWorking)
+                    }
                 }
             }
             .frame(width: 18)
@@ -107,12 +110,15 @@ struct TabSwitcherHUD: View {
             // The state column: the tab you are leaving says so; an agent
             // working (or waiting on you) in a tab you are NOT looking at is
             // the whole reason to glance at this panel.
-            Group {
+            ObservingTab(tab) { tab in
                 if isCurrent {
                     Text("this tab")
                         .font(.system(size: 12))
                         .foregroundStyle(.tertiary)
-                } else if tab.activity == .running || tab.activity == .needsAttention {
+                } else if tab.activity == .needsAttention
+                            || tab.activity == .running
+                            && !WorkingMark.moves(working: tab.agentReportsWorking, reduceMotion: reduceMotion) {
+                    // A moving mark already says running (ADR-056).
                     ActivityDot(state: tab.activity, size: 8)
                 }
             }
@@ -127,4 +133,19 @@ struct TabSwitcherHUD: View {
             model.commitTabSwitcher()
         }
     }
+}
+
+/// Redraws its content when the tab changes: the switcher's rows are built
+/// from the model, which does not republish a tab's state, so a tab that
+/// starts or stops working while ⌃ is held would otherwise keep its old look.
+private struct ObservingTab<Content: View>: View {
+    @ObservedObject var tab: SessionTab
+    @ViewBuilder let content: (SessionTab) -> Content
+
+    init(_ tab: SessionTab, @ViewBuilder content: @escaping (SessionTab) -> Content) {
+        self.tab = tab
+        self.content = content
+    }
+
+    var body: some View { content(tab) }
 }

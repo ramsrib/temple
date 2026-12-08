@@ -562,6 +562,7 @@ private struct TabChip: View {
     var dragged = false
     @State private var hovering = false
     @State private var closeHovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var editing = false
     @State private var draft = ""
     /// What the rename field opened with: only a draft that differs is saved,
@@ -598,12 +599,15 @@ private struct TabChip: View {
                 // state can resize the chip — any width change moves every
                 // chip to the right of it). Being open is what a chip already
                 // means, so idle paints nothing; an exited agent greys its mark.
-                AgentBadge(agent: tab.agent, size: 12)
+                // While the agent reports working, the mark moves instead
+                // of carrying the running dot: the motion says it (ADR-056).
+                let moving = WorkingMark.moves(working: tab.agentReportsWorking, reduceMotion: reduceMotion)
+                WorkingMark(agent: tab.agent, size: 12, working: tab.agentReportsWorking)
                     .opacity(isActive || hovering ? 1 : 0.75)
                     .grayscale(tab.activity.isExited ? 1 : 0)
                     .overlay(alignment: .bottomTrailing) {
                         ActivityDot(state: tab.activity, size: 5)
-                            .opacity(tab.activity == .idle ? 0 : 1)
+                            .opacity(tab.activity == .idle || moving ? 0 : 1)
                             .offset(x: 2, y: 2)
                     }
             }
