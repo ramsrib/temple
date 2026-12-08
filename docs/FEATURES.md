@@ -257,6 +257,9 @@ The sidebar and tab bar form a two-part navigation model:
   open in, most recently used first, and release `⌘` to land — so one tap returns
   you to the project you were just in. Each tile says how many tabs the project
   has open; the project you are leaving says *You're here* too. Landing on a project returns you to the session you last used there.
+  More projects than fit the window scroll sideways, the edge cutting a
+  tile in half to say there are more; the row stands still while you walk
+  the tiles it shows and moves one tile a tap past them (ADR-053).
   `⌥⌘[` / `⌥⌘]` cycle without showing the switcher. A project on another
   machine shows the machine's name on a line of its own under the name,
   so neither is cut to fit the other. Sessions get a search palette

@@ -3836,3 +3836,35 @@ reset) don't arise: a Temple tab is one agent process (ADR-010), and its
 exit ends the record with the tab.
 
 **Amends ADR-026:** its patches are upstream commits, except this one.
+
+## ADR-053 — ⌘P's row scrolls at its edge, not around its middle
+
+**Date:** 2026-12-08 · **Status:** Accepted
+
+When more projects are open than the window shows, ⌘P's row of tiles
+scrolls, cutting the last tile in half so it is plain there are more. It
+used to hold the selection on the middle slot: the selection walked to
+the middle, then the row slid under it, then the selection walked on at
+the end. With an even number of whole tiles the middle was taken one
+slot early (the 4th of 8½), so the row moved a tile before the selection
+reached the middle (owner, 2026-12-08).
+
+**Decision.** The row scrolls only when the selection would leave the
+whole tiles, and by as little as that takes: the selection walks a still
+row to the last whole tile, then the row moves one tile a tap, the half
+tile beyond showing what comes next. Walking back, the row moves only
+once the selection passes the leading edge. Wrapping (last to first, or
+⌘⇧P from the first) jumps the row to the other end, flush there.
+
+**Why.** This is how a Mac list follows its selection (Finder, Xcode's
+navigator, menus), and it fits ⌘P's order: most recently used first, so
+nearly every switch lands in the first few tiles, where the row now never
+moves. Release-to-land is often done without reading the row; a row that
+moves under you makes you find your place again. Centring keeps more
+context on both sides deep in the row, which most-recent-first rarely
+visits. Shrinking the tiles to fit, as ⌘⇥ does, was rejected: every tile
+is the same folder, told apart by its name, which would not survive it.
+
+`ProjectSwitcherHUD.firstVisible` holds the rule and
+`ProjectSwitcherLayoutTests` pins it. `make demo DEMO_PROJECTS=16` opens a
+tab in 16 demo projects, enough to see the row scroll at any window width.

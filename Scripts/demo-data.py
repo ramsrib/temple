@@ -4,7 +4,16 @@ exposing real projects.
 
     ./Scripts/demo-data.py          # writes /tmp/temple-demo/{claude,codex,antigravity}-store
     ./Scripts/demo-data.py --prune  # deletes the sessions recorded in pruned.txt
+    ./Scripts/demo-data.py --projects 16  # also seeds extra projects, up to 16 in all
+    ./Scripts/demo-data.py --open-tabs    # after the import: a saved tab in each of them
     make demo                       # seeds, imports, prunes, launches Temple
+    make demo DEMO_PROJECTS=16      # the same, with 16 projects each holding a tab
+
+`--projects N` is for what needs many projects open at once (the ⌘P row
+wider than the window): the extra projects get one session each, and
+`--open-tabs`, run once the sessions are imported, saves a tab for every live
+project in the demo database. They restore as chips, so nothing is launched
+until one is opened.
 
 `--prune` plays Claude Code's retention cleanup: the PRUNED sessions are
 imported first (so they are Temple's), then their transcripts deleted, and
@@ -81,6 +90,37 @@ PRUNED_SESSIONS = [
 ]
 PRUNED_LIST = f"{DEMO}/pruned.txt"
 
+# Projects `--projects N` adds, in order, until there are N with sessions.
+EXTRA_PROJECTS = [
+    ("billing", "invoices round the tax twice for EU customers"),
+    ("mobile-app", "push notifications stopped arriving on android 15"),
+    ("design-system", "the button focus ring is invisible in dark mode"),
+    ("docs-site", "search results link to the old versioned pages"),
+    ("auth-service", "refresh tokens never expire after a password reset"),
+    ("analytics", "the funnel report double counts returning users"),
+    ("admin-portal", "bulk export times out past 10k rows"),
+    ("search-index", "reindexing blocks writes for the whole run"),
+    ("ml-ranking", "the offline eval disagrees with the A/B result"),
+    ("email-worker", "bounce handling marks good addresses as dead"),
+    ("feature-flags", "a flag flip takes 5 minutes to reach every pod"),
+    ("cli-tools", "the release command forgets to tag the commit"),
+    ("data-warehouse", "the dbt run fails on the new orders model"),
+    ("status-page", "incidents show in UTC instead of the reader's zone"),
+    ("support-bot", "escalations lose the customer's last message"),
+    ("load-tests", "k6 scenario ramps past the staging rate limit"),
+    ("partner-api", "webhook signatures fail for one partner only"),
+    ("onboarding", "the welcome checklist resets on every login"),
+    ("payments-ui", "3DS popup closes before the bank confirms"),
+    ("observability", "traces drop spans from the background workers"),
+]
+# The directories `--open-tabs` gives a saved tab; absent unless `--projects`.
+OPEN_TABS_LIST = f"{DEMO}/open-tabs.txt"
+# Every session id this seed wrote, so `--open-tabs` can tell it from an
+# earlier seed's (whose transcripts are gone) and from a session an agent ran.
+SEEDED_LIST = f"{DEMO}/seeded.txt"
+seeded_ids = []
+STATE_DB = f"{DEMO}/state/temple.sqlite"
+
 CODEX_SESSIONS = [
     ("acme-api", "audit the auth middleware for timing leaks", 70),
     ("storefront", "convert the legacy sass to css modules", 1200),
@@ -129,6 +169,7 @@ def write_antigravity_store():
         parent_conversation_id text NOT NULL DEFAULT '')""")
     for name, title, prompt, minutes_ago in ANTIGRAVITY_SESSIONS:
         cid = str(uuid.uuid4())
+        seeded_ids.append(cid)
         when = now - timedelta(minutes=minutes_ago)
         path = f"{conversations}/{cid}.db"
         db = sqlite3.connect(path)
@@ -173,18 +214,35 @@ def write(path, lines, when):
     os.utime(path, (when.timestamp(), when.timestamp()))
 
 
-def main():
+def main(projects=None):
+    # Checked before anything is removed: a count out of range leaves the
+    # last seed as it was.
+    fewest, most = len(CLAUDE_SESSIONS), len(CLAUDE_SESSIONS) + len(EXTRA_PROJECTS)
+    if projects is not None and not fewest <= projects <= most:
+        sys.exit(f"--projects goes from {fewest} to {most}")
+
     shutil.rmtree(CLAUDE_STORE, ignore_errors=True)
     shutil.rmtree(CODEX_STORE, ignore_errors=True)
     shutil.rmtree(ANTIGRAVITY_STORE, ignore_errors=True)
+    os.makedirs(DEMO, exist_ok=True)
 
-    for name, sessions in CLAUDE_SESSIONS.items():
+    claude_sessions = dict(CLAUDE_SESSIONS)
+    if projects is not None:
+        for i, (name, title) in enumerate(EXTRA_PROJECTS[:projects - fewest]):
+            claude_sessions[name] = [(title, 20 + 37 * i)]
+        with open(OPEN_TABS_LIST, "w") as fh:
+            fh.write("".join(f"{PROJECTS}/{name}\n" for name in claude_sessions))
+    elif os.path.exists(OPEN_TABS_LIST):
+        os.remove(OPEN_TABS_LIST)
+
+    for name, sessions in claude_sessions.items():
         cwd = f"{PROJECTS}/{name}"
         os.makedirs(cwd, exist_ok=True)          # cwd must exist or it reads as noise
         store_dir = os.path.join(CLAUDE_STORE, cwd.replace("/", "-"))
         os.makedirs(store_dir, exist_ok=True)
         for title, minutes_ago in sessions:
             sid = str(uuid.uuid4())
+            seeded_ids.append(sid)
             when = now - timedelta(minutes=minutes_ago)
             stamp = when.isoformat().replace("+00:00", "Z")
             write(os.path.join(store_dir, f"{sid}.jsonl"), [
@@ -202,6 +260,7 @@ def main():
     pruned = []
     for title, days_ago in PRUNED_SESSIONS:
         sid = str(uuid.uuid4())
+        seeded_ids.append(sid)
         when = now - timedelta(days=days_ago)
         stamp = when.isoformat().replace("+00:00", "Z")
         path = os.path.join(store_dir, f"{sid}.jsonl")
@@ -220,6 +279,7 @@ def main():
     for name, title, minutes_ago in CODEX_SESSIONS:
         cwd = f"{PROJECTS}/{name}"
         sid = str(uuid.uuid4())
+        seeded_ids.append(sid)
         when = now - timedelta(minutes=minutes_ago)
         stamp = when.isoformat().replace("+00:00", "Z")
         # Every rollout line carries its own timestamp, as Codex writes them.
@@ -238,10 +298,59 @@ def main():
             fh.write(json.dumps(entry) + "\n")
 
     write_antigravity_store()
+    with open(SEEDED_LIST, "w") as fh:
+        fh.write("".join(f"{sid}\n" for sid in seeded_ids))
 
-    total = (sum(len(v) for v in CLAUDE_SESSIONS.values()) + len(PRUNED_SESSIONS) + len(CODEX_SESSIONS)
+    total = (sum(len(v) for v in claude_sessions.values()) + len(PRUNED_SESSIONS) + len(CODEX_SESSIONS)
              + len(ANTIGRAVITY_SESSIONS))
-    print(f"seeded {total} sessions across {len(CLAUDE_SESSIONS) + 1} projects in {DEMO}")
+    print(f"seeded {total} sessions across {len(claude_sessions) + 1} projects in {DEMO}")
+
+
+def open_tabs():
+    """Reconcile the demo database with the seed just imported.
+
+    A session row from an earlier seed (its transcript in a fixture store,
+    its id not in this seed) is removed with its saved tabs, so a project
+    this seed dropped leaves the sidebar too; sessions an agent really ran,
+    whose transcripts are in the agent's own store, are kept. Then each
+    project `--projects` listed that has no tab left gets one, on its newest
+    session from this seed. None is made the active tab: restore would
+    resume it, and a seeded session can't be resumed. Run after the import,
+    with the demo app not running (it rewrites the saved tabs as it goes).
+    """
+    if not os.path.exists(STATE_DB) or not os.path.exists(SEEDED_LIST):
+        return
+    with open(SEEDED_LIST) as fh:
+        seeded = {line.strip() for line in fh if line.strip()}
+    stores = tuple(f"{store}/" for store in (CLAUDE_STORE, CODEX_STORE, ANTIGRAVITY_STORE))
+    db = sqlite3.connect(STATE_DB)
+    with db:
+        stale = [(sid,) for sid, path in db.execute(
+                     "SELECT id, transcript_path FROM session_state WHERE host = ''")
+                 if sid not in seeded and path and path.startswith(stores)]
+        db.executemany("DELETE FROM open_tabs WHERE host = '' AND session_id = ?", stale)
+        db.executemany("DELETE FROM session_state WHERE host = '' AND id = ?", stale)
+        directories = []
+        if os.path.exists(OPEN_TABS_LIST):
+            with open(OPEN_TABS_LIST) as fh:
+                directories = [line.strip() for line in fh if line.strip()]
+        added = 0
+        for directory in directories:
+            if db.execute("SELECT 1 FROM open_tabs WHERE host = '' AND project_path = ?",
+                          (directory,)).fetchone():
+                continue
+            rows = db.execute("""SELECT id, COALESCE(agent, 'claude') FROM session_state
+                                 WHERE host = '' AND directory = ? AND archived = 0
+                                 ORDER BY last_active_at DESC""", (directory,)).fetchall()
+            row = next((r for r in rows if r[0] in seeded), None)
+            if row is None:
+                continue
+            db.execute("""INSERT INTO open_tabs (project_path, host, session_id, position, agent, title, active)
+                          VALUES (?, '', ?, 0, ?, '', 0)""", (directory, row[0], row[1]))
+            added += 1
+    db.close()
+    if stale or added:
+        print(f"demo database: {len(stale)} sessions from an earlier seed removed, {added} tabs saved")
 
 
 def prune():
@@ -259,4 +368,14 @@ def prune():
 
 
 if __name__ == "__main__":
-    prune() if sys.argv[1:] == ["--prune"] else main()
+    args = sys.argv[1:]
+    if args == ["--prune"]:
+        prune()
+    elif args == ["--open-tabs"]:
+        open_tabs()
+    elif len(args) == 2 and args[0] == "--projects" and args[1].isdigit():
+        main(projects=int(args[1]))
+    elif not args:
+        main()
+    else:
+        sys.exit(__doc__)

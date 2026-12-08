@@ -25,14 +25,15 @@ run: ## Run the app straight from SwiftPM (dev loop; stub-free ghostty build req
 	@./Scripts/ghostty-stamp.sh check
 	swift run temple-app
 
-demo: build ## Run against a fake session store (screenshots, demos — no real projects)
-	@./Scripts/demo-data.py
+demo: build ## Run against a fake session store (screenshots, demos — no real projects); DEMO_PROJECTS=16 opens a tab in 16
+	@./Scripts/demo-data.py $(if $(DEMO_PROJECTS),--projects $(DEMO_PROJECTS))
 	@TEMPLE_CLAUDE_ROOT=/private/tmp/temple-demo/claude-store \
 	 TEMPLE_CODEX_ROOT=/private/tmp/temple-demo/codex-store \
 	 TEMPLE_ANTIGRAVITY_ROOT=/private/tmp/temple-demo/antigravity-store \
 	 TEMPLE_STATE_DIR=/private/tmp/temple-demo/state \
 	 .build/debug/templectl --import-all
 	@./Scripts/demo-data.py --prune
+	@./Scripts/demo-data.py --open-tabs
 	@TEMPLE_CLAUDE_ROOT=/private/tmp/temple-demo/claude-store \
 	 TEMPLE_CODEX_ROOT=/private/tmp/temple-demo/codex-store \
 	 TEMPLE_ANTIGRAVITY_ROOT=/private/tmp/temple-demo/antigravity-store \

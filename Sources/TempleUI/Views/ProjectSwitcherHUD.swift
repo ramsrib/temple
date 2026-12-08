@@ -42,6 +42,11 @@ struct ProjectSwitcherHUD: View {
     /// More tiles than fit scroll sideways, the selection kept in view.
     var maxWidth: CGFloat = .infinity
 
+    /// The tile at the row's leading edge. Kept between moves so the row
+    /// only scrolls when the selection would leave the whole tiles; reset
+    /// with each opening, since the panel is built anew.
+    @State private var firstVisible = 0
+
     var body: some View {
         let anyRemote = self.anyRemote
         let projects = self.projects
@@ -63,10 +68,16 @@ struct ProjectSwitcherHUD: View {
             // Again whenever what is on screen changes, not only the
             // selection: a narrower window or a project closing under the
             // panel otherwise left the selection off the edge.
-            .onAppear { reveal(proxy, width: visibleWidth) }
-            .onChange(of: model.projectSwitcherKeySelection) { reveal(proxy, width: visibleWidth) }
-            .onChange(of: visibleWidth) { reveal(proxy, width: visibleWidth) }
-            .onChange(of: projects) { reveal(proxy, width: visibleWidth) }
+            .onAppear { reveal(proxy, projects: projects, width: visibleWidth, fits: rowWidth <= visibleWidth) }
+            .onChange(of: model.projectSwitcherKeySelection) {
+                reveal(proxy, projects: projects, width: visibleWidth, fits: rowWidth <= visibleWidth)
+            }
+            .onChange(of: visibleWidth) {
+                reveal(proxy, projects: projects, width: visibleWidth, fits: rowWidth <= visibleWidth)
+            }
+            .onChange(of: projects) {
+                reveal(proxy, projects: projects, width: visibleWidth, fits: rowWidth <= visibleWidth)
+            }
         }
         .padding(Self.padding)
         .panelChrome(cornerRadius: 20)
@@ -83,24 +94,44 @@ struct ProjectSwitcherHUD: View {
         return whole * step + tileWidth / 2
     }
 
-    /// Scrolls the selection onto a whole-tile slot near the middle, so the
-    /// edge still cuts a tile in half: centring it put the cut anywhere
-    /// (112 of 150 pt showing at one offset). Near either end the scroll
-    /// stops at the row's end, flush there, the half tile on the other side.
-    private func reveal(_ proxy: ScrollViewProxy, width: CGFloat) {
-        guard let selection = model.projectSwitcherKeySelection else { return }
-        proxy.scrollTo(selection, anchor: UnitPoint(x: Self.revealAnchor(visibleWidth: width), y: 0.5))
+    /// Keeps the selection on a whole tile, scrolling only when it would
+    /// leave them, by as little as that takes: the row stands still while
+    /// the selection walks it, as a Mac list does. Holding the selection on
+    /// the middle slot instead moved the row from the fifth tap on, though
+    /// ⌘P's most-recent-first order puts nearly every switch in the first
+    /// few tiles (owner, 2026-12-08). Past the last whole tile the row
+    /// moves one tile a tap, the half tile at the edge showing what comes
+    /// next; at the row's end the scroll stops flush, the cut on the other
+    /// side.
+    private func reveal(_ proxy: ScrollViewProxy, projects: [ProjectKey], width: CGFloat, fits: Bool) {
+        // A row that fits shows from its first tile; forgetting a leading
+        // tile from before the window widened keeps the next narrowing
+        // from scrolling a tile that is in view.
+        if fits { firstVisible = 0; return }
+        guard let selection = model.projectSwitcherKeySelection,
+              let index = projects.firstIndex(of: selection) else { return }
+        let first = Self.firstVisible(keeping: index, from: firstVisible,
+                                      slots: Self.wholeSlots(visibleWidth: width), count: projects.count)
+        firstVisible = first
+        proxy.scrollTo(projects[first], anchor: .leading)
     }
 
-    /// The anchor that puts a tile's leading edge on the middle slot's: a
-    /// tile at unit point x meets the viewport's own x, so its leading edge
-    /// lands x * (width - tileWidth) in.
-    static func revealAnchor(visibleWidth width: CGFloat) -> CGFloat {
-        let step = tileWidth + tileSpacing
-        let slots = ((width - tileWidth / 2) / step).rounded(.down)
-        guard width > tileWidth, slots >= 1 else { return 0 }
-        let middle = ((slots - 1) / 2).rounded(.down)
-        return min(middle * step / (width - tileWidth), 1)
+    /// How many whole tiles a visible width shows beside its half tile.
+    static func wholeSlots(visibleWidth width: CGFloat) -> Int {
+        max(Int(((width - tileWidth / 2) / (tileWidth + tileSpacing)).rounded(.down)), 1)
+    }
+
+    /// The leading tile that keeps `selection` among the `slots` whole tiles,
+    /// moved as little as possible from `current`. Past `count - slots` the
+    /// scroll view stops flush at the row's end, so `current` is first
+    /// brought back to that: one kept from a narrower window, or from before
+    /// a project closed, names tiles that aren't the ones in view, and the
+    /// next step would scroll a tile that was already whole.
+    static func firstVisible(keeping selection: Int, from current: Int, slots: Int, count: Int) -> Int {
+        let current = min(current, max(count - slots, 0))
+        if selection < current { return selection }
+        if selection > current + slots - 1 { return selection - (slots - 1) }
+        return current
     }
 
     /// The tile's last line: how many tabs the project has open, and on the

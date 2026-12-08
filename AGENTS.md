@@ -9,6 +9,7 @@ domain his installed Temple uses.
 
 ```
 make demo        # fake session store in /private/tmp/temple-demo — no real projects
+make demo DEMO_PROJECTS=16  # the same, with a tab saved in 16 projects (⌘P overflowing)
 make demo-clean  # remove it
 Scripts/demo-app.sh  # the bundled equivalent's app: a renamed copy of dist/Temple.app
 ```

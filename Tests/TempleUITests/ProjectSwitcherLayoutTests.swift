@@ -17,15 +17,52 @@ final class ProjectSwitcherLayoutTests: XCTestCase {
         XCTAssertLessThanOrEqual(width, 900)
     }
 
-    /// The selection's leading edge lands on a whole-tile slot, so the far
-    /// edge still cuts a tile in half (centring put the cut anywhere).
-    func testRevealPutsTheSelectionOnAWholeTileSlot() {
-        for room in [700.0, 900, 1200, 1600] {
-            let width = ProjectSwitcherHUD.visibleWidth(row: 4000, room: room)
-            let anchor = ProjectSwitcherHUD.revealAnchor(visibleWidth: width)
-            let lead = anchor * (width - ProjectSwitcherHUD.tileWidth)
-            XCTAssertEqual(lead.truncatingRemainder(dividingBy: step), 0, accuracy: 0.001, "room \(room)")
-            XCTAssertLessThanOrEqual(lead + ProjectSwitcherHUD.tileWidth, width, "the selection is wholly in view")
+    /// The row stands still while the selection walks its whole tiles, then
+    /// moves one tile a tap, the selection on the last whole tile; walking
+    /// back, it moves only once the selection passes the leading edge.
+    func testTheRowScrollsOnlyWhenTheSelectionLeavesTheWholeTiles() {
+        let slots = 8
+        var first = 0
+        var firsts: [Int] = []
+        for selection in 1..<12 {
+            first = ProjectSwitcherHUD.firstVisible(keeping: selection, from: first, slots: slots, count: 17)
+            firsts.append(first)
+        }
+        XCTAssertEqual(firsts, [0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4], "still for the first 8 tiles")
+        for selection in stride(from: 10, through: 3, by: -1) {
+            first = ProjectSwitcherHUD.firstVisible(keeping: selection, from: first, slots: slots, count: 17)
+            XCTAssertEqual(first, min(4, selection), "back to \(selection)")
+        }
+    }
+
+    /// Wrapping from the last tile to the first goes back to the row's
+    /// start, and from the first to the last, to its end.
+    func testWrappingJumpsToTheOtherEnd() {
+        XCTAssertEqual(ProjectSwitcherHUD.firstVisible(keeping: 0, from: 9, slots: 8, count: 17), 0)
+        XCTAssertEqual(ProjectSwitcherHUD.firstVisible(keeping: 16, from: 0, slots: 8, count: 17), 9)
+    }
+
+    /// A leading tile kept from a narrower window (or from before a project
+    /// closed) is past where the row's end stops the scroll: it is read as
+    /// the tiles actually in view, so a selection already whole there
+    /// doesn't scroll the row. 10 projects: wrapped to the end with 4
+    /// slots (first 6), widened to 6 slots (4-9 in view), back to 6, then
+    /// narrowed to 4 again: 6 is whole at 6-9 without a scroll.
+    func testALeadingTileFromAnotherWidthIsReadAsTheTilesInView() {
+        var first = ProjectSwitcherHUD.firstVisible(keeping: 9, from: 0, slots: 4, count: 10)
+        XCTAssertEqual(first, 6)
+        first = ProjectSwitcherHUD.firstVisible(keeping: 9, from: first, slots: 6, count: 10)
+        XCTAssertEqual(first, 4, "widened: the row's end shows 4-9")
+        first = ProjectSwitcherHUD.firstVisible(keeping: 6, from: first, slots: 6, count: 10)
+        XCTAssertEqual(first, 4)
+        first = ProjectSwitcherHUD.firstVisible(keeping: 6, from: first, slots: 4, count: 10)
+        XCTAssertEqual(first, 4, "narrowed: 6 is still in view at 4-7, the row not moved a tile")
+    }
+
+    func testWholeSlotsCountsTheTilesBesideTheHalfOne() {
+        for whole in 1...12 {
+            let width = CGFloat(whole) * step + ProjectSwitcherHUD.tileWidth / 2
+            XCTAssertEqual(ProjectSwitcherHUD.wholeSlots(visibleWidth: width), whole)
         }
     }
 
