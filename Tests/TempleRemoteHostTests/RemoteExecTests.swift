@@ -38,7 +38,7 @@ final class RemoteExecTests: XCTestCase {
         XCTAssertEqual(output.stdout, "out\n")
         XCTAssertLessThan(Date().timeIntervalSince(started), 3)
         try await Task.sleep(for: .milliseconds(200))
-        XCTAssertEqual(openDescriptors(), before, "both read ends closed")
+        XCTAssertLessThanOrEqual(openDescriptors(), before, "both read ends closed")
         if let pid = Int32(try String(contentsOfFile: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)) {
             kill(pid, SIGKILL)
         }
@@ -49,7 +49,7 @@ final class RemoteExecTests: XCTestCase {
             XCTFail("hung")
         } catch RemoteExecError.deadline {}
         try await Task.sleep(for: .milliseconds(200))
-        XCTAssertEqual(openDescriptors(), hung, "torn down at the deadline too")
+        XCTAssertLessThanOrEqual(openDescriptors(), hung, "torn down at the deadline too")
     }
 
     /// The stdin writer is the run's own: a pipe-sized upload to a process
@@ -69,7 +69,9 @@ final class RemoteExecTests: XCTestCase {
         XCTAssertEqual(output.status, 0)
         XCTAssertLessThan(Date().timeIntervalSince(started), 3, "answered after the drain grace, not the deadline")
         try await Task.sleep(for: .milliseconds(200))
-        XCTAssertEqual(openDescriptors(), before, "the writer's descriptor closed with the readers")
+        // At most as many: a leak only adds, and in a full run an earlier
+        // test's leftover work may close one of its own meanwhile (as 71e1c60).
+        XCTAssertLessThanOrEqual(openDescriptors(), before, "the writer's descriptor closed with the readers")
         if let pid = Int32(try String(contentsOfFile: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)) {
             kill(pid, SIGKILL)
         }
@@ -80,7 +82,7 @@ final class RemoteExecTests: XCTestCase {
             XCTFail("hung")
         } catch RemoteExecError.deadline {}
         try await Task.sleep(for: .milliseconds(200))
-        XCTAssertEqual(openDescriptors(), hung, "torn down at the deadline too")
+        XCTAssertLessThanOrEqual(openDescriptors(), hung, "torn down at the deadline too")
         // A reader that does read gets every byte.
         let read = try await ProcessRunner.run("/bin/sh", ["-c", "wc -c | tr -d ' '"], input: payload, deadline: 10)
         XCTAssertEqual(read.stdout.trimmingCharacters(in: .whitespacesAndNewlines), String(payload.count))

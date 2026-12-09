@@ -2131,6 +2131,9 @@ extension OpenSessionsModel {
         if let key = tab.sessionKey { launchDirectoryHandler?(key, canonical) }
         guard canonical != tab.projectPath else { return }
         let old = tab.projectKey
+        // Views that group tabs by project (⌘P's tiles and their dots) read
+        // membership from this model, which a tab's own change doesn't reach.
+        objectWillChange.send()
         tab.setProjectPath(canonical)
         let new = tab.projectKey
         if activeTabID == tab.id || activeProjectKey == old && !tabs.contains(where: { $0.kind == .session && $0.projectKey == old }) {

@@ -4057,13 +4057,16 @@ folder and an outline, and the macOS app switcher labels its current app
 in no way at all. Separately, a tile's dot (green: an agent there is
 running; orange: one wants you) was computed from the model, which does
 not republish a tab's state, so it kept the state it opened with while
-⌘ was held. The ⌘N picker's rows had the same gap.
+⌘ was held. The project menu on the folder button beside the tabs had
+the same gap.
 
-**Decision.** Every tile's caption is the count alone: "N tab(s) open",
-or "No tabs open" for a current project with none. The current tile keeps
-its filled folder and outline. A project's dot is `ProjectActivityDot`,
-which watches each of the project's tabs (`$activity`) and is used by the
-⌘P tiles and the ⌘N picker rows.
+**Decision.** Every tile's caption is the count alone, "N tab(s) open"
+(⌘P lists only projects with tabs open). The current tile keeps its
+filled folder and outline. A project's dot is `ProjectActivityDot`, which
+watches each of the project's tabs (`$activity`) and is used by the ⌘P
+tiles and the project menu's rows. A tab that moves project when its
+host reports its real folder (`applyLaunchDirectory`) now announces the
+model's change, so a tile on screen regroups its tabs.
 
 **Not done.** The dot stays a dot, not the moving agent mark of ADR-056:
 a project can hold several agents of different kinds, and no one mark

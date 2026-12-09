@@ -71,7 +71,6 @@ final class ProjectSwitcherLayoutTests: XCTestCase {
     func testTheCaptionCountsOpenTabsTheSameOnEveryTile() {
         XCTAssertEqual(ProjectSwitcherHUD.caption(tabs: 1), "1 tab open")
         XCTAssertEqual(ProjectSwitcherHUD.caption(tabs: 3), "3 tabs open")
-        XCTAssertEqual(ProjectSwitcherHUD.caption(tabs: 0), "No tabs open")
     }
 
     func testTheDotShowsTheLoudestState() {

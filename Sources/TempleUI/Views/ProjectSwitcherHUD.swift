@@ -136,13 +136,14 @@ struct ProjectSwitcherHUD: View {
     }
 
     /// The tile's last line: how many tabs the project has open, the same
-    /// on every tile. The project you are leaving is marked by its filled
-    /// folder and outline, as the macOS app switcher marks nothing: "You're
-    /// here" on it was the longest caption in the row and was cut off
-    /// (owner, 2026-12-08). "N sessions" left open whether it meant open,
-    /// running, or ever (cold read, 2026-11-29).
+    /// on every tile (the switcher lists only projects with tabs open). The
+    /// project you are leaving is marked by its filled folder and outline,
+    /// as the macOS app switcher marks nothing: "You're here" on it was the
+    /// longest caption in the row and was cut off (owner, 2026-12-08).
+    /// "N sessions" left open whether it meant open, running, or ever
+    /// (cold read, 2026-11-29).
     nonisolated static func caption(tabs: Int) -> String {
-        tabs == 0 ? "No tabs open" : "\(tabs) tab\(tabs == 1 ? "" : "s") open"
+        "\(tabs) tab\(tabs == 1 ? "" : "s") open"
     }
 
     private func tile(_ path: ProjectKey, selected: Bool, hostLine: Bool) -> some View {
