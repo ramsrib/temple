@@ -92,12 +92,23 @@ public struct ToolchainResolution: Equatable, Sendable {
             return "Every \(agent.binaryName) found on this machine fails to run."
         }
         if let first = shadowedFailures.first {
-            return "Skipped \(first.path) — it fails to run. Using \(chosen.path) instead."
+            return "Skipped \(Self.displayPath(first.path)) — it fails to run. Using \(Self.displayPath(chosen.path)) instead."
         }
         if !chosen.isOnPATH {
-            return "\(agent.binaryName) isn't on the PATH your shell gives Temple; found it at \(chosen.path)."
+            return "\(agent.binaryName) isn't on the PATH your shell gives Temple; found it at \(Self.displayPath(chosen.path))."
         }
         return nil
+    }
+
+    /// Shorten a path under the current user's home directory to `~/…` without
+    /// touching paths that only contain the home directory as an interior segment.
+    public static func displayPath(_ path: String, home: String = NSHomeDirectory()) -> String {
+        guard !home.isEmpty, home != "/" else { return path }
+        if path == home { return "~" }
+        if path.hasPrefix(home + "/") {
+            return "~/" + path.dropFirst(home.count + 1)
+        }
+        return path
     }
 }
 

@@ -433,7 +433,7 @@ public final class ToolchainModel: ObservableObject {
             // choice doesn't run.
             if let check = overrideCheck(for: agent) {
                 if let failure = check.failure {
-                    let displayPath = (check.path as NSString).abbreviatingWithTildeInPath
+                    let displayPath = ToolchainResolution.displayPath(check.path)
                     warnings.append(ToolchainWarning(
                         agent: agent,
                         message: "\(agent.displayName) is set to \(displayPath), which doesn't run: \(failure)",
@@ -456,7 +456,7 @@ public final class ToolchainModel: ObservableObject {
                 continue
             }
             warnings.append(ToolchainWarning(agent: agent,
-                                             message: Self.abbreviatingHome(in: problem),
+                                             message: problem,
                                              isFatal: resolution.chosen == nil))
         }
         // Arguments go on *every* launch, so a rejected flag breaks every session —
@@ -469,12 +469,6 @@ public final class ToolchainModel: ObservableObject {
                 isFatal: true))
         }
         return warnings
-    }
-
-    private static func abbreviatingHome(in text: String) -> String {
-        let home = NSHomeDirectory()
-        guard !home.isEmpty, home != "/" else { return text }
-        return text.replacingOccurrences(of: home + "/", with: "~/")
     }
 }
 

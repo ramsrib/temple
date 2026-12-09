@@ -440,6 +440,27 @@ final class ToolchainModelTests: XCTestCase {
         while Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
         XCTAssertEqual(calls.value, Agent.allCases.count, "resolved once per agent, no retry")
     }
+
+    func testDisplayPathAbbreviatesOnlyHomePrefix() {
+        let home = "/Users/sriram"
+        XCTAssertEqual(ToolchainResolution.displayPath("/Users/sriram/.local/bin/claude", home: home),
+                       "~/.local/bin/claude")
+        XCTAssertEqual(ToolchainResolution.displayPath("/Volumes/Dev/Users/sriram/bin/claude", home: home),
+                       "/Volumes/Dev/Users/sriram/bin/claude")
+        XCTAssertEqual(ToolchainResolution.displayPath("/Users/sriram2/bin/claude", home: home),
+                       "/Users/sriram2/bin/claude")
+        XCTAssertEqual(ToolchainResolution.displayPath("/opt/homebrew/bin/claude", home: home),
+                       "/opt/homebrew/bin/claude")
+
+        let external = "\(NSHomeDirectory())".hasPrefix("/")
+            ? "/Volumes/Dev\(NSHomeDirectory())/bin/claude"
+            : "/Volumes/Dev/Users/x/bin/claude"
+        let broken = AgentInstall(path: external, origin: .path(rank: 0), version: nil, failure: "bad binary")
+        let fallback = AgentInstall(path: "\(NSHomeDirectory())/.local/bin/claude", origin: .path(rank: 1), version: "2.1.0", failure: nil)
+        let resolution = ToolchainResolution(agent: .claude, installs: [broken, fallback], chosen: fallback)
+        XCTAssertEqual(resolution.problem,
+                       "Skipped \(external) — it fails to run. Using ~/.local/bin/claude instead.")
+    }
 }
 
 /// Thread-safe call counter for resolve seams, which run off the main actor.

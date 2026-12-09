@@ -9,14 +9,22 @@ enum TabColorMark: String, CaseIterable, Identifiable {
     var label: String { rawValue.capitalized }
 
     var nsColor: NSColor {
-        switch self {
-        case .red: .systemRed
-        case .orange: .systemOrange
-        case .yellow: .systemYellow
-        case .green: .systemGreen
-        case .blue: .systemBlue
-        case .purple: .systemPurple
-        case .pink: .systemPink
+        let (light, dark): ((CGFloat, CGFloat, CGFloat), (CGFloat, CGFloat, CGFloat)) = switch self {
+        // Curated, calm sRGB swatches tuned for light and dark chrome:
+        // clearly distinct hues (red vs. pink no longer collide) and a warm
+        // ochre yellow that stays legible on white without turning neon.
+        case .red:    ((0.84, 0.27, 0.27), (0.93, 0.41, 0.41))
+        case .orange: ((0.84, 0.46, 0.14), (0.94, 0.60, 0.29))
+        case .yellow: ((0.76, 0.58, 0.09), (0.91, 0.76, 0.28))
+        case .green:  ((0.18, 0.60, 0.36), (0.31, 0.77, 0.49))
+        case .blue:   ((0.19, 0.49, 0.82), (0.38, 0.66, 0.96))
+        case .purple: ((0.49, 0.34, 0.79), (0.67, 0.53, 0.95))
+        case .pink:   ((0.79, 0.29, 0.56), (0.92, 0.48, 0.72))
+        }
+        let l = NSColor(srgbRed: light.0, green: light.1, blue: light.2, alpha: 1)
+        let d = NSColor(srgbRed: dark.0, green: dark.1, blue: dark.2, alpha: 1)
+        return NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? d : l
         }
     }
 
@@ -94,9 +102,16 @@ enum Palette {
     /// selection in light mode — the mirror of the dark-mode bug that shipped.
     static func markWash(_ mark: Color, selected: Bool, hovering: Bool) -> Color {
         let alpha: (light: Double, dark: Double) =
-            selected ? (0.16, 0.26) : hovering ? (0.10, 0.15) : (0.06, 0.10)
-        return Color(light: NSColor(mark).withAlphaComponent(alpha.light),
-                     dark: NSColor(mark).withAlphaComponent(alpha.dark))
+            selected ? (0.14, 0.22) : hovering ? (0.09, 0.14) : (0.055, 0.09)
+        let base = NSColor(mark)
+        return Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            var resolved = base
+            appearance.performAsCurrentDrawingAppearance {
+                resolved = base.usingColorSpace(.sRGB) ?? base
+            }
+            return resolved.withAlphaComponent(isDark ? alpha.dark : alpha.light)
+        })
     }
 
     /// Text on `accent` (a primary button): white on light mode's graphite,

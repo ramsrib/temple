@@ -127,12 +127,13 @@ or on a host you added, over your own SSH.
   the agent in its terminal.
 - The usage meter asks each agent's own CLI, using the sign-in that CLI
   already has: `claude` for Claude, `codex` for Codex (live, what `/status`
-  shows) and `agy usage` for Antigravity. Temple does not need your Keychain
-  for this.
+  shows) and `agy usage` for Antigravity. In normal use, Temple does not need
+  your Keychain for this.
 - The only network requests Temple makes itself go to Anthropic, with your
   own Claude login, for usage figures, and only in two cases: when the
-  `claude` CLI can't be asked, or when you sign in with a setup-token
-  (`CLAUDE_CODE_OAUTH_TOKEN`).
+  `claude` CLI can't be asked (in which case Temple can fall back to reading
+  Claude's saved login from Keychain, which may prompt on a manual refresh),
+  or when you sign in with a setup-token (`CLAUDE_CODE_OAUTH_TOKEN`).
 
 ## FAQ
 
