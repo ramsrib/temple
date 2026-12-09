@@ -118,6 +118,9 @@ public final class AppStartup: ObservableObject {
     public let model: AppModel?
     public let failure: StartupFailure?
     public var updateRequired: Bool { failure == .updateRequired }
+    /// Temple's icon shimmers while an agent works (ADR-057). Made here so
+    /// both @main entry points have it.
+    private var workingIcon: WorkingAppIcon?
 
     public init(openDatabase: () throws -> TempleDB = { try AppDatabase.open() },
                 makeModel: (TempleDB) -> AppModel) {
@@ -141,6 +144,7 @@ public final class AppStartup: ObservableObject {
             model = nil
             failure = .openFailed(path: nil, reason: error.localizedDescription)
         }
+        workingIcon = model.map { WorkingAppIcon(model: $0) }
     }
 }
 

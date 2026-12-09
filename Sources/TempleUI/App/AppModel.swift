@@ -1552,6 +1552,8 @@ public final class AppModel: ObservableObject {
     /// before replying anyway: a stuck host must never make Temple
     /// unquittable. Hitting it is logged.
     var engineShutdownTimeout: TimeInterval = 2
+    /// Told once a quit starts draining (the working icon, ADR-057).
+    var quitStarted: (() -> Void)?
 
     /// App-quit drain (ADR-010) → returns true once all surfaces are down.
     /// `completion` (the reply to AppKit) always comes asynchronously, after
@@ -1571,6 +1573,8 @@ public final class AppModel: ObservableObject {
         // can't be mistaken for "the agent finished" and close the tabs we are
         // meant to reopen next launch.
         openSessions.prepareForQuit()
+        // Temple's icon stops shimmering: exits no longer reach the tabs.
+        quitStarted?()
         // Local agents drain gracefully; agents on hosts detach or are
         // stopped inside the same window (docs/designs/remote-ssh.md
         // section 5). The engine barrier below is unchanged; the remote

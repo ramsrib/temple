@@ -202,6 +202,7 @@ public final class TempleAppDelegate: NSObject, NSApplicationDelegate {
         lastQuitPrompt = Self.quitPrompt(workingCount: workingCount, remoteHosts: remoteHosts)
         if let confirmQuitWhileWorking { return confirmQuitWhileWorking(workingCount) }
         let alert = NSAlert()
+        alert.icon = WorkingAppIcon.bundleIcon   // not a shimmer frame (ADR-057)
         alert.messageText = lastQuitPrompt?.title ?? ""
         alert.informativeText = lastQuitPrompt?.message ?? ""
         alert.addButton(withTitle: "Quit")

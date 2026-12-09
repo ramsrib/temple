@@ -986,6 +986,15 @@ While the window is covered or minimized, the motion pauses until you can
 see it again. The sidebar, `⌘K` and History
 keep the still mark.
 
+**Temple's own icon shimmers while any agent works** (ADR-057). In the
+Dock and the `⌘⇥` app switcher, a faint light crosses the copper of
+Temple's icon every 4 seconds while any tab, in any project, has an agent
+that reports it is working; the icon is plain again two seconds after the
+last one stops, and when Temple quits. It follows the same rule as the
+tab marks: only an agent's own report counts, so tabs on a host and agents
+running outside Temple never start it. With Reduce Motion on, or while
+the screens sleep, the icon stays plain.
+
 **Claude Code and `CLAUDE_CODE_DISABLE_TERMINAL_TITLE`.** Claude Code uses
 one switch for its tab titles and its state reports. When the value Claude
 Code ends up with is non-empty (`0` and `false` count as set; Claude Code

@@ -798,7 +798,7 @@ private struct FooterGearMenu: NSViewRepresentable {
 
         @objc private func openSettings() { model.openSessions.openSettings() }
         @objc private func openShortcuts() { model.toggleShortcuts() }
-        @objc private func openAbout() { NSApp.orderFrontStandardAboutPanel(nil) }
+        @objc private func openAbout() { WorkingAppIcon.showAbout() }
     }
 }
 

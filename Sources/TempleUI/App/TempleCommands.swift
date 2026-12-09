@@ -90,6 +90,12 @@ public struct TempleCommands: Commands {
                 .disabled(model.activeTerminalFind == nil)
         }
 
+        // App menu: About shows the bundle's icon, not whatever frame the
+        // working shimmer has the Dock on (ADR-057).
+        CommandGroup(replacing: .appInfo) {
+            Button("About Temple") { WorkingAppIcon.showAbout() }
+        }
+
         // App menu: Settings… (no Settings scene exists, so SwiftUI won't
         // add one on its own).
         CommandGroup(replacing: .appSettings) {

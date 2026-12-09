@@ -3991,3 +3991,56 @@ theirs is shipped.
   few small views at 30 frames a second at most; measuring each one's
   visibility costs more code than the power it would save.
 
+## ADR-057 — Temple's icon shimmers in the Dock and ⌘⇥ while an agent works
+
+**Date:** 2026-12-08 · **Status:** Accepted
+
+The owner asked whether Temple's icon could say, quietly, that an agent is
+working, in the macOS app switcher. An experiment app that set
+`NSApp.applicationIconImage` every 0.15 s showed the switcher redraws the
+icon **live while held open**, and the Dock with it. Four treatments were
+then run side by side in the real switcher (a fading cursor, a blinking
+cursor, a glow in the doorway, a light across the copper). The owner
+picked the light across the copper as the most subtle: no other app's
+icon moves there, so it must be easy to ignore. Mentes ed58e336.
+
+**Decisions.**
+
+- **One signal for the whole app.** `OpenSessionsModel.tabs` holds every
+  tab of every project, so "an agent is working" is
+  `tabs.contains(where: \.agentReportsWorking)`, the tab marks' own rule
+  (ADR-056): the agent's OSC 7501 report, a live process, this Mac. The
+  model does not republish a tab's changes, so `AgentsWorkingTracker`
+  watches the list and each tab's report and state.
+- **No flicker between turns.** It starts at once and stops two seconds
+  after the last agent goes quiet, if none has started again. A `working`
+  report restarts that hold the moment it arrives, even when `done`
+  follows in the same run-loop turn.
+- **Quitting stops it at once** (`AppModel.quitStarted`): the drain
+  freezes the tab set, so the agents' exits never reach the tracker.
+- **The motion.** A white light at 28% crosses the copper alone (a mask
+  of the icon's own copper pixels, so the ground and the prompt never
+  change) at 0.45 icon widths a second, then the icon rests until 4 s
+  are up. The light fades to transparent white: fading to `.clear`
+  (transparent black) left dark fringes.
+- **Cost, measured.** Each icon set costs Temple and the Dock. Drawing
+  each frame when set cost about 32% of a core; frames rendered once as
+  256 px bitmaps, 6.5% for the app and 4.5% for the Dock at 10 frames a
+  second without a rest. Crossing only the copper at 8 frames a second
+  and resting for the remainder is what ships; nothing is set while it
+  rests, or while no agent works.
+- **Holds still** with Reduce Motion on, while the screens sleep, and
+  while another user's session is in front, read at launch as well as
+  on change. Stopping sets the icon back to `nil`, the bundle's own,
+  once; the Dock shows the bundle's icon for an app that is not running.
+- **Alerts and About show the bundle's icon.** AppKit gives an alert and
+  the About panel the app's current icon, and the quit prompt ("an agent
+  is still working") comes up exactly while the icon shimmers. The quit
+  prompt and both About items pass the bundle's icon explicitly. Known
+  and accepted: SwiftUI's `.alert`s (close a working tab, Restart?) take
+  whatever frame is current when they open, at most a faint light on the
+  copper of a small icon.
+- **Both entry points.** `AppStartup` makes it, so the SwiftPM binary
+  and the .app both have it. The bare SwiftPM binary has a generic icon
+  with no copper, so there it does nothing.
+
