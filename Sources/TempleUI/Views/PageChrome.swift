@@ -138,11 +138,10 @@ struct SectionRule<Leading: View>: View {
     }
 }
 
-/// The pages' segmented control, in the toolbar's flat vocabulary: a 28pt
-/// `controlFill` track, the selected segment filled with the accent. The native
-/// `.segmented` picker was the one bezeled control on a flat row, 22pt beside
-/// 28pt menus, and in dark it inverted: the bright track read as the
-/// selection and the selected knob as a hole.
+/// The pages' segmented control, in Temple's flat monochrome vocabulary: a 28pt
+/// `controlFill` track with a subtle hairline edge, and an elevated pill for the
+/// selected segment (crisp white in light mode, frosted graphite in dark mode)
+/// so active choices read clearly without glaring bright stickers on dark pages.
 ///
 /// To VoiceOver and Full Keyboard Access it is that native picker all the
 /// same (`accessibilityRepresentation`): one control named `label`, its
@@ -159,11 +158,24 @@ struct FlatSegmentedPicker<Value: Hashable>: View {
     var onReselect: ((Value) -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.overlayActive) private var overlayActive
+    @State private var hovered: Value?
+
+    private var thumbFill: Color {
+        Color(light: NSColor(white: 1.0, alpha: 1.0),
+              dark: NSColor(white: 1.0, alpha: 0.16))
+    }
+
+    private var thumbStroke: Color {
+        Color(light: NSColor(white: 0.0, alpha: 0.10),
+              dark: NSColor(white: 1.0, alpha: 0.14))
+    }
 
     var body: some View {
         HStack(spacing: 2) {
             ForEach(options, id: \.self) { option in
                 let selected = option == selection
+                let isHovered = !selected && !overlayActive && hovered == option
                 Button {
                     if selected, let onReselect { onReselect(option) } else { Self.select(option, in: $selection) }
                 } label: {
@@ -172,17 +184,29 @@ struct FlatSegmentedPicker<Value: Hashable>: View {
                         .lineLimit(1)
                         .frame(maxWidth: .infinity)
                         .frame(height: 24)
-                        .foregroundStyle(selected ? (colorScheme == .dark ? Color.black : Color.white) : Color.secondary)
-                        .background(selected ? Palette.accent : Color.clear,
-                                    in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .foregroundStyle(selected || isHovered ? Color.primary : Color.secondary)
+                        .background {
+                            RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                                .fill(selected ? thumbFill : isHovered ? Palette.hoverFill : Color.clear)
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                                        .strokeBorder(selected ? thumbStroke : Color.clear, lineWidth: 0.75)
+                                }
+                                .shadow(color: selected ? .black.opacity(colorScheme == .light ? 0.08 : 0.20) : .clear,
+                                        radius: 1.5, y: 0.5)
+                        }
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .onHover { over in
+                    if over { hovered = option } else if hovered == option { hovered = nil }
+                }
             }
         }
         .padding(2)
         .frame(width: width, height: 28)
-        .background(Palette.controlFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .background(Palette.controlFill, in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 7.5, style: .continuous).strokeBorder(Palette.hairline, lineWidth: 0.75))
         .accessibilityRepresentation {
             Picker(label, selection: Binding(get: { selection },
                                              set: { option in

@@ -30,7 +30,9 @@ struct StripOverflowCue: View {
     let edge: Edge
     let step: () -> Void
 
-    @State private var hovering = false
+    @State private var rawHovering = false
+    @Environment(\.overlayActive) private var overlayActive
+    private var hovering: Bool { rawHovering && !overlayActive }
 
     var body: some View {
         Button(action: step) {
@@ -45,7 +47,7 @@ struct StripOverflowCue: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .onHover { hovering = $0 }
+        .onHover { rawHovering = $0 }
         .help(edge == .leading ? "Previous tab into view" : "Next tab into view")
     }
 }
@@ -76,7 +78,9 @@ private struct ChipFramesKey: PreferenceKey {
 struct TabStripTrailingCluster: View {
     @EnvironmentObject var model: AppModel
 
-    @State private var hovering = false
+    @State private var rawHovering = false
+    @Environment(\.overlayActive) private var overlayActive
+    private var hovering: Bool { rawHovering && !overlayActive }
 
     /// The + at the size of the sidebar's toolbar icons. A menu's label
     /// draws a symbol at the control's own size, whatever `.font` or
@@ -106,30 +110,31 @@ struct TabStripTrailingCluster: View {
         // worse than no `+`.
         if !model.openSessions.visibleTabs.isEmpty,
            let projectKey = model.openSessions.activeProjectKey {
-            Menu {
-                NewSessionMenuItems(project: projectKey)
-            } label: {
-                // The circle is the button: drawn by SwiftUI (a plain-styled
-                // menu), so the hover fill, the click target and the + share
-                // one 30 pt frame. A borderless menu held its own height near
-                // 20 pt, so a circle around it promised clicks it missed.
-                Image(nsImage: Self.plusImage)
-                    .foregroundStyle(.primary)
-                    .frame(width: Self.hoverDiameter, height: Self.hoverDiameter)
-                    .background(Color.primary.opacity(hovering ? 0.08 : 0), in: Circle())
-                    .contentShape(Circle())
-            }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .fixedSize()
+            // The circle is the button: an AppKit button inside the 30 pt
+            // hover ring (with circular hit-testing) popping a native NSMenu
+            // so agent marks always render on macOS 26/27.
+            NewSessionMenuButton(
+                model: model,
+                project: projectKey,
+                image: Self.plusImage,
+                tint: .labelColor,
+                circularHitTest: true,
+                trailingAligned: true,
+                accessibilityTitle: "New session in this project",
+                onMenuClosed: { point, bounds in
+                    guard let point else { rawHovering = false; return }
+                    let radius = Self.hoverDiameter / 2
+                    rawHovering = hypot(point.x - bounds.midX, point.y - bounds.midY) <= radius
+                }
+            )
             .frame(width: Self.hoverDiameter, height: Self.hoverDiameter)
+            .background(Color.primary.opacity(hovering ? 0.08 : 0), in: Circle())
             // Lit only over the circle, the shape that takes the click: an
             // `onHover` lit it over the whole square, corners included.
             .onContinuousHover { phase in
                 switch phase {
-                case .active(let point): hovering = Self.isOverCircle(point)
-                case .ended: hovering = false
+                case .active(let point): rawHovering = Self.isOverCircle(point)
+                case .ended: rawHovering = false
                 }
             }
             .help("New session in this project (⌘T)")
@@ -277,7 +282,7 @@ struct TabStripChipsRow: View {
     private func settleLeakedDrag() {
         guard dragging != nil else { return }
         TempleUILog.drag.warning("settling leaked drag state")
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+        withAnimation(.easeOut(duration: 0.14)) {
             dragging = nil
             dragVirtualMinX = nil
         }
@@ -348,8 +353,8 @@ struct TabStripChipsRow: View {
             }
             .onEnded { _ in
                 TempleUILog.drag.debug("drag end")
-                // The chip settles from the hand into its slot.
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                // The chip settles crisply from the hand into its slot.
+                withAnimation(.easeOut(duration: 0.14)) {
                     dragging = nil
                     dragVirtualMinX = nil
                 }
@@ -377,7 +382,9 @@ struct TabStripChipsRow: View {
 private struct ProjectSwitcher: View {
     @EnvironmentObject var model: AppModel
     @State private var presented = false
-    @State private var hovering = false
+    @State private var rawHovering = false
+    @Environment(\.overlayActive) private var overlayActive
+    private var hovering: Bool { rawHovering && !overlayActive }
     @State private var openHovering = false
 
     private var active: ProjectKey? { model.openSessions.activeProjectKey }
@@ -423,7 +430,7 @@ private struct ProjectSwitcher: View {
         // Horizontal only: full .fixedSize() would also collapse the height
         // back to the text's ideal, defeating the full-band hover/click area.
         .fixedSize(horizontal: true, vertical: false)
-        .onHover { hovering = $0 }
+        .onHover { rawHovering = $0 }
         .help("Switch project (⌘P)")
         .popover(isPresented: $presented, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 1) {
@@ -553,8 +560,11 @@ private struct TabChip: View {
     @ObservedObject var tab: SessionTab
     /// True while this chip rides the drag gesture (set by the row).
     var dragged = false
-    @State private var hovering = false
-    @State private var closeHovering = false
+    @State private var rawHovering = false
+    @State private var rawCloseHovering = false
+    @Environment(\.overlayActive) private var overlayActive
+    private var hovering: Bool { rawHovering && !overlayActive }
+    private var closeHovering: Bool { rawCloseHovering && !overlayActive }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var editing = false
     @State private var draft = ""
@@ -674,7 +684,7 @@ private struct TabChip: View {
         .frame(maxHeight: .infinity)
         .background { chipBackground }
         .contentShape(Rectangle())
-        .onHover { hovering = $0 }
+        .onHover { rawHovering = $0 }
         // Activate on the FIRST click, not after a double-click timeout: two
         // stacked onTapGestures make SwiftUI hold the single tap back while
         // it waits to rule out a double, and tab switching visibly lags the
@@ -733,7 +743,7 @@ private struct TabChip: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { closeHovering = $0 }
+        .onHover { rawCloseHovering = $0 }
         // On a host the tag says what closing does to the agent there.
         .help(tab.kind == .session && tab.remote != nil
               ? RemoteCopy.closeHostTabHelp(tab.host.rawValue, agent: tab.agent) : "Close tab (⌘W)")
@@ -794,11 +804,13 @@ private struct TabChip: View {
                 Image(systemName: "slash.circle")
                     .tag(TabColorMark?.none)
                     .help("No color")
+                    .accessibilityLabel("No color")
                 ForEach(TabColorMark.allCases) { mark in
                     Image(systemName: "circle.fill")
                         .tint(mark.color)
                         .tag(TabColorMark?.some(mark))
                         .help(mark.label)
+                        .accessibilityLabel(mark.label)
                 }
             }
             .pickerStyle(.palette)
@@ -832,43 +844,41 @@ private struct TabChip: View {
         }
     }
 
-    @ViewBuilder
     private var chipBackground: some View {
-        if dragged {
-            // In hand: an OPAQUE base. Resting chips are near-transparent
-            // washes over the band, so a lifted transparent chip showed its
-            // neighbors sliding through it — read as flicker, not a lift.
-            ZStack {
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(Color(nsColor: .windowBackgroundColor))
-                // Active-strength wash, not heavier: the border and shadow
-                // already say "lifted", and a darker fill dimmed the title.
-                RoundedRectangle(cornerRadius: 6)
-                    .fill((colorMark?.color.opacity(0.20)) ?? Color.primary.opacity(0.08))
-            }
-            .overlay(RoundedRectangle(cornerRadius: 6)
-                .strokeBorder(colorMark?.color.opacity(0.55) ?? Palette.hairline,
-                              lineWidth: 1))
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        let wash: Color = if dragged {
+            // Active-strength wash, not heavier: the border and shadow
+            // already say "lifted", and a darker fill dimmed the title.
+            colorMark.map { Palette.markWash($0.color, selected: true, hovering: false) }
+                ?? Palette.selectionFill
         } else if let mark = colorMark?.color {
-            // Same grammar as uncolored chips: the border belongs to the
-            // ACTIVE state only. A resting mark is a quiet wash of color —
-            // give it a border and every marked tab reads as selected.
-            RoundedRectangle(cornerRadius: 6)
-                .fill(mark.opacity(isActive ? 0.26 : (hovering ? 0.12 : 0.08)))
-                .overlay(RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder(mark.opacity(isActive ? 0.55 : 0), lineWidth: 1))
+            // Adaptive wash so light-mode colored chips never shout louder
+            // than the neutral selection.
+            Palette.markWash(mark, selected: isActive, hovering: hovering)
         } else {
-            // No outline: boundaries come from the ticks between chips, and
-            // the active/hover fills mark the tab itself (browser-tab style).
-            // Lighter than it was: weight and ink now say "active", so the
-            // fill only has to seat the tab, not shout it.
-            RoundedRectangle(cornerRadius: 6)
-                .fill(Color.primary.opacity(
-                    isActive ? 0.09 : (hovering ? 0.05 : 0)))
-                .overlay(RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder(Palette.hairline.opacity(isActive ? 1 : 0),
-                                  lineWidth: 1))
+            // No outline at rest: boundaries come from the ticks between
+            // chips, and active/hover fills seat the tab without shouting.
+            isActive ? Palette.selectionFill : hovering ? Palette.hoverFill : Color.clear
         }
+        let borderColor: Color = if dragged {
+            colorMark?.color.opacity(0.45) ?? Palette.hairline
+        } else if let mark = colorMark?.color {
+            mark.opacity(isActive ? 0.45 : 0)
+        } else {
+            Palette.hairline.opacity(isActive ? 1 : 0)
+        }
+        return ZStack {
+            // Opaque base only while lifted in hand so sliding neighbors never
+            // show through. Kept in the tree at opacity 0 when at rest (instead
+            // of an `if dragged` branch swap) so dropping never triggers a
+            // cross-fading ghost box between the old and new positions.
+            shape
+                .fill(Color(nsColor: .windowBackgroundColor))
+                .opacity(dragged ? 1 : 0)
+            shape
+                .fill(wash)
+        }
+        .overlay(shape.strokeBorder(borderColor, lineWidth: 1))
     }
 }
 

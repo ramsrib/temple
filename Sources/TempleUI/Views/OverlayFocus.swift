@@ -69,6 +69,7 @@ public final class OverlayFocus {
               window.firstResponder == nil || window.firstResponder === window else { return }
         if let field = claimedField, field.window === window {
             hand(window, to: field)
+            Self.suppressFieldEditorPopups(for: field)
         } else {
             hand(window, to: inert)
         }
@@ -143,22 +144,60 @@ public final class OverlayFocus {
     /// reopen. The presentation counts as claimed only once the field's
     /// editor really is the first responder.
     func panelMounted(_ host: NSView, token: Int) {
-        guard token == self.token, panel != nil, claimedToken != token else { return }
+        guard token == self.token, panel != nil else { return }
         currentHost = host
         guard let inert, let window = host.window, window === inert.window,
               let field = Self.firstTextField(in: host) else { return }
+        if claimedToken == token {
+            // Re-apply suppression if the field regained focus after a click or
+            // responder recovery — macOS 27 resets field-editor completion flags.
+            if let editor = field.currentEditor(), window.firstResponder === editor {
+                Self.suppressFieldEditorPopups(for: field)
+            }
+            return
+        }
         // Already in the panel (a click into its field): that is the claim.
         if let holder = window.firstResponder as? NSView, holder.isDescendant(of: host) {
+            Self.suppressFieldEditorPopups(for: field)
             claimed(field, token: token)
             return
         }
         hand(window, to: field)
         if let editor = field.currentEditor(), window.firstResponder === editor {
+            Self.suppressFieldEditorPopups(for: field)
             claimed(field, token: token)
         } else if window.firstResponder !== inert {
             // Refused: the inert responder keeps the keyboard until the next try.
             hand(window, to: inert)
         }
+    }
+
+    static func suppressFieldEditorPopups(for field: NSTextField) {
+        guard let textView = field.currentEditor() as? NSTextView else { return }
+        suppressFieldEditorPopups(textView)
+    }
+
+    static func suppressActiveFieldEditor(in window: NSWindow?) {
+        guard let window else { return }
+        if let textView = window.firstResponder as? NSTextView, textView.isFieldEditor {
+            suppressFieldEditorPopups(textView)
+        }
+        // SwiftUI's `@FocusState` can flip a turn before AppKit seats the
+        // field editor, so check again on the next runloop turn.
+        DispatchQueue.main.async { [weak window] in
+            guard let textView = window?.firstResponder as? NSTextView, textView.isFieldEditor else { return }
+            suppressFieldEditorPopups(textView)
+        }
+    }
+
+    /// Suppresses macOS QuickType/text-completion and substitution popups on
+    /// the active field editor the instant a command/search field takes focus.
+    static func suppressFieldEditorPopups(_ textView: NSTextView) {
+        textView.isAutomaticTextCompletionEnabled = false
+        textView.isAutomaticSpellingCorrectionEnabled = false
+        textView.isContinuousSpellCheckingEnabled = false
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
     }
 
     private func claimed(_ field: NSTextField, token: Int) {

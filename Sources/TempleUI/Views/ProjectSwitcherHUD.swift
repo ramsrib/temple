@@ -54,34 +54,41 @@ struct ProjectSwitcherHUD: View {
         let rowWidth = CGFloat(projects.count) * Self.tileWidth
             + CGFloat(max(projects.count - 1, 0)) * Self.tileSpacing
         let visibleWidth = Self.visibleWidth(row: rowWidth, room: maxWidth - 2 * Self.padding)
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal) {
-                HStack(spacing: Self.tileSpacing) {
-                    ForEach(projects, id: \.self) { path in
-                        tile(path, selected: path == model.projectSwitcherKeySelection, hostLine: anyRemote)
-                            .id(path)
+        VStack(spacing: 10) {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal) {
+                    HStack(spacing: Self.tileSpacing) {
+                        ForEach(projects, id: \.self) { path in
+                            tile(path, selected: path == model.projectSwitcherKeySelection, hostLine: anyRemote)
+                                .id(path)
+                        }
                     }
                 }
+                .frame(width: visibleWidth)
+                .scrollDisabled(rowWidth <= visibleWidth)
+                .scrollIndicators(.never)
+                // Again whenever what is on screen changes, not only the
+                // selection: a narrower window or a project closing under the
+                // panel otherwise left the selection off the edge.
+                .onAppear { reveal(proxy, projects: projects, width: visibleWidth, fits: rowWidth <= visibleWidth) }
+                .onChange(of: model.projectSwitcherKeySelection) {
+                    reveal(proxy, projects: projects, width: visibleWidth, fits: rowWidth <= visibleWidth)
+                }
+                .onChange(of: visibleWidth) {
+                    reveal(proxy, projects: projects, width: visibleWidth, fits: rowWidth <= visibleWidth)
+                }
+                .onChange(of: projects) {
+                    reveal(proxy, projects: projects, width: visibleWidth, fits: rowWidth <= visibleWidth)
+                }
             }
-            .frame(width: visibleWidth)
-            .scrollDisabled(rowWidth <= visibleWidth)
-            .scrollIndicators(.never)
-            // Again whenever what is on screen changes, not only the
-            // selection: a narrower window or a project closing under the
-            // panel otherwise left the selection off the edge.
-            .onAppear { reveal(proxy, projects: projects, width: visibleWidth, fits: rowWidth <= visibleWidth) }
-            .onChange(of: model.projectSwitcherKeySelection) {
-                reveal(proxy, projects: projects, width: visibleWidth, fits: rowWidth <= visibleWidth)
-            }
-            .onChange(of: visibleWidth) {
-                reveal(proxy, projects: projects, width: visibleWidth, fits: rowWidth <= visibleWidth)
-            }
-            .onChange(of: projects) {
-                reveal(proxy, projects: projects, width: visibleWidth, fits: rowWidth <= visibleWidth)
-            }
+            Text(model.switcherArmedByCommand ? "Release ⌘ to switch" : "Press Return to switch")
+                .font(.system(size: 12))
+                .foregroundStyle(.tertiary)
         }
-        .padding(Self.padding)
-        .panelChrome(cornerRadius: 20)
+        .padding(.horizontal, Self.padding)
+        .padding(.top, Self.padding)
+        .padding(.bottom, 12)
+        .panelChrome()
         .fixedSize()
     }
 

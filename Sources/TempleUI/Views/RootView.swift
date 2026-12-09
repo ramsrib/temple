@@ -22,7 +22,7 @@ public struct RootView: View {
             // See OverlayActiveKey: hover fills below a panel must stand down
             // (an environment value, unlike allowsHitTesting, doesn't make
             // SwiftUI rewrap the split view and break its titlebar inset).
-            .environment(\.overlayActive, overlayPresented)
+            .environment(\.overlayActive, model.overlayPresented)
             // The project control belongs at the FAR end of the title bar, not
             // among the tabs: the tabs are the sessions inside this project, so a
             // project control sitting among them reads as one of them.
@@ -233,15 +233,6 @@ public struct RootView: View {
         return model.openSessions.workingIsUncertain(tab) || model.openSessions.chipMayBeRunning(tab)
             ? RemoteCopy.mayStillBeWorking(tab.host.rawValue, agent: tab.agent)
             : RemoteCopy.stillWorking(tab.host.rawValue, agent: tab.agent)
-    }
-
-    /// Any floating panel (⌘K / ⌘N / ⌘P / ⌘/) currently over the window.
-    private var overlayPresented: Bool {
-        model.commandPalettePresented
-            || model.newSessionPickerPresented
-            || model.projectSwitcherPresented
-            || model.tabSwitcherPresented
-            || model.shortcutsPresented
     }
 
     private var pendingCloseBinding: Binding<Bool> {
@@ -759,7 +750,7 @@ struct KeyCatcher: NSViewRepresentable {
             case "T":
                 model.openSessions.reopenLastClosedTab(); return true
             case "t":
-                if model.openSessions.newSessionDefaultAgent() == nil { model.openSessions.showHome() }
+                model.newSessionDefaultAgentFromShortcut()
                 return true
             case "w":
                 model.openSessions.requestCloseActiveTab(); return true

@@ -173,6 +173,36 @@ quirk). If those tests fail, the band has a dead spot: look before calling
 it noise. `TEMPLE_DEBUG_TITLEBAR=1` logs every band double-click (category
 `titlebar`): what it hit, AppKit's own verdict, and what was done.
 
+## macOS TextField popups — prevent the native AutoFill/suggestion dropdown flash
+
+Focusing a SwiftUI `TextField` on macOS 15/26/27 can briefly flash a native
+system suggestion/AutoFill dropdown over the field (seen live on Add Host and
+`⌘K`). This has regressed repeatedly and **cannot be caught by
+`TEMPLE_SNAPSHOT_DIR`**: macOS AutoFill renders in an out-of-process window
+(`AutoFillViewService`), so in-process window captures never show it.
+
+- **Suspected AutoFill placeholder heuristics.** When a field has no explicit
+  `textContentType`, macOS AutoFill is suspected of scanning placeholder text
+  for personal-data words (`address`, `email`, `username`, `password`, `phone`)
+  and popping a suggestion list on focus (Add Host's `"user@address"` →
+  `"user@host"` in commit `53ea47b`; not directly reproducible in snapshots).
+  Avoid those personal-data words in non-AutoFill placeholders.
+- **Field-editor completions and Writing Tools.** Apply `.plainCommandField()`
+  (`Theme.swift` — `.textFieldStyle(.plain)`, `.autocorrectionDisabled(true)`,
+  and `.disableWritingToolsIfAvailable()`, i.e. `writingToolsBehavior(.disabled)`
+  on macOS 15+) on every command, picker, search, find, and settings field.
+- **Re-disable completions on the `NSTextView` field editor on every focus.**
+  Measured on macOS 27.2.1: AppKit resets `isAutomaticTextCompletionEnabled`
+  when a field loses and regains focus, so a one-shot pass per presentation is
+  not enough. `OverlayFocus.suppressFieldEditorPopups(_:)` /
+  `suppressActiveFieldEditor(in:)` runs on programmatic focus, responder
+  recovery (`reseat`), `FieldFocus.claim`, and `.onChange(of: focused)` for
+  command/search/find fields (note: this configures the window's shared field
+  editor for the active edit session).
+- **Check live in `make demo`.** Whenever you add a `TextField` or rewrite its
+  placeholder, open it live in `make demo` and press the shortcut (`⌘K`, `⌘N`,
+  sheet open) to verify no system dropdown flashes.
+
 ## The keyboard is shared with the agents — global shortcuts are ⌘ chords and ⌃⇥
 
 Claude Code and Codex are keyboard-driven TUIs in Temple's terminal, and

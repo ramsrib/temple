@@ -17,6 +17,7 @@ struct SessionRow: View {
     @State private var confirmingStop = false
     @State private var rawHovering = false
     @Environment(\.overlayActive) private var overlayActive
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Mouse tracking fires by rect through a floating panel (⌘K etc.);
     /// never render a hover that happens under one.
     private var hovering: Bool { rawHovering && !overlayActive }
@@ -42,12 +43,15 @@ struct SessionRow: View {
                 // sidebar works the same way). Full strength only where the
                 // session is open or under the pointer, so open tabs stand out.
                 if let agent = session.agent {
-                    AgentBadge(agent: agent, size: 13)
-                        // An open row's mark is always at full strength: faded for
-                        // a missing transcript, it made an open row read as closed
-                        // (owner, 2026-11-16). Closed rows step back, a missing
-                        // transcript further.
-                        .opacity(openTab != nil || hovering ? 1 : transcriptMissing ? 0.3 : 0.45)
+                    if let tab = openTab {
+                        ObservingTab(tab) { tab in
+                            WorkingMark(agent: agent, size: 13, working: tab.agentReportsWorking)
+                                .grayscale(tab.activity.isExited ? 1 : 0)
+                        }
+                    } else {
+                        AgentBadge(agent: agent, size: 13)
+                            .opacity(hovering ? 1 : transcriptMissing ? 0.35 : 0.6)
+                    }
                 }
                 Text(model.displayTitle(session))
                     // Medium on the highlighted row — the same "you are here"
@@ -83,9 +87,16 @@ struct SessionRow: View {
                 // tab's dot (running/idle/attention/exited), or for a closed
                 // session how long ago it was last active, so yesterday's
                 // reads apart from last month's.
-                if let activity {
-                    ActivityDot(state: activity)
-                        .help(activity.openTabHelp)
+                if let tab = openTab {
+                    ObservingTab(tab) { tab in
+                        let moving = WorkingMark.moves(working: tab.agentReportsWorking, reduceMotion: reduceMotion)
+                        if !moving || tab.activity == .needsAttention {
+                            ActivityDot(state: tab.activity)
+                                .help(tab.activity.openTabHelp)
+                        }
+                    }
+                    // Reserved so starting/stopping WorkingMark never shifts title truncation.
+                    .frame(minWidth: 10, alignment: .trailing)
                 } else {
                     Text(RelativeTime.compact(from: session.sortDate))
                         .font(.system(size: 11).monospacedDigit())
@@ -97,20 +108,14 @@ struct SessionRow: View {
             // full height so hover and selection read as one soft shape.
             .padding(.horizontal, 10)
             .frame(maxHeight: .infinity)
-            // Item C: selection stays distinct; hover adds a subtle fill. The
-            // hairline seat matches the active tab chip — one selection
-            // language across the strip and the rail.
-            // Only the highlighted row gets a fill at rest. Open tabs used to
-            // sit on a faint surface too, and in dark mode four open sessions
-            // read as four selections; their full-strength title and activity
-            // dot already say "open".
+            // Borderless inset fill matching PanelRowFill and History rows.
+            // Only the highlighted row gets a fill at rest; open tabs carry
+            // full-strength ink, medium weight, and their live mark/dot.
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(isHighlighted ? Palette.selectionFill
                           : hovering ? Palette.hoverFill
-                          : Color.clear)
-                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(Palette.hairline.opacity(isHighlighted ? 1 : 0))))
+                          : Color.clear))
             // The pill fades in and out rather than snapping: hover across a
             // dense list should feel like light passing over it.
             .animation(.easeOut(duration: 0.12), value: hovering)
@@ -141,7 +146,8 @@ struct SessionRow: View {
         }
         .alert(stopQuestion.title,
                isPresented: $confirmingStop) {
-            // Cancel is the default; Stop ends the agent.
+            // Cancel is the default; Stop ends the agent (keep .destructive so
+            // macOS guarantees Return never stops a working remote agent).
             Button("Stop", role: .destructive) {
                 model.openSessions.remoteTabs.stopSession(sessionID: session.sessionID, host: session.host)
             }
@@ -243,11 +249,13 @@ struct SessionRow: View {
             Image(systemName: "slash.circle")
                 .tag(TabColorMark?.none)
                 .help("No color")
+                .accessibilityLabel("No color")
             ForEach(TabColorMark.allCases) { mark in
                 Image(systemName: "circle.fill")
                     .tint(mark.color)
                     .tag(TabColorMark?.some(mark))
                     .help(mark.label)
+                    .accessibilityLabel(mark.label)
             }
         }
         .pickerStyle(.palette)

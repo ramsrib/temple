@@ -75,4 +75,34 @@ final class NewSessionPickerTests: XCTestCase {
         XCTAssertFalse(model.newSessionPickerPresented)
         XCTAssertTrue(model.historyActive)
     }
+
+    func testCanStartSessionRefusesRemovedHostForPickerTargets() {
+        let removedHost = HostID(rawValue: "removed-box")
+        let remoteRow = Session(state: SessionState(id: "r1", pinned: false, archived: false, customName: nil, color: nil,
+                                                    generatedTitle: nil, lastOpenedAt: Date(timeIntervalSince1970: 50),
+                                                    joinedVia: .opened, joinedAt: Date(timeIntervalSince1970: 50),
+                                                    agent: .claude, host: removedHost, directory: "/remote/app"))
+        let localRow = Fixture.row("l1", project: "/work/local", updated: 20)
+        let model = makeModel([remoteRow, localRow])
+
+        XCTAssertFalse(model.canStartSession(on: removedHost), "unregistered host is refused")
+        XCTAssertTrue(model.canStartSession(on: .local), "this Mac stays launchable")
+        let launchable = model.projectPickerResults("").filter { model.canStartSession(on: $0.key.host) }
+        XCTAssertEqual(launchable.map(\.path), ["/work/local"])
+
+        // When the selected project or remote host disappears while the picker
+        // is open, identity-based validation consumes Return rather than
+        // launching a replacement project or falling back to Choose folder.
+        let remoteKey = ProjectKey(host: removedHost, path: "/remote/app")
+        let localKey = ProjectKey(host: .local, path: "/work/local")
+        let before: [PickerTarget] = [.project(remoteKey), .project(localKey), .chooseFolder, .remoteFolder(removedHost)]
+        let after: [PickerTarget] = [.project(localKey), .chooseFolder]
+        XCTAssertEqual(NewSessionPickerView.validatedSelection(.project(remoteKey), in: before), .project(remoteKey))
+        XCTAssertNil(NewSessionPickerView.validatedSelection(.project(remoteKey), in: after),
+                     "dropping the highlighted remote project must not launch the replacement at index 0")
+        XCTAssertNil(NewSessionPickerView.validatedSelection(.remoteFolder(removedHost), in: after),
+                     "dropping a remote host row must not fall back to Choose folder")
+        XCTAssertEqual(NewSessionPickerView.steppedSelection(from: .project(remoteKey), delta: 1, in: after),
+                       .project(localKey), "arrow key recovers cleanly onto the live list")
+    }
 }

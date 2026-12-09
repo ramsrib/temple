@@ -828,9 +828,9 @@ public final class AppModel: ObservableObject {
     /// shrank under you lands on the wrong project (or silently on none).
     @Published public var projectSwitcherKeySelection: ProjectKey?
     /// True when ⌘ was down as the switcher opened. Only then does releasing ⌘
-    /// commit — otherwise opening it from the home page (mouse, no ⌘ held) would
+    /// commit — otherwise opening it from the menu (mouse, no ⌘ held) would
     /// be committed by the next unrelated modifier press.
-    private var switcherArmedByCommand = false
+    @Published public private(set) var switcherArmedByCommand = false
 
     // ⌃⇥ tab switcher (TabSwitcherHUD) — the same gesture one level down:
     // hold ⌃, tap ⇥ to walk the most-recently-visited tabs, release to land.
@@ -855,6 +855,13 @@ public final class AppModel: ObservableObject {
     public var panelPresented: Bool {
         commandPalettePresented
             || newSessionPickerPresented || shortcutsPresented
+    }
+
+    /// True while any floating panel or switcher (⌘K / ⌘N / ⌘P / ⌃⇥ / ⌘/)
+    /// covers the window: shared between RootView and the titlebar accessory's
+    /// separate NSHostingView roots so hover never bleeds through.
+    public var overlayPresented: Bool {
+        panelPresented || projectSwitcherPresented || tabSwitcherPresented
     }
 
     /// The History tab is on screen: ⌘F, ⌘R, ⌘A, arrows and Esc are its.
@@ -2485,20 +2492,62 @@ public final class AppModel: ObservableObject {
     /// second on this Mac.
     public var alternateAgent: Agent { keyedAgents(on: .local).alternate }
 
-    /// What the menu bar's ⌘T and ⌥⌘T items start in the active project.
-    public var commandAgents: (primary: Agent, alternate: Agent) {
-        keyedAgents(on: openSessions.activeProjectKey?.host ?? .local)
+    /// Whether a new session may be launched on `host`: its launcher is
+    /// registered and tmux (for a remote host) has not been proven unusable.
+    public func canStartSession(on host: HostID) -> Bool {
+        hostRegistry.entry(for: host) != nil && openSessions.canStartOnHost(host)
     }
 
-    /// ⌥⌘T — ⌘T with the other agent: a new session in the active project.
-    /// With no active project there is nowhere to start, so it asks where,
-    /// with the picker ⌥⌘N opens (⌘T shows the launcher instead, which only
-    /// starts the default agent).
+    /// The project ⌘T / ⌥⌘T target: the active project when a session project
+    /// is active, else on Home the launcher's default project if its host can
+    /// start a session. Never falls back while Settings or History is active.
+    public var shortcutProjectKey: ProjectKey? {
+        if let active = openSessions.activeProjectKey { return active }
+        guard openSessions.activeTab == nil, let home = launcherDefaultProjectKey,
+              canStartSession(on: home.host) else { return nil }
+        return home
+    }
+
+    /// What the menu bar's ⌘T and ⌥⌘T items start in the target project.
+    public var commandAgents: (primary: Agent, alternate: Agent) {
+        keyedAgents(on: shortcutProjectKey?.host ?? .local)
+    }
+
+    /// ⌘T — new default-agent session in the active project, or on Home in
+    /// Home's default project. If an active project's host refuses launches
+    /// (removed host or unusable tmux), keeps the active tab selected without
+    /// creating a failed tab.
+    public func newSessionDefaultAgentFromShortcut() {
+        if let active = openSessions.activeProjectKey {
+            guard canStartSession(on: active.host) else {
+                TempleUILog.launch.notice("new session refused on \(active.host.rawValue, privacy: .public): host unavailable")
+                return
+            }
+            _ = openSessions.newSessionDefaultAgent(project: active)
+            return
+        }
+        guard openSessions.activeTab == nil, let home = shortcutProjectKey else {
+            openSessions.showHome()
+            return
+        }
+        _ = openSessions.newSessionDefaultAgent(project: home)
+    }
+
+    /// ⌥⌘T — ⌘T with the other agent: same target resolution and host gate as
+    /// ⌘T. With no target project, asks where with the ⌥⌘N picker.
     public func newSessionAlternateAgent() {
-        guard let project = openSessions.activeProjectKey else {
+        if let active = openSessions.activeProjectKey {
+            guard canStartSession(on: active.host) else {
+                TempleUILog.launch.notice("alternate new session refused on \(active.host.rawValue, privacy: .public): host unavailable")
+                return
+            }
+            openSessions.newSession(agent: keyedAgents(on: active.host).alternate, project: active)
+            return
+        }
+        guard openSessions.activeTab == nil, let home = shortcutProjectKey else {
             return toggleNewSessionPicker(alternateAgent: true)
         }
-        openSessions.newSession(agent: keyedAgents(on: project.host).alternate, project: project)
+        openSessions.newSession(agent: keyedAgents(on: home.host).alternate, project: home)
     }
 
     /// ⌘N — pick a project, start a new session in it with the default agent.

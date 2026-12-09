@@ -26,9 +26,7 @@ public struct TempleCommands: Commands {
             // Both agents by name: a bare "New Session" beside "New Codex
             // Session" left the default to be inferred (cold read).
             Button("New \(model.commandAgents.primary.displayName) Session") {
-                if model.openSessions.newSessionDefaultAgent() == nil {
-                    model.openSessions.showHome()
-                }
+                model.newSessionDefaultAgentFromShortcut()
             }
             .keyboardShortcut("t")
 
@@ -57,6 +55,9 @@ public struct TempleCommands: Commands {
 
         // File: Close Tab replaces the window Close/Save group.
         CommandGroup(replacing: .saveItem) {
+            if let tab = model.openSessions.activeTab, tab.kind == .session {
+                RestartMenuItem(openSessions: model.openSessions, tab: tab)
+            }
             // A tab on a host: Detach, above Close Tab, no shortcut.
             if let tab = model.openSessions.activeTab, tab.kind == .session, tab.remote != nil {
                 Button(RemoteCopy.detachMenuItem(tab.host.rawValue)) { model.openSessions.remoteTabs.detach(tab.id) }
@@ -199,5 +200,20 @@ public struct TempleCommands: Commands {
 
     private var settingsActive: Bool {
         model.openSessions.activeTab?.kind == .settings
+    }
+}
+
+/// Observes `tab` directly so File ▸ Restart updates the moment the agent's
+/// live process, session id, or remote phase changes.
+private struct RestartMenuItem: View {
+    let openSessions: OpenSessionsModel
+    @ObservedObject var tab: SessionTab
+
+    var body: some View {
+        if openSessions.canRestart(tab) {
+            Button(RestartCopy.menuItem(tab.agent)) {
+                openSessions.requestRestart(tabID: tab.id)
+            }
+        }
     }
 }

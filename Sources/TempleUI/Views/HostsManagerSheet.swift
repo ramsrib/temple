@@ -6,7 +6,7 @@ import TempleCore
 /// Temple reaches, in the shape of macOS's Internet Accounts. The list is on
 /// the left, each host with a status dot; the selected host's details and
 /// actions are on the right; + and − sit under the list. Opened by Manage
-/// Hosts… in Settings, the Project menu, and a host project's context menu.
+/// Hosts… in Settings, the Temple app menu, and a host project's context menu.
 ///
 /// A sheet, not a window of its own: Temple is single-window, and closing
 /// its window is quitting (AGENTS.md, "Quitting"). A second window would
@@ -37,6 +37,7 @@ struct HostsManagerSheet: View {
     /// The selected host's running sessions, once asked for: filled in
     /// place, never on selection alone (a host may ask for a passphrase).
     @State private var sessions: RemoteSessionsSheetModel?
+    @FocusState private var listFocused: Bool
 
     /// Round 3: the 680×400 sheet was crowded. It fits Temple's narrowest
     /// window (900 × 600).
@@ -80,6 +81,8 @@ struct HostsManagerSheet: View {
             if model.hostsManagerStartsAdding {
                 model.hostsManagerStartsAdding = false
                 addHost = AddHostSheetModel(hosts: hosts)
+            } else {
+                listFocused = true
             }
             // Dev-only (TEMPLE_SNAPSHOT_DIR + TEMPLE_SNAPSHOT_PRESENT=hosts-add):
             // Add host over the manager, for its field's first moments.
@@ -119,18 +122,30 @@ struct HostsManagerSheet: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 20)
                 .padding(.bottom, 6)
-            ScrollView {
-                VStack(spacing: 1) {
-                    ForEach(records) { record in
-                        HostListRow(record: record, status: hosts.status(for: record.name),
-                                    selected: record.name == selected?.name) {
-                            selection = record.name
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 1) {
+                        ForEach(records) { record in
+                            HostListRow(record: record, status: hosts.status(for: record.name),
+                                        selected: record.name == selected?.name) {
+                                selection = record.name
+                                listFocused = true
+                            }
+                            .id(record.name)
                         }
                     }
+                    .padding(8)
                 }
-                .padding(8)
+                .thinScrollers()
+                .focusable()
+                .focusEffectDisabled()
+                .focused($listFocused)
+                .onKeyPress(.downArrow) { moveSelection(by: 1) ? .handled : .ignored }
+                .onKeyPress(.upArrow) { moveSelection(by: -1) ? .handled : .ignored }
+                .onChange(of: selected?.name) { _, name in
+                    if let name { proxy.scrollTo(name, anchor: .center) }
+                }
             }
-            .thinScrollers()
             Divider()
             HStack(spacing: 0) {
                 Button { addHost = AddHostSheetModel(hosts: hosts) } label: {
@@ -320,7 +335,7 @@ struct HostsManagerSheet: View {
                 .remoteSheet(model)
             }
         Color.clear
-            .sheet(item: $test) { test in
+            .sheet(item: $test, onDismiss: { listFocused = true }) { test in
                 ConnectionTestSheet(test: test, surfaceFactory: model.surfaceFactory,
                                     appearance: model.currentAppearance(),
                                     onTestAgain: { startTest(test.record.name) },
@@ -332,7 +347,7 @@ struct HostsManagerSheet: View {
         // root presents it otherwise): one request, `remoteSessionsSheet`,
         // so the model's checks on which sheet is current still hold.
         Color.clear
-            .sheet(item: $model.remoteSessionsSheet) { request in
+            .sheet(item: $model.remoteSessionsSheet, onDismiss: { listFocused = true }) { request in
                 RemoteSessionsSheet(sheet: model.sessionsSheetModel(request))
                     .environmentObject(model)
                     .remoteSheet(model)
@@ -380,15 +395,37 @@ struct HostsManagerSheet: View {
     }
 
     private func openPendingForm() {
-        guard let request = formAfterAddHost else { return }
+        guard let request = formAfterAddHost else {
+            listFocused = true
+            return
+        }
         formAfterAddHost = nil
         form = request
     }
 
     private func openPendingTest() {
-        guard let name = testAfterForm else { return }
+        guard let name = testAfterForm else {
+            listFocused = true
+            return
+        }
         testAfterForm = nil
         startTest(name)
+    }
+
+    /// Walks `names` by `delta` from `current`, returning the next selection
+    /// or `nil` when the list is empty.
+    static func steppedSelection(in names: [String], from current: String?, delta: Int) -> String? {
+        guard !names.isEmpty else { return nil }
+        guard let current, let index = names.firstIndex(of: current) else { return names.first }
+        return names[max(0, min(names.count - 1, index + delta))]
+    }
+
+    private func moveSelection(by delta: Int) -> Bool {
+        guard let next = Self.steppedSelection(in: records.map(\.name), from: selected?.name, delta: delta) else {
+            return false
+        }
+        selection = next
+        return true
     }
 }
 
@@ -399,6 +436,7 @@ private struct HostListRow: View {
     let status: HostStatus
     let selected: Bool
     let select: () -> Void
+    @State private var hovering = false
 
     var body: some View {
         Button(action: select) {
@@ -419,10 +457,12 @@ private struct HostListRow: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
-            .background(selected ? Palette.selectionFill : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+            .background(selected ? Palette.selectionFill : hovering ? Palette.hoverFill : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { hovering = $0 }
     }
 
 }

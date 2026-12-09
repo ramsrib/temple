@@ -163,6 +163,25 @@ struct TitlebarTabStripInstaller: NSViewRepresentable {
     }
 }
 
+/// Bridges `AppModel.overlayPresented` into the titlebar accessory's separate
+/// `NSHostingView` roots so `\.overlayActive` suppresses titlebar hover fills
+/// whenever a floating panel or switcher covers the window.
+private struct StripOverlayBridge<Content: View>: View {
+    @ObservedObject var model: AppModel
+    let content: Content
+
+    init(model: AppModel, @ViewBuilder content: () -> Content) {
+        self.model = model
+        self.content = content()
+    }
+
+    var body: some View {
+        content
+            .environmentObject(model)
+            .environment(\.overlayActive, model.overlayPresented)
+    }
+}
+
 /// The accessory view: [pinned project switcher][ clipped, manually scrolled
 /// chips ][pinned `+`]. Points not over strip content hit-test to the window
 /// content under the band, so the band keeps window-drag there (see
@@ -405,24 +424,29 @@ final class TabStripContainerView: NSView {
 
     init(model: AppModel) {
         pinnedHost = StripHostingView(rootView: AnyView(
-            TabStripPinnedCluster().environmentObject(model)))
+            StripOverlayBridge(model: model) { TabStripPinnedCluster() }))
         trailingHost = StripHostingView(rootView: AnyView(
-            TabStripTrailingCluster().environmentObject(model)))
+            StripOverlayBridge(model: model) { TabStripTrailingCluster() }))
         chipsHost = StripHostingView(rootView: AnyView(EmptyView()))
         leftCue = StripHostingView(rootView: AnyView(EmptyView()))
         rightCue = StripHostingView(rootView: AnyView(EmptyView()))
         super.init(frame: NSRect(x: 0, y: 0, width: 1, height: 38))
         chipsHost.rootView = AnyView(
-            TabStripChipsRow(
-                reveal: { [weak self] rect in self?.reveal(rect) },
-                framesChanged: { [weak self] rects, project in
-                    self?.reportFrames(rects, project: project)
-                })
-            .environmentObject(model))
+            StripOverlayBridge(model: model) {
+                TabStripChipsRow(
+                    reveal: { [weak self] rect in self?.reveal(rect) },
+                    framesChanged: { [weak self] rects, project in
+                        self?.reportFrames(rects, project: project)
+                    })
+            })
         leftCue.rootView = AnyView(
-            StripOverflowCue(edge: .leading) { [weak self] in self?.step(.left) })
+            StripOverlayBridge(model: model) {
+                StripOverflowCue(edge: .leading) { [weak self] in self?.step(.left) }
+            })
         rightCue.rootView = AnyView(
-            StripOverflowCue(edge: .trailing) { [weak self] in self?.step(.right) })
+            StripOverlayBridge(model: model) {
+                StripOverflowCue(edge: .trailing) { [weak self] in self?.step(.right) }
+            })
 
         for host in [pinnedHost, chipsHost, trailingHost, leftCue, rightCue] {
             host.translatesAutoresizingMaskIntoConstraints = false

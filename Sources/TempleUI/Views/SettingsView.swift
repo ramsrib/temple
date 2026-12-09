@@ -32,9 +32,9 @@ struct SettingsView: View {
     /// nil until measured (`PageWidthMemory`).
     @State private var width: CGFloat? = PageWidthMemory.last
 
-    static let labelColumn: CGFloat = 168
+    static let labelColumn: CGFloat = 148
     static let formWidth: CGFloat = 720
-    static let fieldWidth: CGFloat = 420
+    static let fieldWidth: CGFloat = 520
 
     private enum Anchor: Hashable {
         case top
@@ -116,32 +116,47 @@ struct SettingsView: View {
         }
     }
 
-    /// "Checked 2 min ago · Check again ⌘R", or the scheduled retry while one
-    /// is pending, so a verdict that changes by itself is seen to.
+    /// "Checked 2 min ago" + a compact "Check again ⌘R" button, or the
+    /// scheduled retry while one is pending, so a verdict that changes by
+    /// itself is seen to.
     private var checkedLine: some View {
         TimelineView(.periodic(from: .now, by: toolchain.nextRetryAt == nil ? 30 : 1)) { context in
-            HStack(spacing: 4) {
+            HStack(spacing: 8) {
                 if toolchain.isDetecting {
-                    ProgressView().controlSize(.mini)
-                    Text("Checking…")
+                    // On initial launch the header's subtitle already reads
+                    // "Checking agents…"; show the trailing spinner only during
+                    // a manual re-check when a summary is already on screen.
+                    if toolchain.summary() != nil {
+                        HStack(spacing: 5) {
+                            ProgressView().controlSize(.mini)
+                            Text("Checking…")
+                        }
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    }
                 } else {
                     if let last = toolchain.lastChecked {
                         Text("Checked \(PageChrome.relative(last, now: context.date))")
-                        Text("·")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
                     }
                     if let next = toolchain.nextRetryAt {
                         Text("Checking again in \(max(1, Int(next.timeIntervalSince(context.date).rounded(.up))))s")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
                     } else {
-                        Button("Check again") { toolchain.detect() }
-                            .buttonStyle(.plain)
-                            .fontWeight(.semibold)
-                            .foregroundStyle(.primary)
-                        Text("⌘R").foregroundStyle(.tertiary)
+                        Button { toolchain.detect() } label: {
+                            HStack(spacing: 5) {
+                                Text("Check again")
+                                Text("⌘R")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                        .buttonStyle(.templeCompact)
                     }
                 }
             }
-            .font(.system(size: 11))
-            .foregroundStyle(.secondary)
             .lineLimit(1)
         }
     }
@@ -155,7 +170,7 @@ struct SettingsView: View {
 
     private var agentsSection: some View {
         section {
-            SectionRule("Agents")
+            SettingsSectionHeader("Agents")
         } rows: {
             row("Default agent") {
                 FlatSegmentedPicker(label: "Default agent",
@@ -163,7 +178,7 @@ struct SettingsView: View {
                                                        set: { settings.defaultAgent = $0 }),
                                     options: Agent.allCases, optionTitle: { $0.displayName },
                                     width: Self.agentSegmentWidth * CGFloat(Agent.allCases.count))
-                hint("Started by ⌘T, ⌘N, folder launches and recent projects.")
+                hint("Used for ⌘T, ⌘N, and ⌘O.")
             }
             divider
             row("Second agent") {
@@ -173,7 +188,7 @@ struct SettingsView: View {
                                     options: Agent.allCases.filter { $0 != settings.defaultAgent },
                                     optionTitle: { $0.displayName },
                                     width: Self.agentSegmentWidth * CGFloat(Agent.allCases.count - 1))
-                hint("Started by ⌥⌘T and ⌥⌘N.")
+                hint("Used for ⌥⌘T and ⌥⌘N.")
             }
         }
     }
@@ -187,15 +202,10 @@ struct SettingsView: View {
     private func agentSection(_ agent: Agent) -> some View {
         let overridden = !settings.overridePath(for: agent).isEmpty
         return section {
-            SectionRule(agent.displayName) { AgentBadge(agent: agent, size: 12) }
+            SettingsSectionHeader(agent.displayName) { AgentBadge(agent: agent, size: 13) }
         } rows: {
             row("Command") { commandControl(agent) }
-                .background(alignment: .center) {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Palette.selectionFill)
-                        .padding(.horizontal, -10)
-                        .opacity(washed == agent ? 1 : 0)
-                }
+                .background(Palette.selectionFill.opacity(washed == agent ? 1 : 0))
             divider
             row("Detected", note: overridden ? "Not used while a command is set." : nil) {
                 detected(agent)
@@ -216,7 +226,7 @@ struct SettingsView: View {
         textField(field, label: "\(agent.displayName) command", placeholder: placeholder, monospaced: true,
                   clearable: true)
             .accessibilityHint("Empty uses \(placeholder)")
-            .frame(maxWidth: Self.fieldWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
         if drafts.isEdited(field) {
             // The model's own rule made visible: a verdict belongs to the path
@@ -309,10 +319,16 @@ struct SettingsView: View {
                         .help(version)
                 }
                 Spacer(minLength: 8)
-                Text(status(of: install, chosen: chosen))
-                    .font(.system(size: 11, weight: chosen ? .medium : .regular))
-                    .foregroundStyle(chosen ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
-                    .lineLimit(1)
+                // Only label which binary won when there is more than one
+                // install to disambiguate (or a failure was skipped).
+                if resolution.installs.count > 1 || !install.isUsable {
+                    Text(status(of: install, chosen: chosen))
+                        .font(.system(size: 11, weight: chosen ? .medium : .regular))
+                        .foregroundStyle(chosen ? AnyShapeStyle(.secondary)
+                                                : install.isUsable ? AnyShapeStyle(.tertiary)
+                                                                   : AnyShapeStyle(Color.orange))
+                        .lineLimit(1)
+                }
             }
             if let failure = install.failure {
                 VStack(alignment: .leading, spacing: 3) {
@@ -347,7 +363,7 @@ struct SettingsView: View {
     private func argumentsControl(_ agent: Agent) -> some View {
         let field = SettingsField.arguments(agent)
         textField(field, label: "\(agent.displayName) arguments", placeholder: "", monospaced: true)
-            .frame(maxWidth: Self.fieldWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
         if drafts.isEdited(field) {
             // A complaint is keyed to the exact arguments it was about, so a
@@ -380,7 +396,7 @@ struct SettingsView: View {
 
     private var appearanceSection: some View {
         section {
-            SectionRule("Appearance")
+            SettingsSectionHeader("Appearance")
         } rows: {
             row("Theme") {
                 FlatSegmentedPicker(label: "Theme",
@@ -398,22 +414,27 @@ struct SettingsView: View {
         HStack(spacing: 8) {
             textField(.fontFamily, label: "Terminal font family", placeholder: "JetBrains Mono (built in)",
                       monospaced: false)
-                .frame(maxWidth: 240, alignment: .leading)
+                .frame(maxWidth: 260, alignment: .leading)
             textField(.fontSize, label: "Terminal font size", placeholder: String(Int(SettingsStore.shippedFontSize)),
                       monospaced: false, centered: true)
                 .frame(width: 44)
                 // Up/down arrows step the size like the chevrons.
                 .onKeyPress(.upArrow) { stepFontSize(by: 1); return .handled }
                 .onKeyPress(.downArrow) { stepFontSize(by: -1); return .handled }
+            // Compact bordered stepper sitting right next to the number it
+            // steps, matching the field's 28pt height and flat chrome.
+            VStack(spacing: 0) {
+                FontSizeChevron(systemName: "chevron.up", help: "Larger") { stepFontSize(by: 1) }
+                Rectangle().fill(Palette.hairline).frame(height: 0.75)
+                FontSizeChevron(systemName: "chevron.down", help: "Smaller") { stepFontSize(by: -1) }
+            }
+            .frame(width: 22, height: 28)
+            .background(Palette.controlFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Palette.hairline, lineWidth: 0.75))
             Text("pt")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
-            // Two bare chevrons, not a Stepper: the native one was the only
-            // bezeled control on a flat page. Applies per click, in 1pt steps.
-            VStack(spacing: 0) {
-                FontSizeChevron(systemName: "chevron.up", help: "Larger") { stepFontSize(by: 1) }
-                FontSizeChevron(systemName: "chevron.down", help: "Smaller") { stepFontSize(by: -1) }
-            }
         }
         if drafts.isEdited(.fontFamily) || drafts.isEdited(.fontSize) {
             quiet("Press Return to apply")
@@ -470,7 +491,7 @@ struct SettingsView: View {
         return HStack(spacing: 6) {
             TextField("", text: binding, prompt: answersPlaceholder(field) ? nil : Text(placeholder))
                 .accessibilityLabel(label)
-                .textFieldStyle(.plain)
+                .plainCommandField()
                 .multilineTextAlignment(centered ? .center : .leading)
                 // A Command field's placeholder is the detected path, an
                 // answer rather than a hint, so it reads at secondary. A
@@ -556,12 +577,18 @@ struct SettingsView: View {
                                                  @ViewBuilder rows: () -> Rows) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             rule()
-            rows()
+            VStack(alignment: .leading, spacing: 0) {
+                rows()
+            }
+            .background(Palette.surfaceFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Palette.hairline, lineWidth: 1))
         }
-        .padding(.top, 26)
+        .padding(.top, 22)
     }
 
-    /// One row: a 168pt label column, then the control column.
+    /// One row inside a grouped Settings card: a 148pt label column, then the
+    /// control column.
     private func row<Control: View>(_ label: String, note: String? = nil,
                                     @ViewBuilder control: () -> Control) -> some View {
         HStack(alignment: .top, spacing: 16) {
@@ -584,6 +611,7 @@ struct SettingsView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .padding(.horizontal, 16)
         .padding(.vertical, 12)
     }
 
@@ -591,6 +619,7 @@ struct SettingsView: View {
         Rectangle()
             .fill(Palette.hairline)
             .frame(height: 1)
+            .padding(.horizontal, 16)
     }
 
     private func hint(_ text: String, top: CGFloat = 6) -> some View {
@@ -647,9 +676,8 @@ struct SettingsView: View {
 
     private func linkButton(_ title: String, action: @escaping () -> Void) -> some View {
         Button(title, action: action)
-            .buttonStyle(.plain)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(.primary)
+            .buttonStyle(.neutralLink)
+            .font(.system(size: 11))
     }
 
     static func tilde(_ path: String) -> String {
@@ -667,9 +695,8 @@ struct ShowOutputLink: View {
 
     var body: some View {
         Button("Show output") { presented.toggle() }
-            .buttonStyle(.plain)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(.primary)
+            .buttonStyle(.neutralLink)
+            .font(.system(size: 11))
             .popover(isPresented: $presented, arrowEdge: .bottom) {
                 OutputPopover(title: title, output: output)
                     .popoverTheme()
@@ -700,7 +727,7 @@ private struct OutputPopover: View {
                 }
                 Spacer(minLength: 8)
                 Button("Copy") { copyToPasteboard(output) }
-                    .controlSize(.small)
+                    .buttonStyle(.templeCompact)
             }
             ScrollView {
                 Text(output)
@@ -715,23 +742,55 @@ private struct OutputPopover: View {
     }
 }
 
-/// One of the font size's stacked chevrons: 9pt, tertiary, secondary on hover.
+/// Quiet uppercase label sitting directly above a grouped Settings card.
+struct SettingsSectionHeader<Leading: View>: View {
+    let title: String
+    let leading: Leading
+
+    init(_ title: String) where Leading == EmptyView {
+        self.title = title
+        self.leading = EmptyView()
+    }
+
+    init(_ title: String, @ViewBuilder leading: () -> Leading) {
+        self.title = title
+        self.leading = leading()
+    }
+
+    var body: some View {
+        HStack(spacing: 7) {
+            leading
+            Text(title.uppercased())
+                .font(.system(size: 11, weight: .semibold))
+                .tracking(0.8)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.leading, 4)
+        .padding(.bottom, 8)
+    }
+}
+
+/// One half of the font size's bordered stepper pill: 8.5pt chevron with a
+/// subtle hover fill.
 private struct FontSizeChevron: View {
     let systemName: String
     let help: String
     let action: () -> Void
-    @State private var hovering = false
+    @State private var rawHovering = false
+    @Environment(\.overlayActive) private var overlayActive
+    private var hovering: Bool { rawHovering && !overlayActive }
 
     var body: some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(hovering ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
-                .frame(width: 16, height: 12)
+                .font(.system(size: 8.5, weight: .semibold))
+                .foregroundStyle(hovering ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(hovering ? Palette.hoverFill : Color.clear)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hovering = $0 }
+        .onHover { rawHovering = $0 }
         .help(help)
         // `.help` is a tooltip, not a name.
         .accessibilityLabel(help)

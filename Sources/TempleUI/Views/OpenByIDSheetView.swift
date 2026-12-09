@@ -24,7 +24,7 @@ struct OpenByIDSheetView: View {
                     .focused($focus, equals: .id)
                     .onSubmit { sheet.confirm() }
                     .templeFieldChrome(focused: focus == .id)
-                RemoteHint("Any Claude Code or Codex session. Temple finds which agent it is and the folder it ran in.")
+                RemoteHint("Any \(Agent.allCases.map(\.displayName).formatted(.list(type: .or))) session. Temple finds which agent it is and the folder it ran in.")
             }
             // With no host connected there is only this Mac: nothing to choose.
             if sheet.showsHost {
@@ -41,14 +41,11 @@ struct OpenByIDSheetView: View {
             }
             if sheet.showsAgent {
                 RemoteFormRow(label: "Agent") {
-                    Picker("", selection: $sheet.agent) {
-                        ForEach(sheet.agentChoices, id: \.self) { agent in
-                            Text(agent.displayName).tag(Agent?.some(agent))
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(maxWidth: 260, alignment: .leading)
+                    FlatSegmentedPicker(label: "Agent",
+                                        selection: $sheet.agent,
+                                        options: sheet.agentChoices.map(Optional.some),
+                                        optionTitle: { $0?.displayName ?? "" },
+                                        width: min(320, CGFloat(sheet.agentChoices.count) * 100))
                     RemoteHint("\(Agent.sharedIDSentence(sheet.agentChoices, host: hostName)) Choose which to open.")
                 }
             }
@@ -82,8 +79,10 @@ struct OpenByIDSheetView: View {
                 Spacer()
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
+                    .buttonStyle(.temple)
                 Button("Open") { sheet.confirm() }
                     .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.templePrimary)
                     .disabled(!sheet.canOpen)
             }
             .padding(.top, 8)

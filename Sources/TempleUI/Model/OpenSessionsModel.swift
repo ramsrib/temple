@@ -1267,7 +1267,7 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     }
 
     /// This Mac's tabs whose agent is ending to start again in place.
-    var restartingTabIDs: Set<SessionTab.ID> = []
+    @Published var restartingTabIDs: Set<SessionTab.ID> = []
 
     /// Tabs opened from the running-sessions list to restart a run on a
     /// host: each restarts once attached, to that run, within

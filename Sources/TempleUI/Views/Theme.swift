@@ -105,9 +105,10 @@ enum Palette {
 
     /// A closed session's title in the sidebar: a clear step below the open
     /// sessions' primary, so open reads as open without a box around them
-    /// (round 3; 0.82 was too faint a step to read). About 4.6:1 on the
-    /// light rail and 6:1 on the dark one.
-    static let closedRowText = mono(light: 0, 0.5, dark: 1, 0.48)
+    /// (round 3; 0.82 was too faint a step to read). Slightly lifted from
+    /// 0.50/0.48 (~4.6:1 / ~6:1) to 0.54/0.58 for better dark-mode scanning
+    /// while keeping open rows clearly dominant.
+    static let closedRowText = mono(light: 0, 0.54, dark: 1, 0.58)
 
     /// Floating-panel surface (⌘K palette, ⌘P switcher, ⌘/ shortcuts).
     /// Opaque window background: the translucent material read as a muddy
@@ -131,12 +132,13 @@ extension EnvironmentValues {
 }
 
 extension View {
-    /// Chrome shared by every floating panel (⌘K / ⌘P / ⌘/), so they all
-    /// match the app: opaque surface, hairline edge, one soft shadow.
-    func panelChrome(cornerRadius: CGFloat = 12) -> some View {
+    /// Chrome shared by every floating panel (⌘K / ⌘N / ⌃⇥ / ⌘P / ⌘/), so
+    /// they all match the app: opaque surface, hairline edge, one soft shadow,
+    /// continuous corners.
+    func panelChrome(cornerRadius: CGFloat = 14) -> some View {
         background(Palette.panelBackground,
-                   in: RoundedRectangle(cornerRadius: cornerRadius))
-            .overlay(RoundedRectangle(cornerRadius: cornerRadius)
+                   in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .strokeBorder(Palette.hairline))
             .shadow(color: .black.opacity(0.22), radius: 28, y: 10)
     }
@@ -179,33 +181,39 @@ struct TemplePrimaryButtonStyle: ButtonStyle {
     }
 }
 
-/// Every other button in a Temple sheet: the neutral control fill, a step
-/// deeper under the pointer.
+/// Every other button in a Temple sheet or inline bar: the neutral control
+/// fill, a step deeper under the pointer. `compact` fits inline terminal bands
+/// and popovers without falling back to AppKit's bezeled `.bordered` buttons.
 struct TempleButtonStyle: ButtonStyle {
+    var compact = false
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
-        StyledLabel(configuration: configuration, isEnabled: isEnabled)
+        StyledLabel(configuration: configuration, isEnabled: isEnabled, compact: compact)
     }
 
     private struct StyledLabel: View {
         let configuration: Configuration
         let isEnabled: Bool
-        @State private var hovering = false
+        let compact: Bool
+        @State private var rawHovering = false
+        @Environment(\.overlayActive) private var overlayActive
+        private var hovering: Bool { rawHovering && !overlayActive }
 
         var body: some View {
+            let radius: CGFloat = compact ? 6 : 7
             configuration.label
-                .font(.system(size: 13))
+                .font(.system(size: compact ? 12 : 13))
                 .foregroundStyle(isEnabled ? Color.primary : Color.secondary)
-                .padding(.horizontal, 12)
-                .frame(minHeight: 28)
-                .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .padding(.horizontal, compact ? 9 : 12)
+                .frame(minHeight: compact ? 22 : 28)
+                .background(RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .fill(Palette.controlFill)
-                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
                         .fill(hovering && isEnabled ? Palette.hoverFill : .clear)))
                 .opacity(configuration.isPressed ? 0.7 : 1)
-                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .onHover { hovering = $0 }
+                .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+                .onHover { rawHovering = $0 }
         }
     }
 }
@@ -216,6 +224,7 @@ extension ButtonStyle where Self == TemplePrimaryButtonStyle {
 
 extension ButtonStyle where Self == TempleButtonStyle {
     static var temple: TempleButtonStyle { TempleButtonStyle() }
+    static var templeCompact: TempleButtonStyle { TempleButtonStyle(compact: true) }
 }
 
 // MARK: - Panel rows
@@ -246,5 +255,53 @@ struct PanelRowFill: ViewModifier {
 extension View {
     func panelRow(selected: Bool, hovering: Bool, mark: Color? = nil) -> some View {
         modifier(PanelRowFill(selected: selected, hovering: hovering, mark: mark))
+    }
+
+    /// Plain text field styled for search, filter and command prompts:
+    /// disables autocorrection and macOS 15+ Writing Tools so native
+    /// completion/AutoFill popups don't flash over the UI when the field
+    /// takes focus. See AGENTS.md ("macOS TextField popups").
+    func plainCommandField() -> some View {
+        textFieldStyle(.plain)
+            .autocorrectionDisabled(true)
+            .disableWritingToolsIfAvailable()
+    }
+
+    /// Suppresses macOS 15+ Writing Tools / AutoFill suggestion popups on
+    /// command/search fields where they flash over the panel on focus.
+    @ViewBuilder
+    func disableWritingToolsIfAvailable() -> some View {
+        if #available(macOS 15, *) {
+            writingToolsBehavior(.disabled)
+        } else {
+            self
+        }
+    }
+}
+
+/// Suppresses pointer hover in floating lists (⌘K, ⌘N) while the keyboard is
+/// driving selection, and re-enables it only on intentional pointer motion
+/// (>3pt from the point where keyboard navigation took over). Storing the
+/// pointer anchor outside `@Published` guarantees mouse movement never triggers
+/// panel body rerenders or search reranking.
+@MainActor
+final class PointerHoverGate: ObservableObject {
+    @Published private(set) var enabled = false
+    private var anchor: CGPoint?
+
+    func suppress() {
+        anchor = nil
+        if enabled { enabled = false }
+    }
+
+    func pointerMoved(to point: CGPoint) {
+        guard !enabled else { return }
+        guard let anchor else {
+            self.anchor = point
+            return
+        }
+        if hypot(point.x - anchor.x, point.y - anchor.y) > 3 {
+            enabled = true
+        }
     }
 }

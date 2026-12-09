@@ -53,7 +53,6 @@ struct FileCopyNote: View {
         }
         .frame(maxWidth: 360, alignment: .leading)
         Button(RemoteCopy.copyFailedDismiss, action: dismiss)
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(.templeCompact)
     }
 }

@@ -58,7 +58,8 @@ struct RemoteSessionsList: View {
         }
         .alert(confirmingStop.map { stopQuestion($0).title } ?? "",
                isPresented: Binding(get: { confirmingStop != nil }, set: { if !$0 { confirmingStop = nil } })) {
-            // Cancel is the default; Stop ends the agent.
+            // Cancel is the default; Stop ends the agent (keep .destructive so
+            // macOS guarantees Return never stops a working remote agent).
             Button("Stop", role: .destructive) {
                 if let session = confirmingStop { sheet.stop(session) }
                 confirmingStop = nil
@@ -308,15 +309,19 @@ struct RemoteFolderSheet: View {
             HStack(spacing: 8) {
                 if case .unreachable = sheet.check {
                     Button("Test connection") { test = sheet.testConnection() }
+                        .buttonStyle(.temple)
                     Button(RemoteCopy.startWithoutChecking) { sheet.startAnyway() }
+                        .buttonStyle(.temple)
                         .help(RemoteCopy.startWithoutCheckingHelp)
                         .disabled(tmuxProblem != nil)
                 }
                 Spacer()
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
+                    .buttonStyle(.temple)
                 Button("Start") { sheet.confirm() }
                     .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.templePrimary)
                     .disabled(sheet.trimmedPath.isEmpty || sheet.check == .checking || tmuxProblem != nil)
             }
             .padding(.top, 8)

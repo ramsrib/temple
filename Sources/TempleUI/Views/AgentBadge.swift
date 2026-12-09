@@ -69,20 +69,50 @@ extension Agent {
 extension AgentIcon {
     private static var menuCache: [Agent: NSImage] = [:]
 
-    /// Menu-item sized copy of the mark. `NSMenu` draws an item's image at the
+    /// Menu-item sized raster of the mark. `NSMenu` draws an item's image at the
     /// `NSImage`'s own `size` and ignores the SwiftUI frame modifiers that
-    /// `AgentBadge` relies on, and the bundled marks arrive at their 24pt
-    /// viewBox — a head taller than the menu's text.
+    /// `AgentBadge` relies on, and the bundled SVGs keep a 24pt `_NSSVGImageRep`
+    /// even when `NSImage.size` is set to 14pt. Drawing once into a 2x bitmap
+    /// locks both the logical size (14pt) and crisp Retina pixels, while
+    /// preserving `isTemplate` for Codex.
     ///
     /// One size, cached by agent alone: a `side` parameter over a cache keyed
     /// without it would hand the second caller the first one's size.
     @MainActor
     static func menuImage(for agent: Agent) -> NSImage? {
         if let cached = menuCache[agent] { return cached }
-        guard let copy = image(for: agent)?.copy() as? NSImage else { return nil }
-        copy.size = NSSize(width: 14, height: 14)
-        copy.isTemplate = agent.markIsTemplate
-        menuCache[agent] = copy
-        return copy
+        guard let source = image(for: agent) else { return nil }
+        let side: CGFloat = 14
+        let pixels = Int(side) * 2
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pixels,
+            pixelsHigh: pixels,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else { return nil }
+        rep.size = NSSize(width: side, height: side)
+        NSGraphicsContext.saveGraphicsState()
+        if let context = NSGraphicsContext(bitmapImageRep: rep) {
+            context.imageInterpolation = .high
+            NSGraphicsContext.current = context
+            source.draw(
+                in: NSRect(x: 0, y: 0, width: side, height: side),
+                from: .zero,
+                operation: .sourceOver,
+                fraction: 1
+            )
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        let out = NSImage(size: NSSize(width: side, height: side))
+        out.addRepresentation(rep)
+        out.isTemplate = agent.markIsTemplate
+        menuCache[agent] = out
+        return out
     }
 }

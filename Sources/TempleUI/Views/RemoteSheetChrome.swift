@@ -70,12 +70,18 @@ struct RemoteFormRow<Content: View>: View {
 
 extension View {
     /// Settings' field chrome (`SettingsView.textField`): 28pt high on the
-    /// control fill, radius 7, and a graphite ring while focused.
+    /// control fill, radius 7, subtle resting hairline border (so fields stand
+    /// out inside `surfaceFill` cards), and a graphite ring while focused.
     func templeFieldChrome(focused: Bool, leading: CGFloat = 9, trailing: CGFloat = 8) -> some View {
         padding(.leading, leading)
             .padding(.trailing, trailing)
             .frame(height: 28)
             .background(Palette.controlFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(Palette.hairline, lineWidth: 0.75)
+                    .opacity(focused ? 0 : 1)
+            }
             .overlay {
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .strokeBorder(Palette.accent.opacity(0.5), lineWidth: 2)

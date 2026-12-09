@@ -117,6 +117,22 @@ struct WorkingFrame: View {
     }
 }
 
+/// Redraws its content when the tab changes: rows in the sidebar, ⌘K and
+/// ⌃⇥ are built from AppModel, which does not republish a tab's live
+/// activity or programStatus, so observing the tab keeps WorkingMark and its
+/// dot live without redrawing the whole list.
+struct ObservingTab<Content: View>: View {
+    @ObservedObject var tab: SessionTab
+    @ViewBuilder let content: (SessionTab) -> Content
+
+    init(_ tab: SessionTab, @ViewBuilder content: @escaping (SessionTab) -> Content) {
+        self.tab = tab
+        self.content = content
+    }
+
+    var body: some View { content(tab) }
+}
+
 /// Whether the hosting window is on screen at all (not fully covered, not
 /// minimized), kept current from AppKit's occlusion notifications.
 private struct WindowVisibilityReader: NSViewRepresentable {

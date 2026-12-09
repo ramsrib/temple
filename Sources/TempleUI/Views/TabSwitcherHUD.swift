@@ -66,7 +66,7 @@ struct TabSwitcherHUD: View {
         .padding(.top, 8)
         .padding(.bottom, 10)
         .frame(width: Self.width)
-        .panelChrome(cornerRadius: 16)
+        .panelChrome()
     }
 
     /// One line: what the tab is (badge, title) first, where it lives
@@ -94,6 +94,16 @@ struct TabSwitcherHUD: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            // "this tab" sits before the project name so every row's project
+            // name stays anchored at the same trailing column with no blank
+            // gutter on non-current rows.
+            if isCurrent {
+                Text("this tab")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
             if tab.kind == .session {
                 HStack(spacing: 4) {
                     Text(tab.projectKey.name)
@@ -107,22 +117,16 @@ struct TabSwitcherHUD: View {
                 .truncationMode(.middle)
                 .frame(maxWidth: 200, alignment: .trailing)
             }
-            // The state column: the tab you are leaving says so; an agent
-            // working (or waiting on you) in a tab you are NOT looking at is
-            // the whole reason to glance at this panel.
             ObservingTab(tab) { tab in
-                if isCurrent {
-                    Text("this tab")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.tertiary)
-                } else if tab.activity == .needsAttention
-                            || tab.activity == .running
-                            && !WorkingMark.moves(working: tab.agentReportsWorking, reduceMotion: reduceMotion) {
+                if !isCurrent,
+                   tab.activity == .needsAttention
+                    || (tab.activity == .running
+                        && !WorkingMark.moves(working: tab.agentReportsWorking, reduceMotion: reduceMotion)) {
                     // A moving mark already says running (ADR-056).
                     ActivityDot(state: tab.activity, size: 8)
                 }
             }
-            .frame(minWidth: 12, alignment: .trailing)
+            .frame(width: 10, alignment: .trailing)
         }
         .padding(.horizontal, 14)
         .frame(height: Self.rowHeight)
@@ -133,19 +137,4 @@ struct TabSwitcherHUD: View {
             model.commitTabSwitcher()
         }
     }
-}
-
-/// Redraws its content when the tab changes: the switcher's rows are built
-/// from the model, which does not republish a tab's state, so a tab that
-/// starts or stops working while ⌃ is held would otherwise keep its old look.
-private struct ObservingTab<Content: View>: View {
-    @ObservedObject var tab: SessionTab
-    @ViewBuilder let content: (SessionTab) -> Content
-
-    init(_ tab: SessionTab, @ViewBuilder content: @escaping (SessionTab) -> Content) {
-        self.tab = tab
-        self.content = content
-    }
-
-    var body: some View { content(tab) }
 }

@@ -194,7 +194,7 @@ private struct SessionTerminalView: View {
         }
     }
 
-    /// Yes and No for one candidate, as small bordered buttons right after
+    /// Yes and No for one candidate, as compact Temple buttons right after
     /// its question; a spinner while its yes is written.
     @ViewBuilder
     private func answers(to suggestion: RemoteSuggestion, _ remote: RemoteTabState) -> some View {
@@ -207,8 +207,7 @@ private struct SessionTerminalView: View {
                 Button(RemoteCopy.suggestionNo) { model.openSessions.remoteTabs.decline(suggestion, in: tab) }
                     .disabled(remote.confirming != nil)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(.templeCompact)
         }
     }
 
@@ -232,8 +231,7 @@ private struct SessionTerminalView: View {
                         .foregroundStyle(.secondary)
                 } else if remote.identityRefused || note == RemoteCopy.couldNotTell(tab.agent) || note == RemoteCopy.noOtherCandidate(tab.agent) {
                     Button(RemoteCopy.tryAgain) { model.openSessions.remoteTabs.retryIdentity(tab) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .buttonStyle(.templeCompact)
                     if let result = remote.retryResult {
                         Text(result)
                             .font(.system(size: 11))
@@ -290,8 +288,7 @@ private struct SessionTerminalView: View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             if let candidate { answers(to: candidate, remote) }
             Button(RemoteCopy.startNewHere) { model.openSessions.remoteTabs.startNewPending(tab) }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(.templeCompact)
                 .disabled(remote.confirming != nil)
             Spacer(minLength: 8)
             // No row yet: removed, never archived; Codex has already ended.
@@ -344,8 +341,8 @@ private struct SessionTerminalView: View {
         }
     }
 
-    /// Every remote band: the answers right after the sentence, as small
-    /// bordered buttons; only a dismiss-type action (Discard, Cancel) at the
+    /// Every remote band: the answers right after the sentence, as compact
+    /// Temple buttons; only a dismiss-type action (Discard, Cancel) at the
     /// trailing edge. One icon per meaning: a question (the session's
     /// state or identity unknown), a connection, a failure.
     @ViewBuilder
@@ -457,8 +454,8 @@ private struct SessionTerminalView: View {
         .background(Palette.surfaceFill)
     }
 
-    /// A remote band: the sentence, its answers right after it (small
-    /// bordered buttons), and dismiss-type actions alone at the trailing
+    /// A remote band: the sentence, its answers right after it (compact
+    /// Temple buttons), and dismiss-type actions alone at the trailing
     /// edge (links).
     /// `stillRunning`: the sentence says the agent may still be running
     /// there, orange as every such line is.
@@ -474,8 +471,7 @@ private struct SessionTerminalView: View {
                 .foregroundStyle(stillRunning ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.primary))
                 .textSelection(.enabled)
             HStack(spacing: 6) { answers() }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(.templeCompact)
             Spacer(minLength: 8)
             HStack(spacing: 12) { dismiss() }
                 .buttonStyle(.neutralLink)
@@ -578,21 +574,20 @@ private struct SessionTerminalView: View {
             Spacer(minLength: 8)
             if !argv.isEmpty, !blameCommand, !showsFailedCommand {
                 Button("Show Command") { showsFailedCommand = true }
-                    .buttonStyle(.link)
+                    .buttonStyle(.neutralLink)
                     .font(.system(size: 12))
             }
             if !tab.host.isLocal, preparationError == RemoteCopy.notSetUp(tab.host.rawValue) {
                 // A tab on a host Temple doesn't have: Settings, at Hosts.
                 Button(RemoteCopy.openSettings) { model.openSessions.openSettingsAtHosts() }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .buttonStyle(.templeCompact)
             } else if blameCommand && preparationError == nil {
                 Button("Settings") { model.openSessions.openSettings(focusing: tab.agent) }
-                    .buttonStyle(.link)
+                    .buttonStyle(.neutralLink)
                     .font(.system(size: 12))
             } else if tab.offersArchiveForMissingTranscript {
                 Button("Archive") { model.closeAndArchive(tab, undoManager: undoManager) }
-                    .buttonStyle(.link)
+                    .buttonStyle(.neutralLink)
                     .font(.system(size: 12))
             } else if tab.launchPreparationError == OpenSessionsModel.unknownDirectoryMessage, let key = tab.sessionKey {
                 HStack(spacing: 12) {
@@ -601,7 +596,7 @@ private struct SessionTerminalView: View {
                     }
                     Button("Show in History") { model.showInHistory(key) }
                 }
-                .buttonStyle(.link)
+                .buttonStyle(.neutralLink)
                 .font(.system(size: 12))
             }
         }
@@ -664,11 +659,13 @@ private struct RemoteConfirmationSheet: View {
                 Spacer()
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
+                    .buttonStyle(.temple)
                 Button(confirmation == .resumeAnyway ? "Resume anyway" : "Start a new session") {
                     dismiss()
                     action()
                 }
                 .keyboardShortcut(.defaultAction)
+                .buttonStyle(.templePrimary)
             }
         }
         .padding(20)

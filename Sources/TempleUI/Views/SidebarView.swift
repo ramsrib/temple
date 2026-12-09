@@ -180,9 +180,12 @@ struct SidebarView: View {
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.secondary)
             TextField("Search", text: $model.searchText)
-                .textFieldStyle(.plain)
+                .plainCommandField()
                 .font(.system(size: 13))
                 .focused($searchFocused)
+                .onChange(of: searchFocused) { _, isFocused in
+                    if isFocused { OverlayFocus.suppressActiveFieldEditor(in: NSApp.keyWindow) }
+                }
                 .onExitCommand { closeSearch() }
             Button(action: closeSearch) {
                 Image(systemName: "xmark.circle.fill")
@@ -230,12 +233,27 @@ struct SidebarView: View {
                     // ONE displayProjects pass per body: every access refilters and
                     // resorts all sessions, and this body re-runs on every publish.
                     let allProjects = model.displayProjects
+                    let openFilterActive = model.sidebarOptions.openOnly
+                        && model.searchText.trimmingCharacters(in: .whitespaces).isEmpty
                     if allProjects.isEmpty && !model.isLoading {
-                        Text(model.searchText.isEmpty ? "No sessions yet" : "No matches")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                        if openFilterActive {
+                            HStack(spacing: 6) {
+                                Text("No open sessions")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                                Button("Show closed") { model.setSidebarOpenOnly(false) }
+                                    .buttonStyle(.neutralLink)
+                                    .font(.system(size: 12))
+                            }
                             .padding(.horizontal, 6)
-                            .padding(.vertical, 4)
+                            .padding(.vertical, 6)
+                        } else {
+                            Text(model.searchText.isEmpty ? "No sessions yet" : "No matches")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 4)
+                        }
                     }
                     // One block per machine when grouped by machine, else one:
                     // each lists its shown projects, then, expanded, the ones
@@ -355,12 +373,10 @@ struct SidebarView: View {
         // Sep 22 redesign put them on the left: the footer's left edge sits
         // under the project headers and reads as part of the list, and the
         // meters are status, not content — they belong with the gear.
-        HStack {
+        HStack(spacing: 4) {
             Spacer()
             UsageMeterView(usage: model.usage)
-            FooterGearMenu(model: model)
-                .frame(width: 22, height: 22)
-                .help("Settings and more")
+            FooterGearButton(model: model)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
@@ -400,17 +416,16 @@ private struct AutoArchiveNoticeBar: View {
                 }
                 .buttonStyle(.plain)
                 .help("Dismiss")
+                .accessibilityLabel("Dismiss notice")
             }
             HStack(spacing: 12) {
                 Spacer(minLength: 0)
-                Button(action: view) {
-                    Text("View").font(.system(size: 11.5, weight: .semibold))
-                }
-                .buttonStyle(.plain)
-                Button(action: undo) {
-                    Text("Undo").font(.system(size: 11.5, weight: .semibold))
-                }
-                .buttonStyle(.plain)
+                Button("View", action: view)
+                    .buttonStyle(.neutralLink)
+                    .font(.system(size: 11.5))
+                Button("Undo", action: undo)
+                    .buttonStyle(.neutralLink)
+                    .font(.system(size: 11.5))
             }
         }
         .padding(.horizontal, 10)
@@ -448,17 +463,18 @@ private struct RemoteNoticeBar: View {
                 }
                 .buttonStyle(.plain)
                 .help("Dismiss")
+                .accessibilityLabel("Dismiss notice")
             }
             if let showTitle {
                 HStack(spacing: 12) {
                     Spacer(minLength: 0)
                     Button(action: show) {
                         Text(showTitle)
-                            .font(.system(size: 11.5, weight: .semibold))
+                            .font(.system(size: 11.5))
                             .lineLimit(2)
                             .multilineTextAlignment(.trailing)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.neutralLink)
                 }
             }
         }
@@ -476,6 +492,9 @@ private struct RemoteNoticeBar: View {
 private struct UsageMeterView: View {
     @ObservedObject var usage: UsageMeterModel
     @State private var showingCard = false
+    @State private var rawHovering = false
+    @Environment(\.overlayActive) private var overlayActive
+    private var hovering: Bool { rawHovering && !overlayActive }
 
     var body: some View {
         let headlines: [(agent: Agent, pct: Int)] = [
@@ -489,23 +508,33 @@ private struct UsageMeterView: View {
         // not be able to fix. What went wrong is in the card, opened on
         // purpose, and in the usage log file (UsageLog) for later.
         if !headlines.isEmpty {
-            HStack(spacing: 5) {
-                ForEach(Array(headlines.enumerated()), id: \.element.agent) { index, headline in
-                    if index > 0 {
-                        Text("·").font(.system(size: 10)).foregroundStyle(.tertiary)
-                    }
-                    HStack(spacing: 3) {
-                        AgentBadge(agent: headline.agent, size: 10)
-                        percent(headline.pct)
-                    }
-                }
-            }
-            .contentShape(Rectangle())
-            .onTapGesture {
+            let spoken = headlines.map { "\($0.agent.displayName) \($0.pct)%" }.joined(separator: ", ")
+            Button {
                 usage.manualRefresh()   // the card should show fresh numbers
                 showingCard = true
+            } label: {
+                HStack(spacing: 5) {
+                    ForEach(Array(headlines.enumerated()), id: \.element.agent) { index, headline in
+                        if index > 0 {
+                            Text("·").font(.system(size: 10)).foregroundStyle(.tertiary)
+                        }
+                        HStack(spacing: 3) {
+                            AgentBadge(agent: headline.agent, size: 10)
+                            percent(headline.pct)
+                        }
+                    }
+                }
+                .padding(.horizontal, 6)
+                .frame(height: 22)
+                .background(hovering || showingCard ? Palette.hoverFill : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .contentShape(Rectangle())
             }
-            .help("Click to view the usage")
+            .buttonStyle(.plain)
+            .onHover { rawHovering = $0 }
+            .help("View subscription usage")
+            .accessibilityLabel("Subscription usage")
+            .accessibilityValue(spoken)
             // Dev-only, the snapshot gate's: TEMPLE_SNAPSHOT_PRESENT=usage-card
             // opens the card once the meter first shows, for a snapshot.
             .onAppear {
@@ -738,12 +767,31 @@ private struct UsageBar: View {
     }
 }
 
+/// Tactile hover pill around the AppKit footer gear button so both footer
+/// controls match in affordance.
+private struct FooterGearButton: View {
+    let model: AppModel
+    @State private var rawHovering = false
+    @Environment(\.overlayActive) private var overlayActive
+    private var hovering: Bool { rawHovering && !overlayActive }
+
+    var body: some View {
+        FooterGearMenu(model: model, onMenuClosed: { rawHovering = false })
+            .frame(width: 22, height: 22)
+            .background(hovering ? Palette.hoverFill : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .onHover { rawHovering = $0 }
+            .help("Settings and more")
+    }
+}
+
 /// The footer gear: an AppKit button so its menu can pop UP-and-left from the
 /// window's bottom corner (SwiftUI's Menu always drops down and happily
 /// escapes the window). Anchoring the popup on its LAST item makes NSMenu
 /// grow upward; the x offset right-aligns the menu with the gear.
 private struct FooterGearMenu: NSViewRepresentable {
     let model: AppModel
+    let onMenuClosed: () -> Void
 
     func makeNSView(context: Context) -> NSButton {
         let button = NSButton()
@@ -758,16 +806,19 @@ private struct FooterGearMenu: NSViewRepresentable {
 
     func updateNSView(_ view: NSButton, context: Context) {
         context.coordinator.model = model
+        context.coordinator.onMenuClosed = onMenuClosed
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(model: model) }
+    func makeCoordinator() -> Coordinator { Coordinator(model: model, onMenuClosed: onMenuClosed) }
 
     @MainActor
     final class Coordinator: NSObject, NSMenuDelegate {
         var model: AppModel
+        var onMenuClosed: () -> Void
 
-        init(model: AppModel) {
+        init(model: AppModel, onMenuClosed: @escaping () -> Void) {
             self.model = model
+            self.onMenuClosed = onMenuClosed
         }
 
         @objc func popUp(_ sender: NSButton) {
@@ -784,6 +835,8 @@ private struct FooterGearMenu: NSViewRepresentable {
             let anchor = NSPoint(x: sender.bounds.maxX - menu.size.width,
                                  y: sender.bounds.minY - 6)
             menu.popUp(positioning: menu.items.last, at: anchor, in: sender)
+            // NSMenu tracking swallows mouse-exit, so reset hover on close.
+            onMenuClosed()
         }
 
         private func item(_ title: String, symbol: String?, key: String,
@@ -833,7 +886,9 @@ private struct ProjectsFoldHeader: View {
     /// First under a machine heading: the small gap a first project takes.
     var underHost = false
     let action: () -> Void
-    @State private var hovering = false
+    @State private var rawHovering = false
+    @Environment(\.overlayActive) private var overlayActive
+    private var hovering: Bool { rawHovering && !overlayActive }
 
     var body: some View {
         Button(action: action) {
@@ -865,7 +920,7 @@ private struct ProjectsFoldHeader: View {
         .buttonStyle(.plain)
         .padding(.horizontal, 4)
         .padding(.top, underHost ? 4 : 12)
-        .onHover { hovering = $0 }
+        .onHover { rawHovering = $0 }
         .animation(.easeOut(duration: 0.12), value: hovering)
         .accessibilityLabel(spoken)
     }
@@ -889,7 +944,9 @@ private struct ProjectDisclosure: View {
     /// (`sidebarFolds`), so the arrow keys skip what a fold hides.
     private var expanded: Bool { !model.sidebarFolds.collapsedProjects.contains(project.key) }
     private func toggleExpanded() { model.sidebarFolds.toggle(project.key, in: \.collapsedProjects) }
-    @State private var headerHovering = false
+    @State private var rawHeaderHovering = false
+    @Environment(\.overlayActive) private var overlayActive
+    private var headerHovering: Bool { rawHeaderHovering && !overlayActive }
 
     private var extra: Int { model.sidebarFolds.extraRows[project.key] ?? 0 }
     private func setExtra(_ value: Int) { model.sidebarFolds.extraRows[project.key] = value == 0 ? nil : value }
@@ -917,6 +974,7 @@ private struct ProjectDisclosure: View {
         model.projectDropSlot?.key == project.key ? model.projectDropSlot?.edge : nil
     }
     @State private var headerHeight: CGFloat = 22
+    @State private var headerWidth: CGFloat = 240
 
     private func hasFooterRow(hidden: Int) -> Bool { hidden > 0 || extra > 0 }
 
@@ -1252,23 +1310,47 @@ private struct ProjectDisclosure: View {
         // Whole row toggles the disclosure (name, icon, empty space) —
         // matching the chevron. The `+` overlay keeps its own action.
         .contentShape(Rectangle())
-        .onHover { headerHovering = $0 }
+        .onContinuousHover { phase in
+            switch phase {
+            case .active: rawHeaderHovering = true
+            case .ended: rawHeaderHovering = false
+            }
+        }
         .onTapGesture { withAnimation(.easeInOut(duration: 0.18)) { toggleExpanded() } }
         .contextMenu { headerContextMenu }
         .overlay(alignment: .topTrailing) {
             // Quiet until the pointer is on the row, like Finder's "Hide".
             // Placed on the heading's line (the gap above it, then the line).
-            NewSessionMenu(project: project.key)
-                .opacity(headerHovering ? 1 : 0)
-                .animation(.easeOut(duration: 0.12), value: headerHovering)
-                .frame(height: topGap + ProjectHeaderTitle.lineHeight, alignment: .trailing)
+            NewSessionMenu(project: project.key) { point, bounds in
+                guard let point else { rawHeaderHovering = false; return }
+                // Reconcile against the full project header rect (the button
+                // sits vertically centered at the header's trailing edge) so
+                // dismissing with Esc while hovering the project name keeps
+                // the `+` visible, while clicking away clears hover cleanly.
+                let headerRect = CGRect(
+                    x: bounds.maxX - headerWidth,
+                    y: bounds.midY - headerHeight / 2,
+                    width: headerWidth,
+                    height: headerHeight
+                )
+                rawHeaderHovering = headerRect.contains(point)
+            }
+            .opacity(headerHovering ? 1 : 0)
+            .animation(.easeOut(duration: 0.12), value: headerHovering)
+            .frame(height: topGap + ProjectHeaderTitle.lineHeight, alignment: .trailing)
         }
         // The header is the drag handle. Dropping on a header lands the
         // dragged project above it; when this project is collapsed, the lower
         // half of the header means below it instead (it has no body to drop on).
         .background(GeometryReader { geo in
-            Color.clear.onAppear { headerHeight = geo.size.height }
-                .onChange(of: geo.size.height) { _, height in headerHeight = height }
+            Color.clear.onAppear {
+                headerWidth = geo.size.width
+                headerHeight = geo.size.height
+            }
+            .onChange(of: geo.size) { _, size in
+                headerWidth = size.width
+                headerHeight = size.height
+            }
         })
         .onDrag {
             model.beginProjectDrag(project.key)
@@ -1494,28 +1576,40 @@ private struct ProjectDropDelegate: DropDelegate {
 }
 
 /// The right-aligned `+` on a project row → an agent picker for THAT project
-/// (UX §New session, per-project entry; rows in `NewSessionMenuItems`). Quiet
-/// until hover; monochrome. Its own click target so it never toggles the
-/// disclosure.
+/// (UX §New session, per-project entry; rows built by `NewSessionMenuBuilder`).
+/// Quiet until hover; monochrome. Its own AppKit click target so it never
+/// toggles the disclosure and its agent marks always render on macOS 26/27.
 private struct NewSessionMenu: View {
     @EnvironmentObject var model: AppModel
     let project: ProjectKey
-    @State private var hovering = false
+    var onMenuClosed: (_ localPointer: NSPoint?, _ buttonBounds: NSRect) -> Void = { _, _ in }
+    @State private var rawHovering = false
+    @Environment(\.overlayActive) private var overlayActive
+    private var hovering: Bool { rawHovering && !overlayActive }
+
+    private static let plusImage: NSImage = {
+        let image = NSImage(systemSymbolName: "plus", accessibilityDescription: "New session")?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold)) ?? NSImage()
+        image.isTemplate = true
+        return image
+    }()
 
     var body: some View {
-        Menu {
-            NewSessionMenuItems(project: project)
-        } label: {
-            Image(systemName: "plus")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(hovering ? Color.primary : Color.secondary)
-                .frame(width: 18, height: 18)
-                .contentShape(Rectangle())
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .onHover { hovering = $0 }
+        NewSessionMenuButton(
+            model: model,
+            project: project,
+            image: Self.plusImage,
+            tint: hovering ? .labelColor : .secondaryLabelColor,
+            circularHitTest: false,
+            trailingAligned: false,
+            accessibilityTitle: "New session in \(project.displayName)",
+            onMenuClosed: { point, bounds in
+                rawHovering = point.map { bounds.contains($0) } ?? false
+                onMenuClosed(point, bounds)
+            }
+        )
+        .frame(width: 18, height: 18)
+        .onHover { rawHovering = $0 }
         .help("New session in \(project.displayName)")
     }
 }
@@ -1625,7 +1719,9 @@ struct SidebarViewOptionsMenu: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
-        Menu {
+        let filterEffective = model.sidebarOptions.openOnly
+            && model.searchText.trimmingCharacters(in: .whitespaces).isEmpty
+        return Menu {
             Picker("Sort Projects By", selection: binding(\.sort, model.setSidebarSort)) {
                 ForEach(SidebarOptions.Sort.allCases, id: \.self) { Text($0.title).tag($0) }
             }
@@ -1645,10 +1741,14 @@ struct SidebarViewOptionsMenu: View {
                     set: { model.setSidebarGrouping($0 ? .machine : .project) }))
             }
         } label: {
-            Image(systemName: "line.3.horizontal.decrease")
+            Image(systemName: filterEffective
+                  ? "line.3.horizontal.decrease.circle.fill"
+                  : "line.3.horizontal.decrease")
         }
         .menuIndicator(.hidden)
-        .help("View options: sort, filter and group the sidebar")
+        .help(filterEffective
+              ? "View options (showing open sessions only)"
+              : "View options: sort, filter and group the sidebar")
     }
 
     private func binding<Value>(_ path: KeyPath<SidebarOptions, Value>,

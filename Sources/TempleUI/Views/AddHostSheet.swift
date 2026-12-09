@@ -296,8 +296,10 @@ struct AddHostSheet: View {
                 Spacer()
                 Button("Cancel") { act { sheet.cancel() } }
                     .keyboardShortcut(.cancelAction)
+                    .buttonStyle(.temple)
                 Button(sheet.defaultActionTitle) { act { sheet.submit() } }
                     .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.templePrimary)
                     .disabled(sheet.trimmedText.isEmpty || sheet.waitingForConfig)
             }
             .padding(.top, 8)

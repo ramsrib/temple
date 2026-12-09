@@ -1,29 +1,71 @@
 import SwiftUI
 import TempleCore
 
+/// Identity of one selectable row in ⌘N, so a host becoming ineligible while
+/// the picker is open never silently shifts Return onto a neighboring project
+/// or falls back to "Choose folder…".
+enum PickerTarget: Hashable {
+    case project(ProjectKey)
+    case chooseFolder
+    case remoteFolder(HostID)
+}
+
 /// ⌘N — pick a project, get a new default-agent session in it. The keyboard
 /// sibling of the sidebar project-header `+`: ⌘T starts a session *here*,
 /// ⌘N starts one *somewhere you name*. Same overlay chrome as ⌘K.
 struct NewSessionPickerView: View {
     @EnvironmentObject var model: AppModel
     @State private var query = ""
-    @State private var selection = 0
+    @State private var selection: PickerTarget?
+    /// Held as `@State` (not `@StateObject`) so flipping `hoverGate.enabled`
+    /// only redraws child rows and never re-sorts picker projects.
+    @State private var hoverGate = PointerHoverGate()
     @FocusState private var fieldFocused: Bool
 
     private var projects: [SessionRowProject] {
         let agent = model.newSessionPickerAgent
         return Array(model.projectPickerResults(query)
-            .filter { model.agents(on: $0.key.host).contains(agent) }.prefix(40))
+            .filter { model.canStartSession(on: $0.key.host) && model.agents(on: $0.key.host).contains(agent) }
+            .prefix(40))
+    }
+
+    static func targets(projects: [SessionRowProject], hosts: [HostID]) -> [PickerTarget] {
+        projects.map { .project($0.key) } + [.chooseFolder] + hosts.map { .remoteFolder($0) }
+    }
+
+    /// Steps selection across `targets`; if the prior selection disappeared
+    /// (e.g. a host became ineligible while open), recovers to the start or
+    /// end depending on direction.
+    static func steppedSelection(from current: PickerTarget?, delta: Int, in targets: [PickerTarget]) -> PickerTarget? {
+        guard !targets.isEmpty else { return nil }
+        guard let current, let index = targets.firstIndex(of: current) else {
+            return delta >= 0 ? targets.first : targets.last
+        }
+        return targets[max(0, min(targets.count - 1, index + delta))]
+    }
+
+    /// Revalidates `selection` against the current live targets before Return
+    /// acts. Returns nil when a previously selected project or host dropped
+    /// out so Return never launches a replacement row or falls back to local
+    /// Choose folder.
+    static func validatedSelection(_ selection: PickerTarget?, in targets: [PickerTarget]) -> PickerTarget? {
+        guard let selection, targets.contains(selection) else { return nil }
+        return selection
     }
 
     var body: some View {
         // One filter pass per render (the palettes' discipline).
         let projects = self.projects
-        let hosts = model.remoteLaunchHosts
+        let hosts = model.remoteLaunchHosts.filter { model.canStartSession(on: $0) }
         // The trailing pseudo-rows: "Choose folder…" is always reachable by
         // keyboard, so a project Temple has never indexed is never mouse-only;
         // below it, "Choose folder on <host>…" per host a session can start on.
-        let rowCount = projects.count + 1 + hosts.count
+        let targets = Self.targets(projects: projects, hosts: hosts)
+        let actionCount = 1 + hosts.count
+        let contentHeight = CGFloat(projects.count) * Self.rowHeight
+            + (projects.isEmpty ? 0 : Self.dividerHeight)
+            + CGFloat(actionCount) * Self.actionRowHeight
+            + 2 * Self.listPadding
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass")
@@ -31,11 +73,19 @@ struct NewSessionPickerView: View {
                     .foregroundStyle(.secondary)
                 TextField("New \(model.newSessionPickerAgent.displayName) session in project…",
                           text: $query)
-                    .textFieldStyle(.plain)
+                    .plainCommandField()
                     .font(.system(size: 20))
                     .focused($fieldFocused)
-                    .onSubmit { open(index: selection, in: projects, hosts: hosts) }
-                    .onChange(of: query) { selection = 0 }
+                    .onChange(of: fieldFocused) { _, isFocused in
+                        if isFocused { OverlayFocus.suppressActiveFieldEditor(in: NSApp.keyWindow) }
+                    }
+                    .onSubmit { open(target: selection, in: targets) }
+                    .onChange(of: query) {
+                        hoverGate.suppress()
+                        let nextProjects = self.projects
+                        let nextHosts = model.remoteLaunchHosts.filter { model.canStartSession(on: $0) }
+                        selection = Self.targets(projects: nextProjects, hosts: nextHosts).first
+                    }
                 if !query.isEmpty {
                     Button {
                         query = ""
@@ -58,25 +108,35 @@ struct NewSessionPickerView: View {
                     // Plain VStack: same stale-highlight LazyVStack trap as the
                     // palette (see CommandPaletteView).
                     VStack(spacing: 0) {
-                        ForEach(Array(projects.enumerated()), id: \.element.key) { idx, project in
-                            ProjectPickerRow(project: project, selected: idx == selection) {
-                                selection = idx
-                                open(index: idx, in: projects, hosts: hosts)
+                        ForEach(projects, id: \.key) { project in
+                            let target = PickerTarget.project(project.key)
+                            ProjectPickerRow(project: project, selected: selection == target,
+                                             hoverGate: hoverGate) {
+                                selection = target
+                                open(target: target, in: targets)
                             }
                             .frame(height: Self.rowHeight)
-                            .id(project.key)
+                            .id(target)
                         }
-                        chooseFolderRow(selected: selection == projects.count)
-                            .frame(height: Self.rowHeight)
-                            .id(Self.chooseFolderID)
-                        ForEach(Array(hosts.enumerated()), id: \.element) { offset, host in
-                            hostFolderRow(host, selected: selection == projects.count + 1 + offset)
-                                .frame(height: Self.rowHeight)
-                                .id("temple.picker.host.\(host.rawValue)")
+                        if !projects.isEmpty {
+                            Divider()
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, Self.dividerVerticalPadding)
+                        }
+                        chooseFolderRow(selected: selection == .chooseFolder, hoverGate: hoverGate)
+                            .frame(height: Self.actionRowHeight)
+                            .id(PickerTarget.chooseFolder)
+                        ForEach(hosts, id: \.self) { host in
+                            let target = PickerTarget.remoteFolder(host)
+                            hostFolderRow(host, selected: selection == target,
+                                          hoverGate: hoverGate)
+                                .frame(height: Self.actionRowHeight)
+                                .id(target)
                         }
                     }
+                    .padding(.vertical, Self.listPadding)
                 }
-                .frame(height: min(CGFloat(rowCount) * Self.rowHeight, 340))
+                .frame(height: min(contentHeight, 360))
                 // No scroller: with "Show scroll bars: Always" (or a mouse attached) it
                 // took a strip at the right edge, and the rows' highlight sat
                 // twice as far from the right side as the left, clipped square
@@ -84,48 +144,64 @@ struct NewSessionPickerView: View {
                 // are below; the keys and the wheel scroll it.
                 .scrollIndicators(.never)
                 .onChange(of: selection) {
-                    let target: AnyHashable
-                    if selection < projects.count { target = AnyHashable(projects[selection].key) }
-                    else if selection == projects.count { target = AnyHashable(Self.chooseFolderID) }
-                    else { target = AnyHashable("temple.picker.host.\(hosts[selection - projects.count - 1].rawValue)") }
-                    proxy.scrollTo(target, anchor: .center)
+                    if let selection, targets.contains(selection) {
+                        proxy.scrollTo(selection, anchor: .center)
+                    }
                 }
             }
         }
         .frame(width: CommandPaletteView.width)   // visual siblings
         .panelChrome()
+        .onAppear {
+            hoverGate.suppress()
+            if selection == nil { selection = targets.first }
+        }
+        .onContinuousHover { phase in
+            if case .active(let point) = phase {
+                hoverGate.pointerMoved(to: point)
+            }
+        }
         // The field takes the keyboard on mount and gives it back when the
         // picker goes (OverlayFocus).
         // ⇧ with an arrow is the field's: it selects text.
         .onKeyPress(.downArrow, phases: [.down, .repeat]) { press in
             if press.modifiers.contains(.shift) { return .ignored }
-            move(1, rowCount: rowCount); return .handled
+            hoverGate.suppress()
+            selection = Self.steppedSelection(from: selection, delta: 1, in: targets)
+            return .handled
         }
         .onKeyPress(.upArrow, phases: [.down, .repeat]) { press in
             if press.modifiers.contains(.shift) { return .ignored }
-            move(-1, rowCount: rowCount); return .handled
+            hoverGate.suppress()
+            selection = Self.steppedSelection(from: selection, delta: -1, in: targets)
+            return .handled
         }
         .onKeyPress(.escape) { model.newSessionPickerPresented = false; return .handled }
     }
 
     private static let rowHeight: CGFloat = 46
-    private static let chooseFolderID = "temple.picker.chooseFolder"
+    /// Tighter height for single-line folder action rows ("Choose folder…") so
+    /// they don't carry dead vertical space around their text.
+    private static let actionRowHeight: CGFloat = 36
+    private static let listPadding: CGFloat = 6
+    private static let dividerVerticalPadding: CGFloat = 5
+    private static let dividerHeight: CGFloat = 1 + 2 * dividerVerticalPadding
 
-    private func chooseFolderRow(selected: Bool) -> some View {
-        PickerRowChrome(selected: selected) {
+    private func chooseFolderRow(selected: Bool, hoverGate: PointerHoverGate) -> some View {
+        PickerRowChrome(selected: selected, hoverGate: hoverGate) {
             HStack(spacing: 10) {
                 Image(systemName: "folder.badge.plus")
                     .font(.system(size: 14))
                     .foregroundStyle(.secondary)
                 Text("Choose folder…")
-                    .font(.system(size: 13))
+                    .font(.system(size: 14, weight: selected ? .medium : .regular))
                 Spacer()
             }
         } action: { chooseFolder() }
     }
 
-    private func hostFolderRow(_ host: HostID, selected: Bool) -> some View {
-        PickerRowChrome(selected: selected) {
+    private func hostFolderRow(_ host: HostID, selected: Bool, hoverGate: PointerHoverGate) -> some View {
+        PickerRowChrome(selected: selected, hoverGate: hoverGate) {
             HStack(spacing: 10) {
                 // As wide as "Choose folder…"'s glyph, so both labels start
                 // at the same x (that row is this Mac's and stays as it was).
@@ -136,24 +212,26 @@ struct NewSessionPickerView: View {
                 .font(.system(size: 14))
                 .foregroundStyle(.secondary)
                 Text("Choose folder on \(host.rawValue)…")
-                    .font(.system(size: 13))
+                    .font(.system(size: 14, weight: selected ? .medium : .regular))
                 Spacer()
             }
         } action: { model.chooseRemoteFolder(host: host, agent: model.newSessionPickerAgent) }
     }
 
-    private func move(_ delta: Int, rowCount: Int) {
-        selection = max(0, min(rowCount - 1, selection + delta))
-    }
-
-    private func open(index: Int, in projects: [SessionRowProject], hosts: [HostID]) {
-        if projects.indices.contains(index) {
+    private func open(target: PickerTarget?, in targets: [PickerTarget]) {
+        guard let validated = Self.validatedSelection(target, in: targets) else { return }
+        switch validated {
+        case .project(let project):
+            // Recheck at activation time so a host removed or proven unusable
+            // while the picker was open never mints a failed tab or row.
+            guard model.canStartSession(on: project.host) else { return }
             model.openSessions.newSession(agent: model.newSessionPickerAgent,
-                                          project: projects[index].key)
+                                          project: project)
             model.newSessionPickerPresented = false
-        } else if index > projects.count, hosts.indices.contains(index - projects.count - 1) {
-            model.chooseRemoteFolder(host: hosts[index - projects.count - 1], agent: model.newSessionPickerAgent)
-        } else {
+        case .remoteFolder(let host):
+            guard model.canStartSession(on: host) else { return }
+            model.chooseRemoteFolder(host: host, agent: model.newSessionPickerAgent)
+        case .chooseFolder:
             chooseFolder()
         }
     }
@@ -170,6 +248,7 @@ struct NewSessionPickerView: View {
 /// Shared hover/selection treatment for picker rows (PaletteResultRow's).
 private struct PickerRowChrome<Content: View>: View {
     let selected: Bool
+    @ObservedObject var hoverGate: PointerHoverGate
     @ViewBuilder let content: () -> Content
     let action: () -> Void
 
@@ -184,7 +263,7 @@ private struct PickerRowChrome<Content: View>: View {
             // gapped where a two-line project row was lit edge to edge, and
             // took clicks only on that band.
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .panelRow(selected: selected, hovering: hovering)
+            .panelRow(selected: selected, hovering: hovering && hoverGate.enabled)
             .contentShape(Rectangle())
             .onHover { hovering = $0 }
             .onTapGesture(perform: action)
@@ -195,22 +274,24 @@ private struct ProjectPickerRow: View {
     @EnvironmentObject var model: AppModel
     let project: SessionRowProject
     let selected: Bool
+    @ObservedObject var hoverGate: PointerHoverGate
     let open: () -> Void
 
     var body: some View {
-        PickerRowChrome(selected: selected) {
+        PickerRowChrome(selected: selected, hoverGate: hoverGate) {
             HStack(spacing: 10) {
                 Image(systemName: "folder")
                     .font(.system(size: 14))
                     .foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(project.name)
-                        .font(.system(size: 13))
-                        .lineLimit(1)
+                    ProjectNameLabel(key: project.key,
+                                     font: .system(size: 14, weight: selected ? .medium : .regular),
+                                     hostFont: .system(size: 12))
                     Text(project.path)
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
+                        .truncationMode(.middle)
                 }
                 Spacer(minLength: 12)
                 Text(RelativeTime.string(from: project.lastActivity))

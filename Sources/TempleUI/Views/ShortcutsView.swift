@@ -47,7 +47,7 @@ struct ShortcutsView: View {
         .init(keys: "⌘⇧H", action: "Go to the home page"),
         .init(keys: "⌘P", action: "Switch project — hold ⌘ and tap P to walk, release to land"),
         .init(keys: "⌥⌘[ / ⌥⌘]", action: "Previous / next project (returns to its last session)"),
-        .init(keys: "⌘K / ⌘⇧P", action: "Command palette (recent sessions + search)"),
+        .init(keys: "⌘K / ⌘⇧P", action: "Command palette (open sessions, search sessions, > for commands)"),
         .init(keys: "⌘Y", action: "Session history"),
         .init(keys: "⌘⇧Y", action: "Archived sessions, in History"),
         .init(keys: "↑ ↓ / Return", action: "Browse the sidebar / open the highlighted session"),

@@ -138,4 +138,68 @@ final class KeyBindingTests: XCTestCase {
         XCTAssertEqual(model.openSessions.tabs.count, 2, "⌘T, not Reopen Closed Tab")
         XCTAssertEqual(model.openSessions.activeTab?.agent, .codex)
     }
+
+    func testCommandTAndOptionCommandTOnHomeUseLauncherDefaultProject() throws {
+        func makeHomeModel() throws -> AppModel {
+            let database = try TempleDB.inMemory()
+            Fixture.join([Fixture.row("a1", project: "/p/home", updated: 100)], to: database)
+            let settings = SettingsStore(defaults: Fixture.uniqueDefaults())
+            settings.defaultAgent = .codex
+            return AppModel(surfaceFactory: FakeTerminalSurfaceFactory(),
+                            engines: [FakeEngine(CatalogFixtureIndex(projects: []))],
+                            database: database,
+                            settings: settings,
+                            overlay: SessionOverlayStore(db: database))
+        }
+
+        // Fresh Home model for ⌘T
+        let homeT = try makeHomeModel()
+        XCTAssertNil(homeT.openSessions.activeTab)
+        XCTAssertNil(homeT.openSessions.activeProjectKey)
+        XCTAssertTrue(catcher.handle(key("t", .command, keyCode: 17), homeT))
+        XCTAssertEqual(homeT.openSessions.activeTab?.agent, .codex)
+        XCTAssertEqual(homeT.openSessions.activeTab?.projectPath, "/p/home")
+
+        // Separate fresh Home model for ⌥⌘T (no active project carried over)
+        let homeOptT = try makeHomeModel()
+        XCTAssertNil(homeOptT.openSessions.activeTab)
+        XCTAssertNil(homeOptT.openSessions.activeProjectKey)
+        XCTAssertTrue(catcher.handle(key("t", [.command, .option], keyCode: 17), homeOptT))
+        XCTAssertEqual(homeOptT.openSessions.activeTab?.agent, .claude)
+        XCTAssertEqual(homeOptT.openSessions.activeTab?.projectPath, "/p/home")
+
+        // While Settings is active with no active project, ⌘T goes to Home instead of launching.
+        let settingsModel = try makeHomeModel()
+        settingsModel.openSessions.openSettings()
+        XCTAssertNil(settingsModel.openSessions.activeProjectKey)
+        XCTAssertTrue(catcher.handle(key("t", .command, keyCode: 17), settingsModel))
+        XCTAssertNil(settingsModel.openSessions.activeTab, "returns to Home")
+        XCTAssertEqual(settingsModel.openSessions.tabs.filter { $0.kind == .session }.count, 0)
+    }
+
+    func testHomeShortcutsRefuseRemovedHostWithoutCreatingTab() throws {
+        let database = try TempleDB.inMemory()
+        let removedHost = HostID(rawValue: "removed-box")
+        let row = Session(state: SessionState(id: "r1", pinned: false, archived: false, customName: nil, color: nil,
+                                              generatedTitle: nil, lastOpenedAt: Date(timeIntervalSince1970: 100),
+                                              joinedVia: .opened, joinedAt: Date(timeIntervalSince1970: 100),
+                                              agent: .claude, host: removedHost, directory: "/remote/app"))
+        Fixture.join([row], to: database)
+        let settings = SettingsStore(defaults: Fixture.uniqueDefaults())
+        settings.defaultAgent = .claude
+        let homeModel = AppModel(surfaceFactory: FakeTerminalSurfaceFactory(),
+                                 engines: [FakeEngine(CatalogFixtureIndex(projects: []))],
+                                 database: database,
+                                 settings: settings,
+                                 overlay: SessionOverlayStore(db: database))
+        XCTAssertEqual(homeModel.launcherDefaultProjectKey?.host, removedHost)
+        XCTAssertNil(homeModel.shortcutProjectKey, "unregistered host is not a valid shortcut target")
+
+        XCTAssertTrue(catcher.handle(key("t", .command, keyCode: 17), homeModel))
+        XCTAssertTrue(homeModel.openSessions.tabs.isEmpty, "⌘T must not mint a failed remote tab")
+
+        XCTAssertTrue(catcher.handle(key("t", [.command, .option], keyCode: 17), homeModel))
+        XCTAssertTrue(homeModel.openSessions.tabs.isEmpty, "⌥⌘T must not mint a failed remote tab")
+        XCTAssertTrue(homeModel.newSessionPickerPresented, "⌥⌘T falls back to the picker instead")
+    }
 }

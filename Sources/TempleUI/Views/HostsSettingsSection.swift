@@ -42,14 +42,17 @@ struct HostsSettingsSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SectionRule("Hosts")
+            SettingsSectionHeader("Hosts")
             // The hosts themselves, each with its last test's dot, not a
             // count under a label that repeated the section's title (owner,
             // round 3). Changes happen in the manager.
             VStack(alignment: .leading, spacing: 0) {
                 let records = Self.inUse(hosts.records)
                 if records.isEmpty {
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    HStack(alignment: .center, spacing: 12) {
+                        Image(systemName: "server.rack")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
                         Text(Self.emptyLine)
                             .font(.system(size: 13))
                             .foregroundStyle(.secondary)
@@ -57,6 +60,10 @@ struct HostsSettingsSection: View {
                         Button("Add Host…") { model.showHostsManager(adding: true) }
                             .buttonStyle(.temple)
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                    .background(Palette.surfaceFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Palette.hairline, lineWidth: 1))
                 } else {
                     // A grouped list, System Settings' shape: one box,
                     // rows split by hairlines, each opening the manager on
@@ -88,7 +95,7 @@ struct HostsSettingsSection: View {
                         }
                     }
                     .background(Palette.surfaceFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Palette.hairline))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Palette.hairline, lineWidth: 1))
                     HStack {
                         Spacer()
                         Button("Manage Hosts…") { model.showHostsManager() }
@@ -97,8 +104,6 @@ struct HostsSettingsSection: View {
                     .padding(.top, 10)
                 }
             }
-            .padding(.vertical, 14)
-            Rectangle().fill(Palette.hairline).frame(height: 1)
             // The notes fold away behind one line (owner, round 3: two
             // paragraphs of small print made the page look weird); open,
             // each is a point of its own.
@@ -118,17 +123,18 @@ struct HostsSettingsSection: View {
             }
             .buttonStyle(.plain)
             .padding(.top, 12)
+            .padding(.leading, 4)
             if notesShown {
                 VStack(alignment: .leading, spacing: 8) {
                     note(Self.flagsAsCode(Self.argumentsNote))
                     note(Self.noDaemonHint(enabled: codexArguments.contains("--no-daemon")))
                 }
                 .padding(.top, 8)
-                .padding(.leading, 16)
+                .padding(.leading, 20)
                 .transition(.opacity)
             }
         }
-        .padding(.top, 26)
+        .padding(.top, 22)
     }
 
     static let notesTitle = "How hosts use your agent arguments"
@@ -300,9 +306,8 @@ struct HostLink: View {
                 Text(title)
             }
         }
-        .buttonStyle(.plain)
-        .font(.system(size: 11, weight: .medium))
-        .foregroundStyle(.primary)
+        .buttonStyle(.neutralLink)
+        .font(.system(size: 11))
     }
 }
 
@@ -386,9 +391,12 @@ struct HostFormSheet: View {
                 Spacer()
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
+                    .buttonStyle(.temple)
                 Button("Save") { save(thenTest: false) }
+                    .buttonStyle(.temple)
                 Button("Save and test") { save(thenTest: true) }
                     .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.templePrimary)
             }
             .padding(.top, 8)
         }
@@ -585,8 +593,10 @@ struct ConnectionTestSheet: View {
                 Spacer()
                 if isDone, test.failure?.allowsRetry ?? true {
                     Button("Test again", action: onTestAgain)
+                        .buttonStyle(.temple)
                 }
                 Button("Close", action: onClose)
+                    .buttonStyle(.temple)
             }
             .padding(.top, 18)
         }
@@ -701,7 +711,6 @@ private struct SettingsHostRow: View {
                 Text(record.name)
                     .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)
-                    .layoutPriority(1)
                 Text(record.source == .config ? HostsSettingsSection.Caption.sshConfig.text : record.summary)
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
@@ -716,7 +725,6 @@ private struct SettingsHostRow: View {
                     .lineLimit(2)
                     .multilineTextAlignment(.trailing)
                     .frame(maxWidth: 240, alignment: .trailing)
-                    .layoutPriority(1)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.tertiary)

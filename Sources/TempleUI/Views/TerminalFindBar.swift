@@ -47,10 +47,13 @@ private struct TerminalFindBar: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                 TextField("Find", text: $find.needle)
-                    .textFieldStyle(.plain)
+                    .plainCommandField()
                     .font(.system(size: 12))
                     .frame(width: 160)
                     .focused($fieldFocused)
+                    .onChange(of: fieldFocused) { _, isFocused in
+                        if isFocused { OverlayFocus.suppressActiveFieldEditor(in: NSApp.keyWindow) }
+                    }
             }
                 .padding(.leading, 8)
                 .padding(.trailing, 54)   // room for the count
@@ -109,6 +112,7 @@ private struct TerminalFindBar: View {
         }
         .buttonStyle(.plain)
         .help(help)
+        .accessibilityLabel(help)
     }
 
     private func claimFocusIfRequested() {

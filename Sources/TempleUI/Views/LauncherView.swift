@@ -129,7 +129,7 @@ struct LauncherView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                         // Lands on this agent's section (the top for a shell problem).
                         Button("Settings") { model.openSessions.openSettings(focusing: warning.agent) }
-                            .buttonStyle(.link)
+                            .buttonStyle(.neutralLink)
                             .font(.system(size: 12))
                     }
                 }
@@ -177,14 +177,17 @@ struct LauncherView: View {
             // never the bare "Claude", which is the assistant and its apps).
             // Each says where it starts: the active project, else the
             // last-used one; with neither it asks for a folder. The hints
-            // only where they are true: ⌘T and ⌥⌘T need an active project.
-            let project = model.launcherDefaultProjectKey
+            // appear only when ⌘T / ⌥⌘T can actually start on that project's
+            // host (registered launcher and usable tmux).
+            let project = model.launcherDefaultProjectKey.flatMap {
+                model.canStartSession(on: $0.host) ? $0 : nil
+            }
             ForEach(launcherAgents, id: \.self) { agent in
                 LauncherRow(icon: .agent(agent),
                             title: "New \(agent.displayName) session" + (project == nil ? "…" : ""),
                             detail: project.map { "in " + $0.name },
                             detailTag: project.flatMap(ProjectNameLabel.hostTag),
-                            shortcut: model.openSessions.activeProjectKey.flatMap {
+                            shortcut: project.flatMap {
                                 model.newSessionKey(for: agent, on: $0.host)?.label }) {
                     newSession(agent)
                 }
@@ -233,13 +236,16 @@ struct LauncherView: View {
 
     // MARK: Actions
 
-    /// Start `agent` in the last-used project; if none is known, ask for a folder.
+    /// Start `agent` in the last-used launchable project; if none can start,
+    /// ask for a folder on this Mac.
     private var launcherAgents: [Agent] {
-        model.agents(on: model.launcherDefaultProjectKey?.host ?? .local)
+        let host = model.launcherDefaultProjectKey
+            .flatMap { model.canStartSession(on: $0.host) ? $0.host : nil } ?? .local
+        return model.agents(on: host)
     }
 
     private func newSession(_ agent: Agent) {
-        if let key = model.launcherDefaultProjectKey {
+        if let key = model.launcherDefaultProjectKey, model.canStartSession(on: key.host) {
             model.openSessions.newSession(agent: agent, project: key)
         } else {
             chooseProjectFolder { project in
@@ -391,7 +397,9 @@ private struct KeyHint: View {
     let key: String
     let label: String
     let action: () -> Void
-    @State private var hovering = false
+    @State private var rawHovering = false
+    @Environment(\.overlayActive) private var overlayActive
+    private var hovering: Bool { rawHovering && !overlayActive }
 
     var body: some View {
         Button(action: action) {
@@ -403,7 +411,7 @@ private struct KeyHint: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hovering = $0 }
+        .onHover { rawHovering = $0 }
     }
 }
 

@@ -78,6 +78,11 @@ enum FieldFocus {
             MainActor.assumeIsolated {
                 guard OverlayKeyboard.mayClaim(ticket, in: window) else { return }
                 focus()
+                // Suppress field-editor completion popups once SwiftUI seats
+                // focus on the next runloop turn.
+                DispatchQueue.main.async {
+                    OverlayFocus.suppressActiveFieldEditor(in: window)
+                }
             }
         }
     }

@@ -367,4 +367,34 @@ final class OverlayFocusTests: XCTestCase {
         turn()
         XCTAssertTrue(window.firstResponder === surface.view)
     }
+
+    /// Focusing a panel's field (and re-mounting / re-focusing after AppKit
+    /// resets the shared field editor) turns off automatic text completions and
+    /// substitutions so native suggestion popups don't flash.
+    func testPanelFieldDisablesAutomaticCompletionsOnFocus() throws {
+        // Seed the window's shared field editor with completions explicitly ON
+        // so the assertions prove OverlayFocus turned them off.
+        if let shared = window.fieldEditor(true, for: nil) as? NSTextView {
+            shared.isAutomaticTextCompletionEnabled = true
+            shared.isAutomaticSpellingCorrectionEnabled = true
+            shared.isContinuousSpellCheckingEnabled = true
+            shared.isAutomaticQuoteSubstitutionEnabled = true
+            shared.isAutomaticDashSubstitutionEnabled = true
+        }
+        model.toggleCommandPalette()
+        let field = mountPanel()
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        XCTAssertFalse(editor.isAutomaticTextCompletionEnabled)
+        XCTAssertFalse(editor.isAutomaticSpellingCorrectionEnabled)
+        XCTAssertFalse(editor.isContinuousSpellCheckingEnabled)
+        XCTAssertFalse(editor.isAutomaticQuoteSubstitutionEnabled)
+        XCTAssertFalse(editor.isAutomaticDashSubstitutionEnabled)
+
+        // Simulate macOS 27 resetting automatic completion on refocus: calling
+        // panelMounted again for the same presentation must re-suppress it.
+        editor.isAutomaticTextCompletionEnabled = true
+        let host = try XCTUnwrap(field.superview)
+        model.overlayFocus.panelMounted(host, token: model.overlayFocus.token)
+        XCTAssertFalse(editor.isAutomaticTextCompletionEnabled)
+    }
 }

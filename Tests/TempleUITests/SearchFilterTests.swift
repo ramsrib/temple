@@ -508,4 +508,123 @@ final class SearchFilterTests: XCTestCase {
         empty.move(1, in: [], historyRow: true)
         XCTAssertTrue(empty.onHistoryRow, "with nothing found it is the only row")
     }
+
+    // MARK: ⌘K built-in commands
+
+    func testPaletteCommandsWordPrefixCommandModeAndNoStaleFallthrough() async {
+        let (model, _) = makeRowModel([
+            Fixture.row("a", project: "/p/a", title: "update settings schema", updated: 20)])
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        XCTAssertTrue(CommandPaletteView.commands("", model: model).isEmpty,
+                      "empty query stays an open-session switcher")
+        XCTAssertTrue(CommandPaletteView.commands("se", model: model).isEmpty,
+                      "queries shorter than 3 chars do not match commands outside '>' mode")
+        XCTAssertTrue(CommandPaletteView.commands("usage", model: model).isEmpty,
+                      "Keychain-retrying usage refresh stays inside '>' mode")
+
+        let all = CommandPaletteView.commands(">", model: model)
+        XCTAssertFalse(all.isEmpty, "'>' lists built-in commands")
+        XCTAssertTrue(CommandPaletteView.results(">", model: model).isEmpty, "'>' hides sessions")
+        XCTAssertTrue(all.contains { $0.id == "cmd.refresh-usage" })
+        XCTAssertFalse(all.contains { $0.id == "cmd.manage-hosts" },
+                       "ADR-036: Manage Hosts stays hidden when no host is enabled")
+
+        // Unmatched '>' query does nothing on Return (never falls through to History).
+        var emptyCmdCursor = PaletteCursor()
+        emptyCmdCursor.anchor(in: [], commands: [], commandMode: true)
+        model.commandPalettePresented = true
+        CommandPaletteView.submit(emptyCmdCursor, query: "> zzz-nonexistent", model: model)
+        XCTAssertTrue(model.commandPalettePresented)
+        XCTAssertNil(model.openSessions.activeTab)
+
+        // Outside '>' mode: no matching sessions + matching command → Return searches History,
+        // NOT the command (↓ still reaches the command below History).
+        let noSessions = CommandPaletteView.results("archived", model: model)
+        let archivedCmds = CommandPaletteView.commands("archived", model: model)
+        XCTAssertTrue(noSessions.isEmpty)
+        XCTAssertEqual(archivedCmds.map(\.id), ["cmd.archived"])
+        var historyDefault = PaletteCursor()
+        historyDefault.anchor(in: noSessions, commands: archivedCmds, commandMode: false)
+        CommandPaletteView.submit(historyDefault, query: "archived", model: model)
+        XCTAssertEqual(model.openSessions.activeTab?.kind, .history)
+        XCTAssertEqual(model.history.query, "archived")
+        // Stepping down from History reaches the command row.
+        historyDefault.move(1, in: noSessions, commands: archivedCmds, historyRow: true)
+        XCTAssertEqual(historyDefault.selectedCommandID, "cmd.archived")
+
+        // Sessions + matching command: ↓ walks sessions → commands → history row.
+        let sessions = CommandPaletteView.results("settings", model: model)
+        let cmds = CommandPaletteView.commands("settings", model: model)
+        XCTAssertEqual(sessions.count, 1)
+        XCTAssertEqual(cmds.map(\.id), ["cmd.settings"])
+
+        var cursor = PaletteCursor()
+        cursor.anchor(in: sessions, commands: cmds)
+        XCTAssertEqual(cursor.index(in: sessions), 0)
+        cursor.move(1, in: sessions, commands: cmds, historyRow: true)
+        XCTAssertEqual(cursor.selectedCommandID, "cmd.settings")
+        XCTAssertNil(cursor.index(in: sessions))
+        cursor.move(1, in: sessions, commands: cmds, historyRow: true)
+        XCTAssertTrue(cursor.onHistoryRow)
+        cursor.move(-1, in: sessions, commands: cmds, historyRow: true)
+        XCTAssertEqual(cursor.selectedCommandID, "cmd.settings")
+
+        // Stale command selection (even AFTER re-anchoring when another tab's
+        // Restart replaces the original command): anchor keeps the stale ID so
+        // Return is consumed without silently restarting the other tab.
+        let tmp = NSTemporaryDirectory()
+        let tabA = Fixture.row("a1", project: tmp, title: "first tab", updated: 30)
+        let tabB = Fixture.row("b1", project: tmp, title: "second tab", updated: 25)
+        let (restartModel, _) = makeRowModel([tabA, tabB])
+        restartModel.openSessions.openSession(tabA)
+        restartModel.openSessions.openSession(tabB)
+        let tabAObj = try! XCTUnwrap(restartModel.openSessions.openTab(forSessionID: "a1"))
+        let tabBObj = try! XCTUnwrap(restartModel.openSessions.openTab(forSessionID: "b1"))
+        restartModel.openSessions.activate(tabAObj)
+        let cmdsA = CommandPaletteView.commands("> restart", model: restartModel)
+        XCTAssertEqual(cmdsA.map(\.id), ["cmd.restart.\(tabAObj.id.uuidString)"])
+        var restartCursor = PaletteCursor()
+        restartCursor.anchor(in: [], commands: cmdsA, commandMode: true)
+        XCTAssertEqual(restartCursor.selectedCommandID, "cmd.restart.\(tabAObj.id.uuidString)")
+        // Switch active tab to B while palette is open and re-anchor as onChange does.
+        restartModel.openSessions.activate(tabBObj)
+        let cmdsB = CommandPaletteView.commands("> restart", model: restartModel)
+        XCTAssertEqual(cmdsB.map(\.id), ["cmd.restart.\(tabBObj.id.uuidString)"])
+        restartCursor.anchor(in: [], commands: cmdsB, commandMode: true)
+        XCTAssertEqual(restartCursor.selectedCommandID, "cmd.restart.\(tabAObj.id.uuidString)",
+                       "re-anchoring must not silently swap A's Restart selection to B")
+        restartModel.commandPalettePresented = true
+        CommandPaletteView.submit(restartCursor, query: "> restart", model: restartModel)
+        XCTAssertTrue(restartModel.commandPalettePresented, "stale Restart command consumes Return without acting")
+        XCTAssertNil(restartModel.openSessions.pendingRestart)
+
+        // Valid highlighted command executes cleanly.
+        model.commandPalettePresented = true
+        CommandPaletteView.submit(cursor, query: "settings", model: model)
+        XCTAssertFalse(model.commandPalettePresented)
+        XCTAssertEqual(model.openSessions.activeTab?.kind, .settings)
+    }
+
+    func testPointerHoverGateRequiresRealMotionPastThreshold() {
+        let gate = PointerHoverGate()
+        XCTAssertFalse(gate.enabled, "starts suppressed so opening under a resting pointer never double-highlights")
+        gate.pointerMoved(to: CGPoint(x: 100, y: 100))
+        XCTAssertFalse(gate.enabled, "first sample only anchors")
+        gate.pointerMoved(to: CGPoint(x: 101, y: 101))
+        XCTAssertFalse(gate.enabled, "sub-threshold jitter stays suppressed")
+        gate.pointerMoved(to: CGPoint(x: 105, y: 100))
+        XCTAssertTrue(gate.enabled, "motion past 3pt from anchor enables hover")
+        gate.suppress()
+        XCTAssertFalse(gate.enabled)
+    }
+
+    func testHostsManagerSteppedSelectionClampsAndHandlesEmpty() {
+        XCTAssertNil(HostsManagerSheet.steppedSelection(in: [], from: nil, delta: 1))
+        XCTAssertEqual(HostsManagerSheet.steppedSelection(in: ["a", "b", "c"], from: nil, delta: 1), "a")
+        XCTAssertEqual(HostsManagerSheet.steppedSelection(in: ["a", "b", "c"], from: "a", delta: 1), "b")
+        XCTAssertEqual(HostsManagerSheet.steppedSelection(in: ["a", "b", "c"], from: "c", delta: 1), "c")
+        XCTAssertEqual(HostsManagerSheet.steppedSelection(in: ["a", "b", "c"], from: "a", delta: -1), "a")
+    }
 }

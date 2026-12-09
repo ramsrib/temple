@@ -273,9 +273,12 @@ struct HistoryTabView: View {
             // Debounced into `history.query` by the model: a projection per
             // keystroke resets the selection under fast typing for nothing.
             TextField("Search history", text: $history.draft)
-                .textFieldStyle(.plain)
+                .plainCommandField()
                 .font(.system(size: 13))
                 .focused($searchFocused)
+                .onChange(of: searchFocused) { _, isFocused in
+                    if isFocused { OverlayFocus.suppressActiveFieldEditor(in: NSApp.keyWindow) }
+                }
             if !history.draft.isEmpty {
                 Button {
                     history.clearSearch()
@@ -365,9 +368,7 @@ struct HistoryTabView: View {
             ForEach(Array(hosts.enumerated()), id: \.element) { index, host in
                 if index > 0 { separator }
                 Button(host.displayName) { history.page = .host(host) }
-                    .buttonStyle(.plain)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(.primary)
+                    .buttonStyle(.neutralLink)
                     .help("Show the sessions in Temple on \(host.displayName)")
             }
         }
@@ -401,10 +402,8 @@ struct HistoryTabView: View {
     /// File ▸ Open Session by ID…, on this page's machine.
     private func openByIDLink(_ host: HostID) -> some View {
         Button("Open Session by ID…") { history.openByID(host) }
-            .buttonStyle(.plain)
+            .buttonStyle(.neutralLink)
             .font(.system(size: 11.5))
-            .fontWeight(.semibold)
-            .foregroundStyle(.primary)
             .help(host.isLocal ? "Open a session on this Mac by its ID"
                   : "Open a session on \(host.displayName) by its ID, when this list doesn't show it")
     }
@@ -514,9 +513,7 @@ struct HistoryTabView: View {
                 Text("\(project.displayName) is archived")
                 separator
                 Button("Restore project") { history.restoreProject(project, undoManager: undoManager) }
-                    .buttonStyle(.plain)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(.primary)
+                    .buttonStyle(.neutralLink)
                     .help("Puts \(project.displayName) back in the sidebar with every session you have not archived yourself.")
             }
         }
@@ -687,21 +684,18 @@ struct HistoryTabView: View {
                 }
                 Spacer(minLength: 8)
                 Button("Deselect") { history.clearSelection() }
-                    .controlSize(.regular)
+                    .buttonStyle(.temple)
                 if summary.archived > 0 {
                     Button("Restore \(summary.archived.formatted())") { history.restoreSelected(undoManager: undoManager) }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.regular)
+                        .buttonStyle(.temple)
                 }
                 if summary.archivable {
                     Button("Archive \(summary.count.formatted())") { history.archiveSelected(undoManager: undoManager) }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.regular)
+                        .buttonStyle(.temple)
                 }
                 if summary.importable > 0 {
                     Button("Import \(summary.importable.formatted())…") { history.requestImport() }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.regular)
+                        .buttonStyle(.temple)
                 }
             }
         }
@@ -774,7 +768,7 @@ struct HistoryTabView: View {
                 }
                 if let action = empty.action {
                     Button(action.label, action: action.perform)
-                        .buttonStyle(.link)
+                        .buttonStyle(.neutralLink)
                         .font(.system(size: 12))
                 }
             }
