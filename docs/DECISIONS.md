@@ -2780,6 +2780,15 @@ edge drags too (the terminal would stop following the pointer); bracketing
 only Temple's own double-click handler (Window ▸ Zoom, Fill and tiling
 animate the same way).
 
+**Note (Antigravity CLI, 2026-12-09).** Resizing an Antigravity (`agy`) tab
+(including toggling the sidebar) briefly flashes blank before re-rendering at
+the new width. Measured in a standalone PTY on a single resize: ~170 ms after
+`SIGWINCH`, `agy` writes `\x1b[2J\x1b[3J\x1b[H` (clear screen + scrollback) as
+an unsynchronized write without DEC Synchronized Output (`\x1b[?2026h`…`l`)
+and then replays the conversation. Claude Code rewrites lines in place
+(`\x1b[2K`) without wiping. Not a Temple/libghostty bug; the fix belongs in
+`agy` wrapping its resize clear+replay in `?2026h`/`?2026l`.
+
 ## ADR-041 — A session is its id on a host
 **Date:** 2026-11-15 · **Status:** Accepted; supersedes ADR-036's "session ids stay globally unique"
 
@@ -4237,10 +4246,14 @@ sized to the window, crossed the sidebar's edge. The shell-PATH warning
   (`Palette.scrim`), and the tab strip fades with it and routes clicks through
   to the backdrop. The held switchers (`⌃⇥`, `⌘P`) do not: they open on every
   quick tap, and a window that darkened on each bounce between two tabs would
-  flash; the macOS app switcher dims nothing. Every panel's and popover's dark
-  surface is one step above the page (`Palette.floatingSurface`) with a shadow
-  that shows on it, and floating panels arrive with a 140 ms settle from 98%
-  (none with Reduce Motion).
+  flash; the macOS app switcher dims nothing. Every opaque panel's and
+  popover's dark surface is one step above the page (`Palette.floatingSurface`)
+  with a shadow that shows on it, while `⌘P` uses frosted-glass HUD chrome
+  (`.hudGlassChrome()`, `.ultraThinMaterial` + subtle tint + specular border)
+  to match macOS's `⌘⇥` app switcher. Panels use opacity fade only (a 98%
+  `.scaleEffect` entrance inside `NSHostingView` shifted embedded
+  `NSScrollView` origins by +4 pt and caused a visible jerk on the first
+  `⌃⇥` step; removed 2026-12-09).
 - **Every floating overlay (`⌘K`, `⌘N`, `⌃⇥`, `⌘P`, `⌘/`) centres
   horizontally over the detail pane** (`PaneLayout`, fed by the sidebar's
   measured width, published apart from `AppModel` so a sidebar drag redraws
@@ -4248,8 +4261,10 @@ sized to the window, crossed the sidebar's edge. The shell-PATH warning
   hides). Fixed-width panels (`⌘K`, `⌘N`, `⌃⇥`, `⌘/`) fall back toward the
   window's centre as far as their margins need; `⌘P` is bounded horizontally
   by the pane and uses the window only when the pane is too narrow for a tile
-  and a half. Vertically, search/list panels (`⌘K`, `⌘N`, `⌃⇥`) anchor high
-  (Spotlight-style) so their top edge stays put as results change, while
+  and a half. Vertically, search/list panels (`⌘K`, `⌘N`, `⌃⇥`) anchor their
+  top edge so results never bounce while filtering, adapting to window height
+  (Spotlight-high at 15% on laptop-sized windows `<= 960 pt`, smoothly
+  blending to vertically centred on tall monitor windows `>= 1260 pt`), while
   `⌘P` (like macOS `⌘⇥`) and `⌘/` stay vertically centred.
 - **`⌘P`'s current tile is its filled folder alone,** at full strength;
   the outline is how a Mac marks keyboard focus and read as a second

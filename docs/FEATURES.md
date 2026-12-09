@@ -171,9 +171,10 @@ open tabs; any other session returns the next time it is opened
   titles. A color mark set on a session's tab shows in the sidebar as a slim
   leading capsule, and as a wash over the session's row in the `⌘K` palette,
   the `⌃⇥` tab switcher, and History.
-- A session-row context menu can open or focus the session, copy its resume
-  command or ID, reveal its source file in Finder, show it in History, rename
-  it, pin or unpin it, archive it, and close its tab when open. A session with
+- A session-row context menu can open the session, rename it, pin or unpin it,
+  copy its resume command or ID, reveal its session file in Finder, show it in
+  History, restart or close its tab when open, archive it, and set its color
+  mark. A session with
   an open tab cannot be archived until the tab is closed. A project header's
   menu reveals the folder in Finder, copies its path, shows the project in
   History (every session of it, archived ones one segment away), and archives
@@ -381,8 +382,10 @@ the terminal; there is no bottom composer and no intervening shell.
   agent is mid-task, Temple asks before quitting.
 - The Settings chip is a singleton, sits inline with session chips, and can be
   reordered like them.
-- Tab context menus rename the session, set its color mark, copy the resume
-  command or session ID, and close the tab.
+- Tab context menus share the same order and wording: rename, pin or unpin,
+  move to front or end, copy the resume command or session ID, reveal the
+  session file in Finder, show in History, restart or close, and set its color
+  mark.
 - `⌘⇧T` reopens the most recently user-closed tab, browser-style, resuming its
   session. Tabs whose agent exited on its own are not restacked — reopening is
   an undo for closes you performed.
@@ -925,7 +928,7 @@ join and archived ones come back
   says which reason kept which. An undone session leaves Temple's rows, and the
   sidebar, at once. A failed write is reported with its error and titles; the rest stay
   imported.
-- **Context menu:** Open/Focus, Archive session, Import into Temple…, Copy
+- **Context menu:** Open, Archive, Import into Temple…, Copy
   resume command, Copy session ID, Reveal session file in Finder, Show in
   sidebar (Temple rows: lights the row and scrolls the rail to it, unless it is
   folded away in a collapsed project or past a Show more), Show only *project*.

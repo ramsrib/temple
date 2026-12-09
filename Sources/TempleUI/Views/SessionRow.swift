@@ -188,27 +188,18 @@ struct SessionRow: View {
 
     @ViewBuilder
     private var contextMenu: some View {
-        // Same shape as the tab chip's menu (rename/pin → copies/reveal →
-        // close → color row), so the two right-clicks read as one menu. Only
-        // archive is exclusive to this one: a chip is by definition open, and
-        // an open session is not something you have put away.
-        Button(openTab != nil ? "Focus" : "Open") { open() }
+        // Same grammar as the tab chip's menu (primary → organize →
+        // copy/inspect → lifecycle → color row) so both right-clicks read
+        // as one menu. Destructive/lifecycle actions (Restart, Close,
+        // Archive) sit together near the bottom, away from Rename and Copy.
+        Button("Open") { open() }
         Divider()
-        Button("Rename session") {
+        Button("Rename") {
             draftName = model.displayTitle(session)
             draftSeed = draftName
             renaming = true
         }
         Button(isPinned ? "Unpin" : "Pin") { model.overlay.togglePin(session.id) }
-        if let blocker = model.archiveBlocker(session) {
-            // Named rather than merely greyed out, so the menu says what to do
-            // about it — the row would otherwise vanish from under its own tab
-            // (or, on a host, from under an agent still running there).
-            Button(blocker) {}
-                .disabled(true)
-        } else {
-            Button("Archive session") { model.archiveSession(session.id, undoManager: undoManager) }
-        }
         Divider()
         Button("Copy resume command") {
             copyToPasteboard(model.resumeArgv(for: session).joined(separator: " "))
@@ -219,17 +210,18 @@ struct SessionRow: View {
                 NSWorkspace.shared.activateFileViewerSelecting([url])
             }
         }
-        Button("Show in History") { model.showInHistory(session.id) }
+        if model.canShowInHistory(host: session.host) {
+            Button("Show in History") { model.showInHistory(session.id) }
+        }
+        Divider()
+        if let tab = openTab, model.openSessions.canRestart(tab) {
+            Button(RestartCopy.menuItem(tab.agent)) { model.openSessions.requestRestart(tabID: tab.id) }
+        }
         // A session on a host with a live run there: the one-command stop.
         if runsOnHost {
-            Divider()
             Button("Stop on \(session.host.rawValue)") { stopOnHost() }
         }
         if let tab = openTab {
-            Divider()
-            if model.openSessions.canRestart(tab) {
-                Button(RestartCopy.menuItem(tab.agent)) { model.openSessions.requestRestart(tabID: tab.id) }
-            }
             if tab.remote != nil {
                 // A tab on a host: Detach leaves the agent running; Close
                 // says what it does to it (a working one asks first).
@@ -238,8 +230,19 @@ struct SessionRow: View {
                 }
                 Button(RemoteCopy.closeHostTabMenuItem) { model.openSessions.requestClose(tabID: tab.id) }
             } else {
-                Button("Close tab") { model.openSessions.closeTab(tab.id) }
+                // Route through requestClose so a working local agent asks
+                // first, matching the tab chip's Close and ⌘W.
+                Button("Close") { model.openSessions.requestClose(tabID: tab.id) }
             }
+        }
+        if let blocker = model.archiveBlocker(session) {
+            // Named rather than merely greyed out, so the menu says what to do
+            // about it — the row would otherwise vanish from under its own tab
+            // (or, on a host, from under an agent still running there).
+            Button(blocker) {}
+                .disabled(true)
+        } else {
+            Button("Archive") { model.archiveSession(session.id, undoManager: undoManager) }
         }
         Divider()
         Picker("", selection: Binding(

@@ -35,7 +35,7 @@ struct TabSwitcherHUD: View {
         let listHeight = tabs.count > Self.maxRows
             ? (CGFloat(Self.maxRows) + 0.5) * Self.rowHeight
             : CGFloat(tabs.count) * Self.rowHeight
-        VStack(spacing: 10) {
+        VStack(spacing: 8) {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(spacing: 0) {
@@ -62,7 +62,7 @@ struct TabSwitcherHUD: View {
             PanelFooterHint(text: "Release ⌃ to switch")
         }
         .padding(.top, 8)
-        .padding(.bottom, 10)
+        .padding(.bottom, 8)
         .frame(width: Self.width)
         .panelChrome()
     }

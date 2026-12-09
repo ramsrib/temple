@@ -165,9 +165,12 @@ extension EnvironmentValues {
 }
 
 extension View {
-    /// Chrome shared by every floating panel (⌘K / ⌘N / ⌃⇥ / ⌘P / ⌘/), so
-    /// they all match the app: opaque surface, hairline edge, one soft shadow,
-    /// continuous corners.
+    /// Chrome shared by the opaque floating panels (⌘K / ⌘N / ⌃⇥ / ⌘/), so
+    /// they all match the app: opaque lifted surface, hairline edge, one soft
+    /// shadow, continuous corners. No `.scaleEffect` entrance: scaling an
+    /// `NSHostingView` containing a `ScrollView` shifts `NSScrollView`'s
+    /// initial visible origin by ~4 pt and causes a visible jerk on the first
+    /// navigation step (measured 2026-12-09).
     func panelChrome(cornerRadius: CGFloat = Radius.panel) -> some View {
         background(Palette.floatingSurface,
                    in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
@@ -176,24 +179,29 @@ extension View {
             .shadow(color: Color(light: NSColor(white: 0, alpha: 0.22),
                                  dark: NSColor(white: 0, alpha: 0.55)),
                     radius: 28, y: 10)
-            .modifier(PanelEntrance())
     }
-}
 
-/// A panel arrives with a short settle (98% to full size, eased), the way
-/// Spotlight and Raycast do, instead of popping in. Reduce Motion keeps the
-/// fade only (the overlay's own transition).
-private struct PanelEntrance: ViewModifier {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var settled = false
-
-    func body(content: Content) -> some View {
-        content
-            .scaleEffect(settled || reduceMotion ? 1 : 0.98)
-            .onAppear {
-                guard !reduceMotion else { return }
-                withAnimation(.easeOut(duration: 0.14)) { settled = true }
-            }
+    /// Frosted-glass HUD chrome for ⌘P, modelled after macOS's ⌘⇥ app
+    /// switcher: translucent material blurring the workspace behind it, a
+    /// subtle tint for contrast in both appearances, a crisp specular edge,
+    /// generous continuous corners, and a soft elevation shadow.
+    func hudGlassChrome(cornerRadius: CGFloat = 18) -> some View {
+        background(.ultraThinMaterial,
+                   in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .background(
+                Color(light: NSColor(white: 1, alpha: 0.35),
+                      dark: NSColor(white: 0.14, alpha: 0.45)),
+                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            )
+            .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(
+                    Color(light: NSColor(white: 0, alpha: 0.12),
+                          dark: NSColor(white: 1, alpha: 0.18)),
+                    lineWidth: 1
+                ))
+            .shadow(color: Color(light: NSColor(white: 0, alpha: 0.20),
+                                 dark: NSColor(white: 0, alpha: 0.55)),
+                    radius: 30, y: 12)
     }
 }
 

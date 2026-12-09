@@ -283,11 +283,13 @@ public struct RootView: View {
         .transition(.opacity)
     }
 
-    /// ⌃⇥ switcher: anchored high like ⌘K (owner, 2026-11-29: "like how
-    /// spotlight positions instead of center"), and centred horizontally over
-    /// the detail pane like every other floating panel (re-centring on the
-    /// window when the sidebar is hidden). ⌘P stays vertically centred like
-    /// macOS ⌘⇥ and centres horizontally over the detail pane as well.
+    /// ⌃⇥ switcher: top-anchored like ⌘K (Spotlight-high on laptop windows,
+    /// smoothly centred vertically on tall monitor windows via
+    /// `PaneLayout.overlayTopInset`, owner 2026-12-09), and centred
+    /// horizontally over the detail pane like every other floating panel
+    /// (re-centring on the window when the sidebar is hidden). ⌘P stays
+    /// vertically centred like macOS ⌘⇥ and centres horizontally over the
+    /// detail pane as well.
     private var tabSwitcherOverlay: some View {
         GeometryReader { geo in
             PaneRegion(layout: model.paneLayout,
@@ -305,7 +307,8 @@ public struct RootView: View {
                                                               cardWidth: TabSwitcherHUD.width,
                                                               margin: Self.overlayMargin))
                     .frame(width: geo.size.width, alignment: .leading)
-                    .padding(.top, geo.size.height * Self.spotlightAnchor)
+                    .padding(.top, PaneLayout.overlayTopInset(windowHeight: geo.size.height,
+                                                              margin: Self.overlayMargin))
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
@@ -357,13 +360,15 @@ public struct RootView: View {
     /// floating overlays (⌘K, ⌘N, ⌃⇥).
     static let overlayMargin: CGFloat = 24
 
-    /// Full-window backdrop; the palette's TOP edge is anchored (Spotlight-
-    /// style, `spotlightAnchor` down) so the card grows downward as results
-    /// change instead of re-centering and bouncing its top edge, and centred
+    /// Full-window backdrop; the palette's TOP edge is anchored so the card
+    /// grows downward as results change instead of bouncing its top edge.
+    /// Adapts vertically via `PaneLayout.overlayTopInset` (Spotlight-high on
+    /// laptop windows, centred on tall monitor windows), and centres
     /// horizontally over the detail pane (re-centring when the sidebar hides).
     private var paletteOverlay: some View {
         GeometryReader { geo in
-            let topInset = geo.size.height * Self.spotlightAnchor
+            let topInset = PaneLayout.overlayTopInset(windowHeight: geo.size.height,
+                                                      margin: Self.overlayMargin)
             let availableHeight = max(240, geo.size.height - topInset - Self.overlayMargin)
             PaneRegion(layout: model.paneLayout,
                        sidebarShown: !model.sidebarVisibility.isSidebarHidden) { sidebarWidth in
@@ -393,7 +398,8 @@ public struct RootView: View {
     /// pane-centred placement exactly.
     private var newSessionPickerOverlay: some View {
         GeometryReader { geo in
-            let topInset = geo.size.height * Self.spotlightAnchor
+            let topInset = PaneLayout.overlayTopInset(windowHeight: geo.size.height,
+                                                      margin: Self.overlayMargin)
             let availableHeight = max(240, geo.size.height - topInset - Self.overlayMargin)
             PaneRegion(layout: model.paneLayout,
                        sidebarShown: !model.sidebarVisibility.isSidebarHidden) { sidebarWidth in
@@ -466,6 +472,23 @@ final class PaneLayout: ObservableObject {
         let paneMid = sidebarWidth + (windowWidth - sidebarWidth) / 2
         let centred = paneMid - cardWidth / 2
         return min(max(centred, margin), windowWidth - margin - cardWidth)
+    }
+
+    /// Top inset for top-anchored panels (`⌘K`, `⌘N`, `⌃⇥`) so the top edge
+    /// stays put as results filter while adapting to display/window height:
+    /// - Laptop-height windows (`<= 960 pt`): 15% top anchor (Spotlight-style).
+    /// - Tall monitor windows (`>= 1260 pt`): vertically centred around a
+    ///   typical ~440 pt panel so it doesn't cling to the ceiling.
+    /// - Smooth linear blend in between (e.g. 16" laptop).
+    static func overlayTopInset(windowHeight: CGFloat,
+                                referencePanelHeight: CGFloat = 440,
+                                margin: CGFloat = 24) -> CGFloat {
+        let topAligned = windowHeight * RootView.spotlightAnchor
+        let centred = max(topAligned, (windowHeight - referencePanelHeight) / 2)
+        let blend = min(max((windowHeight - 960) / (1260 - 960), 0), 1)
+        let raw = topAligned + (centred - topAligned) * blend
+        let maxTop = max(margin, windowHeight - 360 - margin)
+        return min(raw, maxTop)
     }
 
     /// The region a card of variable width (⌘P's row of tiles) is centred

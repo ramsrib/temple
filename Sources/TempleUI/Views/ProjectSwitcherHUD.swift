@@ -57,7 +57,7 @@ struct ProjectSwitcherHUD: View {
         let rowWidth = CGFloat(projects.count) * Self.tileWidth
             + CGFloat(max(projects.count - 1, 0)) * Self.tileSpacing
         let visibleWidth = Self.visibleWidth(row: rowWidth, room: maxWidth - 2 * Self.padding)
-        VStack(spacing: 10) {
+        VStack(spacing: 8) {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
                     HStack(spacing: Self.tileSpacing) {
@@ -88,8 +88,8 @@ struct ProjectSwitcherHUD: View {
         }
         .padding(.horizontal, Self.padding)
         .padding(.top, Self.padding)
-        .padding(.bottom, 12)
-        .panelChrome()
+        .padding(.bottom, 8)
+        .hudGlassChrome()
         .fixedSize()
     }
 

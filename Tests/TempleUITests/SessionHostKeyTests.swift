@@ -107,6 +107,7 @@ final class SessionHostKeyTests: XCTestCase {
                            settings: SettingsStore(defaults: Fixture.uniqueDefaults()),
                            hostRegistry: Fixture.hostsWithoutFolderEvidence())
         app.start()
+        app.history.enabledHosts = { [box] in [box] }
         app.history.activate()
         for (host, title) in [(HostID.local, "Here"), (box, "There")] {
             app.showInHistory(SessionKey(id: id, host: host))

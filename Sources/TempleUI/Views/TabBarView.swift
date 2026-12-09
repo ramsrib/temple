@@ -451,31 +451,30 @@ private struct ProjectSwitcher: View {
                         Image(systemName: "folder.badge.plus")
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
-                            .frame(width: 16)
+                            .frame(width: 14)
                         Text("Open project…")
                             .font(.system(size: 13))
-                        Spacer(minLength: 0)
+                        Spacer(minLength: 8)
+                        Text("⌘O")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Palette.quietText)
                     }
-                    .padding(.horizontal, 6)
+                    .padding(.horizontal, 8)
                     .padding(.vertical, 6)
                     .background(openHovering ? Palette.hoverFill : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 6))
+                                in: RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .onHover { openHovering = $0 }
 
-                HStack(spacing: 6) {
-                    Text("⌘P")
-                    Text("switch project")
-                        .font(.system(size: 10.5))
-                    Spacer(minLength: 0)
-                }
-                .font(.system(size: 10.5, design: .monospaced))
-                .foregroundStyle(.tertiary)
-                .padding(.horizontal, 8)
-                .padding(.top, 2)
-                .padding(.bottom, 2)
+                Divider().padding(.vertical, 4)
+
+                Text("⌘P to switch projects")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Palette.quietText)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 2)
             }
             .padding(6)
             .frame(width: 268)
@@ -527,7 +526,7 @@ private struct ProjectSwitcherRow: View {
                                      hostFont: .system(size: 11))
                     Text(parent)
                         .font(.system(size: 10.5))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(Palette.quietText)
                         .lineLimit(1)
                         .truncationMode(.head)
                 }
@@ -546,7 +545,7 @@ private struct ProjectSwitcherRow: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
             .background(hovering ? Palette.hoverFill : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 6))
+                        in: RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -752,9 +751,10 @@ private struct TabChip: View {
     @ViewBuilder
     private var chipContextMenu: some View {
         if tab.kind == .session {
-            // Same shape as the sidebar row's menu (rename/pin → copies/
-            // reveal → close → color row): one right-click grammar everywhere.
-            Button("Rename tab") { beginRename() }
+            // Same grammar as the sidebar row's menu (organize →
+            // copy/inspect → lifecycle → color row): one right-click menu
+            // everywhere.
+            Button("Rename") { beginRename() }
                 .disabled(tab.sessionID == nil)
             Button(tab.sessionKey.map { model.overlay.isPinned($0) } == true ? "Unpin" : "Pin") {
                 if let key = tab.sessionKey { model.overlay.togglePin(key) }
@@ -771,6 +771,9 @@ private struct TabChip: View {
                     NSWorkspace.shared.activateFileViewerSelecting([url])
                 }
             }
+            if let key = tab.sessionKey, model.canShowInHistory(host: key.host) {
+                Button("Show in History") { model.showInHistory(key) }
+            }
             Divider()
         }
         if model.openSessions.canRestart(tab) {
@@ -784,7 +787,7 @@ private struct TabChip: View {
             Button(RemoteCopy.detachMenuItem(tab.host.rawValue)) { model.openSessions.remoteTabs.detach(tab.id) }
             Button(RemoteCopy.closeHostTabMenuItem) { model.openSessions.requestClose(tabID: tab.id) }
         } else {
-            Button("Close tab") { model.openSessions.requestClose(tabID: tab.id) }
+            Button("Close") { model.openSessions.requestClose(tabID: tab.id) }
         }
         if tab.kind == .session {
             Divider()
@@ -827,13 +830,13 @@ private struct TabChip: View {
         let row = model.openSessions.visibleTabs
         if let from = row.firstIndex(where: { $0.id == tab.id }) {
             if from > 0 {
-                Button("Move to Front") {
+                Button("Move to front") {
                     model.openSessions.moveTab(fromOffsets: IndexSet(integer: from),
                                                toOffset: 0)
                 }
             }
             if from < row.count - 1 {
-                Button("Move to End") {
+                Button("Move to end") {
                     model.openSessions.moveTab(fromOffsets: IndexSet(integer: from),
                                                toOffset: row.count)
                 }

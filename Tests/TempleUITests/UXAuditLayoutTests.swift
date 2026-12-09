@@ -283,4 +283,87 @@ final class UXAuditLayoutTests: XCTestCase {
         XCTAssertTrue(CommandPaletteView.footerHint(commandMode: true, commandSelected: true).contains("↩ to run"))
         XCTAssertFalse(CommandPaletteView.footerHint(commandMode: true, commandSelected: true).contains("> for commands"))
     }
+
+    func testOverlayTopInsetAdaptsFromLaptopTopAnchorToMonitorCenter() {
+        // Laptop-height windows (<= 960 pt) stay Spotlight top-anchored at 15%.
+        XCTAssertEqual(PaneLayout.overlayTopInset(windowHeight: 600), 90, accuracy: 0.5)
+        XCTAssertEqual(PaneLayout.overlayTopInset(windowHeight: 949), 949 * 0.15, accuracy: 0.5)
+        XCTAssertEqual(PaneLayout.overlayTopInset(windowHeight: 960), 960 * 0.15, accuracy: 0.5)
+
+        // Tall monitor windows (>= 1260 pt) vertically centre a typical 440 pt panel.
+        XCTAssertEqual(PaneLayout.overlayTopInset(windowHeight: 1260), (1260 - 440) / 2, accuracy: 0.5)
+        let monitorTop = PaneLayout.overlayTopInset(windowHeight: 1400)
+        XCTAssertEqual(monitorTop, (1400 - 440) / 2, accuracy: 0.5)
+
+        // Mid-size (e.g. 16" MBP) blends smoothly between top-anchored and centred.
+        let midTop = PaneLayout.overlayTopInset(windowHeight: 1080)
+        XCTAssertGreaterThan(midTop, 1080 * 0.15)
+        XCTAssertLessThan(midTop, (1080 - 440) / 2)
+    }
+
+    @MainActor
+    func testCanShowInHistoryRefusesRemovedRemoteHost() throws {
+        let database = try TempleDB.inMemory()
+        let model = AppModel(
+            surfaceFactory: FakeTerminalSurfaceFactory(),
+            engines: [FakeEngine(CatalogFixtureIndex(projects: []))],
+            database: database,
+            settings: SettingsStore(defaults: Fixture.uniqueDefaults()),
+            overlay: SessionOverlayStore(db: database)
+        )
+        XCTAssertTrue(model.canShowInHistory(host: .local))
+        let removedHost = HostID(rawValue: "removed-box")
+        XCTAssertFalse(model.canShowInHistory(host: removedHost))
+        model.showInHistory(SessionKey(id: "sess-1", host: removedHost))
+        XCTAssertEqual(model.history.page, HistoryPage.thisMac, "must not strand History on a removed host's page")
+    }
+
+    @MainActor
+    func testTabSwitcherScrollOriginDoesNotJerkOnFirstStep() throws {
+        let database = try TempleDB.inMemory()
+        var rows: [Session] = []
+        for i in 0..<14 {
+            rows.append(Fixture.row("tab-\(i)", project: "/work/p\(i % 3)", title: "Session \(i)", updated: Double(100 - i)))
+        }
+        Fixture.join(rows, to: database)
+        let model = AppModel(
+            surfaceFactory: FakeTerminalSurfaceFactory(),
+            engines: [FakeEngine(CatalogFixtureIndex(projects: []))],
+            database: database,
+            settings: SettingsStore(defaults: Fixture.uniqueDefaults()),
+            overlay: SessionOverlayStore(db: database)
+        )
+        for row in rows {
+            model.openSessions.openSession(row)
+        }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1512, height: 949),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        let root = NSHostingView(rootView: RootView().environmentObject(model).frame(width: 1512, height: 949))
+        window.contentView = root
+        window.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+
+        func findSwitcherScrollView(in view: NSView) -> NSScrollView? {
+            if let sv = view as? NSScrollView, abs(sv.frame.width - TabSwitcherHUD.width) < 2 {
+                return sv
+            }
+            for sub in view.subviews {
+                if let found = findSwitcherScrollView(in: sub) { return found }
+            }
+            return nil
+        }
+
+        model.advanceTabSwitcher(by: 1)
+        window.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        let sv = try XCTUnwrap(findSwitcherScrollView(in: root))
+        XCTAssertEqual(sv.documentVisibleRect.origin.y, 0, accuracy: 0.5,
+                       "scroll view must start flush at y=0 (scaleEffect shifted it +4 pt)")
+
+        model.advanceTabSwitcher(by: 1)
+        window.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(sv.documentVisibleRect.origin.y, 0, accuracy: 0.5,
+                       "first ⌃⇥ step must not jerk the scroll origin")
+    }
 }

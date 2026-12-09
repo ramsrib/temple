@@ -2218,6 +2218,12 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    /// Whether `host` currently has a History page to jump to: always true for
+    /// This Mac, and true for a remote host while it is still enabled.
+    public func canShowInHistory(host: HostID) -> Bool {
+        host.isLocal || history.enabledHosts().contains(host)
+    }
+
     /// History, narrowed to one session: where a row with no folder can be
     /// seen and archived (⌘K's Return on such a row, a folderless chip's
     /// "Show in History"). Filters left from an earlier visit give way —
@@ -2225,6 +2231,7 @@ public final class AppModel: ObservableObject {
     /// The session's own host's page (ADR-041): the same id on another
     /// host is another session, and is not shown for it.
     public func showInHistory(_ session: SessionKey) {
+        guard canShowInHistory(host: session.host) else { return }
         history.cancelPendingCommands()
         history.page = session.host.isLocal ? .thisMac : .host(session.host)
         history.justArchivedChip = nil

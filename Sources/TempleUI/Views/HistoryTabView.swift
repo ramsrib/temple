@@ -1081,10 +1081,10 @@ private struct HistoryPageRow: View, Equatable {
         } else {
             // Members without a directory have no rail row, so History also
             // owns an archive route. Open tabs must be closed first, as in the rail.
-            Button(inputs.activity != nil ? "Focus" : "Open") { history.open(session) }
+            Button("Open") { history.open(session) }
                 .disabled(!session.canResume)
             if session.canArchive {
-                Button("Archive session") { history.archive(session, undoManager: undoManager) }
+                Button("Archive") { history.archive(session, undoManager: undoManager) }
             }
             if let conflict = session.conflict {
                 Button("Import into Temple…") {}.disabled(true)

@@ -249,6 +249,11 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
     /// its grid (libghostty's layer is top-left gravity, so the frame stays
     /// put and crisp) and takes the final size once, when the window lands.
     /// An edge drag still reflows live: the terminal follows the pointer.
+    ///
+    /// Note: Antigravity (`agy`) briefly flashes blank on any resize (even a
+    /// single SIGWINCH) because ~170 ms after resize it emits `\x1b[2J\x1b[3J\x1b[H`
+    /// without DEC Synchronized Output (`?2026h`/`l`) before replaying its
+    /// buffer (measured 2026-12-09; see ADR-040). Not a surface bug.
     private var animatedResize: Bool?
 
     /// The window is animating its frame and this view is holding its grid.
