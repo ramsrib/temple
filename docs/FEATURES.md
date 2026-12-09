@@ -268,7 +268,10 @@ The sidebar and tab bar form a two-part navigation model:
   rather than like `⌘K`: hold `⌘` and tap `P` to walk the projects you have work
   open in, most recently used first, and release `⌘` to land — so one tap returns
   you to the project you were just in. Each tile says how many tabs the project
-  has open; the project you are leaving says *You're here* too. Landing on a project returns you to the session you last used there.
+  has open; the project you are leaving has a filled folder and an
+  outline, as the app switcher marks nothing in words. A dot on a folder
+  says an agent there is working (green) or wants you (orange), and keeps
+  up while the switcher is open. Landing on a project returns you to the session you last used there.
   More projects than fit the window scroll sideways, the edge cutting a
   tile in half to say there are more; the row stands still while you walk
   the tiles it shows and moves one tile a tap past them (ADR-053).

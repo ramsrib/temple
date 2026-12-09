@@ -499,14 +499,6 @@ private struct ProjectSwitcherRow: View {
         model.openSessions.tabs.filter { $0.kind == .session && $0.projectKey == path }
     }
 
-    /// The loudest state among them: someone waiting on you outranks someone working.
-    private var activity: ActivityState? {
-        let states = tabs.map(\.activity)
-        if states.contains(.needsAttention) { return .needsAttention }
-        if states.contains(.running) { return .running }
-        return nil
-    }
-
     /// The folder the project sits in — what tells two worktrees of one repo apart.
     private var parent: String {
         let tilde = (path.path as NSString).abbreviatingWithTildeInPath
@@ -535,7 +527,8 @@ private struct ProjectSwitcherRow: View {
 
                 Spacer(minLength: 8)
 
-                if let activity { ActivityDot(state: activity, size: 5) }
+                // The loudest state among them, kept live (`ProjectActivityDot`).
+                ProjectActivityDot(tabs: tabs, size: 5)
                 Text("\(tabs.count)")
                     .font(.system(size: 11).monospacedDigit())
                     .foregroundStyle(.secondary)

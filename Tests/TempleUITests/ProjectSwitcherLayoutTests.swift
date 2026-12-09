@@ -66,12 +66,18 @@ final class ProjectSwitcherLayoutTests: XCTestCase {
         }
     }
 
-    /// Every tile counts its open tabs; the project you are leaving says
-    /// so as well, without losing its count (cold read, 2026-11-29).
-    func testTheCaptionCountsOpenTabsAndMarksWhereYouAre() {
-        XCTAssertEqual(ProjectSwitcherHUD.caption(tabs: 1, isCurrent: false), "1 tab open")
-        XCTAssertEqual(ProjectSwitcherHUD.caption(tabs: 3, isCurrent: false), "3 tabs open")
-        XCTAssertEqual(ProjectSwitcherHUD.caption(tabs: 3, isCurrent: true), "You're here · 3 tabs open")
-        XCTAssertEqual(ProjectSwitcherHUD.caption(tabs: 0, isCurrent: true), "You're here")
+    /// Every tile counts its open tabs, the current one included: its
+    /// filled folder and outline mark it, not words (owner, 2026-12-08).
+    func testTheCaptionCountsOpenTabsTheSameOnEveryTile() {
+        XCTAssertEqual(ProjectSwitcherHUD.caption(tabs: 1), "1 tab open")
+        XCTAssertEqual(ProjectSwitcherHUD.caption(tabs: 3), "3 tabs open")
+        XCTAssertEqual(ProjectSwitcherHUD.caption(tabs: 0), "No tabs open")
+    }
+
+    func testTheDotShowsTheLoudestState() {
+        XCTAssertEqual(ProjectActivityDot.state(of: [.running, .needsAttention, .idle]), .needsAttention)
+        XCTAssertEqual(ProjectActivityDot.state(of: [.idle, .running]), .running)
+        XCTAssertNil(ProjectActivityDot.state(of: [.idle]))
+        XCTAssertNil(ProjectActivityDot.state(of: []))
     }
 }

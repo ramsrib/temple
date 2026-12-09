@@ -4044,3 +4044,27 @@ icon moves there, so it must be easy to ignore. Mentes ed58e336.
   and the .app both have it. The bare SwiftPM binary has a generic icon
   with no copper, so there it does nothing.
 
+
+## ADR-058 — ⌘P's tiles: one caption for every tile, and dots that keep up
+
+**Date:** 2026-12-08 · **Status:** Accepted
+
+**Context.** The cold read of 2026-11-29 replaced the current project's
+"current" with "You're here · N tabs open". In the owner's row it was the
+longest caption and was cut off ("You're here · 2 tabs…"), and he found it
+verbose: the tile already says it is the current project with a filled
+folder and an outline, and the macOS app switcher labels its current app
+in no way at all. Separately, a tile's dot (green: an agent there is
+running; orange: one wants you) was computed from the model, which does
+not republish a tab's state, so it kept the state it opened with while
+⌘ was held. The ⌘N picker's rows had the same gap.
+
+**Decision.** Every tile's caption is the count alone: "N tab(s) open",
+or "No tabs open" for a current project with none. The current tile keeps
+its filled folder and outline. A project's dot is `ProjectActivityDot`,
+which watches each of the project's tabs (`$activity`) and is used by the
+⌘P tiles and the ⌘N picker rows.
+
+**Not done.** The dot stays a dot, not the moving agent mark of ADR-056:
+a project can hold several agents of different kinds, and no one mark
+stands for them all.

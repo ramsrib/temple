@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import TempleCore
 
 /// ⌘P — the project switcher, shaped like the macOS app switcher rather than
@@ -134,21 +135,18 @@ struct ProjectSwitcherHUD: View {
         return current
     }
 
-    /// The tile's last line: how many tabs the project has open, and on the
-    /// project you are leaving, that you are there. "current" read as "now"
-    /// or "up to date" and took the count's place; "N sessions" left open
-    /// whether it meant open, running, or ever (cold read, 2026-11-29).
-    nonisolated static func caption(tabs: Int, isCurrent: Bool) -> String {
-        let count = "\(tabs) tab\(tabs == 1 ? "" : "s")"
-        guard isCurrent else { return count + " open" }
-        return tabs == 0 ? "You're here" : "You're here · \(count) open"
+    /// The tile's last line: how many tabs the project has open, the same
+    /// on every tile. The project you are leaving is marked by its filled
+    /// folder and outline, as the macOS app switcher marks nothing: "You're
+    /// here" on it was the longest caption in the row and was cut off
+    /// (owner, 2026-12-08). "N sessions" left open whether it meant open,
+    /// running, or ever (cold read, 2026-11-29).
+    nonisolated static func caption(tabs: Int) -> String {
+        tabs == 0 ? "No tabs open" : "\(tabs) tab\(tabs == 1 ? "" : "s") open"
     }
 
     private func tile(_ path: ProjectKey, selected: Bool, hostLine: Bool) -> some View {
         let tabs = model.openSessions.tabs.filter { $0.kind == .session && $0.projectKey == path }
-        let states = tabs.map(\.activity)
-        let activity: ActivityState? = states.contains(.needsAttention) ? .needsAttention
-            : (states.contains(.running) ? .running : nil)
         let isCurrent = path == current
 
         return VStack(spacing: 6) {
@@ -161,9 +159,7 @@ struct ProjectSwitcherHUD: View {
                     .frame(width: 72, height: 44)
                 // An agent working (or waiting on you) in a project you are NOT
                 // looking at is the whole reason to glance at this list.
-                if let activity {
-                    ActivityDot(state: activity, size: 9)
-                }
+                ProjectActivityDot(tabs: tabs, size: 9)
             }
 
             // The name and the machine on lines of their own: one string
@@ -189,9 +185,8 @@ struct ProjectSwitcherHUD: View {
                 // optical difference: "This Mac" ends on capitals' line and
                 // "1 session" starts on lowercase's, so equal spacing
                 // measured equal (18 px each) and still looked a line apart.
-                Text(Self.caption(tabs: tabs.count, isCurrent: isCurrent))
-                    .font(.system(size: 12, weight: isCurrent ? .medium : .regular))
-                    .tracking(isCurrent ? 0.4 : 0)
+                Text(Self.caption(tabs: tabs.count))
+                    .font(.system(size: 12))
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
                     .padding(.top, hostLine ? Self.lineGap - Self.capToXHeight : Self.lineGap)
@@ -216,3 +211,33 @@ struct ProjectSwitcherHUD: View {
     }
 
 }
+
+/// A project's state as one dot: orange when any of its tabs wants you,
+/// green when any is running, nothing otherwise. It watches the tabs
+/// themselves: the switcher's tiles are built from the model, which does
+/// not republish a tab's state, so a tile kept the dot it opened with
+/// while ⌘ was held.
+struct ProjectActivityDot: View {
+    let tabs: [SessionTab]
+    let size: CGFloat
+    /// The latest state each tab announced (`@Published` sends it before
+    /// the property changes, so the tab itself may not have it yet).
+    @State private var announced: [SessionTab.ID: ActivityState] = [:]
+
+    static func state(of states: [ActivityState]) -> ActivityState? {
+        if states.contains(.needsAttention) { return .needsAttention }
+        if states.contains(.running) { return .running }
+        return nil
+    }
+
+    var body: some View {
+        let state = Self.state(of: tabs.map { announced[$0.id] ?? $0.activity })
+        Group {
+            if let state { ActivityDot(state: state, size: size) }
+        }
+        .onReceive(Publishers.MergeMany(tabs.map { tab in tab.$activity.map { (tab.id, $0) } })) { id, state in
+            if announced[id] != state { announced[id] = state }
+        }
+    }
+}
+
