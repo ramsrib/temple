@@ -848,7 +848,7 @@ private struct TabChip: View {
     }
 
     private var chipBackground: some View {
-        let shape = RoundedRectangle(cornerRadius: dragged ? 6 : 0, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
         let wash: Color = if dragged {
             // Active-strength wash, not heavier: the border and shadow
             // already say "lifted", and a darker fill dimmed the title.
@@ -863,16 +863,12 @@ private struct TabChip: View {
             // chips, and active/hover fills seat the tab without shouting.
             isActive ? Palette.selectionFill : hovering ? Palette.hoverFill : Color.clear
         }
-        let dragBorder: Color = if dragged {
-            colorMark?.color.opacity(0.30) ?? Palette.hairline
+        let borderColor: Color = if dragged {
+            colorMark?.color.opacity(0.28) ?? Palette.hairline
+        } else if let mark = colorMark?.color {
+            mark.opacity(isActive ? 0.22 : 0)
         } else {
-            .clear
-        }
-        let activeBarColor: Color = if let mark = colorMark?.color {
-            mark.opacity(0.65)
-        } else {
-            Color(light: NSColor(white: 0, alpha: 0.42),
-                  dark: NSColor(white: 1, alpha: 0.50))
+            Palette.hairline.opacity(isActive ? 1 : 0)
         }
         return ZStack {
             // Opaque base only while lifted in hand so sliding neighbors never
@@ -885,15 +881,7 @@ private struct TabChip: View {
             shape
                 .fill(wash)
         }
-        .overlay(alignment: .bottom) {
-            // Full-height, gapless chips carry no 4-sided border at rest; a
-            // quiet 2 pt bottom accent bar anchors the active tab cleanly.
-            Rectangle()
-                .fill(activeBarColor)
-                .frame(height: 2)
-                .opacity(isActive && !dragged ? 1 : 0)
-        }
-        .overlay(shape.strokeBorder(dragBorder, lineWidth: 1))
+        .overlay(shape.strokeBorder(borderColor, lineWidth: 1))
     }
 }
 
