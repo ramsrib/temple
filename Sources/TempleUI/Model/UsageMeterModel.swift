@@ -1,12 +1,14 @@
 import SwiftUI
 import TempleCore
 
-/// Subscription usage in the sidebar footer, read natively:
-/// Claude from the OAuth usage endpoint (live), Codex from its rollout-log
-/// snapshot (fresh as the last Codex turn). See SubscriptionUsage.swift for
-/// the mechanics; both readers return nil on any surprise, and nil renders
-/// as NOTHING — a user without a subscription (or with a changed endpoint)
-/// never sees an error, just no meter.
+/// Subscription usage in the sidebar footer. Each agent's own CLI is asked
+/// (ADR-059): Claude Code's `get_usage`, Codex's `account/rateLimits/read`,
+/// `agy usage` (ADR-047). When a CLI can't be asked, Claude falls back to
+/// the OAuth usage endpoint with the token Temple reads itself (ADR-035) and
+/// Codex to its rollout-log snapshot (fresh as the last Codex turn). Every
+/// reader returns nil on any surprise, and nil renders as NOTHING — a user
+/// without a subscription (or with a changed endpoint) never sees an error,
+/// just no meter.
 @MainActor
 public final class UsageMeterModel: ObservableObject {
     @Published private(set) var claude: ClaudeUsage?
@@ -66,8 +68,36 @@ public final class UsageMeterModel: ObservableObject {
     private var started = false
 
     /// Seams for tests.
-    var claudeFetch: @Sendable (_ interactive: Bool) async -> ClaudeUsageReader.Outcome = { await ClaudeUsageReader.read(interactive: $0) }
+    var claudeFetch: @Sendable (_ request: ClaudeUsageSource.Request) async -> ClaudeUsageReader.Outcome = { await ClaudeUsageSource.read($0) }
+    /// The rollout-log snapshot: Codex's fallback when it can't be asked.
     var codexFetch: @Sendable () async -> CodexUsage? = { CodexUsageReader.read() }
+    var codexLiveFetch: @Sendable (_ request: CodexLiveUsage.Request) async -> CodexLiveUsage.Outcome = { await CodexLiveUsage.read($0) }
+    /// The `claude` and `codex` Temple's sessions run, or nil while none is
+    /// known. `AppModel` answers from the toolchain; the defaults keep tests
+    /// from ever running a real CLI.
+    var claudePath: @MainActor () -> String? = { nil }
+    var codexPath: @MainActor () -> String? = { nil }
+    /// False in a demo (see `CodexLiveUsage.Request.backgroundServer`).
+    var codexBackgroundServer = true
+    /// Whether the toolchain has reported at least once. Until it has, a nil
+    /// `claudePath` means "not known yet", not "no claude": falling back then
+    /// would read the sign-in in-process — the one path that can need a
+    /// Keychain prompt — on every launch. So Claude waits for it.
+    var toolchainReported: @MainActor () -> Bool = { true }
+    private var claudeWaitingForToolchain = false
+
+    /// Claude Code says its sign-in has no plan (an API key, another
+    /// provider): no figures, and the card says why.
+    @Published private(set) var claudeNoPlanLimits: NoPlanLimitsReason?
+    /// Claude Code says it is not signed in.
+    @Published private(set) var claudeSignedOut = false
+    /// What Codex said instead of limits, when it did.
+    @Published private(set) var codexNotice: CodexLiveUsage.Outcome?
+    @Published private(set) var codexUpdatedAt: Date?
+    /// Live Codex reads in a row that produced nothing, as for Claude.
+    @Published private(set) var codexMissedRefreshes = 0
+    /// False in a demo: the in-process read would read the real sign-in.
+    var claudeKeychainAllowed = true
 
     /// Tripped by a no-credentials read, and it silences every AUTOMATIC poll
     /// from then on: the credential lookup is what raises the macOS Keychain
@@ -83,7 +113,7 @@ public final class UsageMeterModel: ObservableObject {
     /// eight-day-old app showing eight-day-old percentages, with a Codex
     /// section beside them updating normally. `manualRefresh()` clears it, so
     /// the refresh control is a real way out and not a spinning no-op.
-    private var claudeCredentialsMissing = false
+    private(set) var claudeCredentialsMissing = false
     /// Set by a 429: no Claude reads until it passes.
     private var claudeBackoffUntil: Date = .distantPast
     /// The endpoint refused the token (401). Polling continues — it costs
@@ -107,7 +137,19 @@ public final class UsageMeterModel: ObservableObject {
 
     private var timer: Timer?
     private var activationObserver: NSObjectProtocol?
+    private var lockObservers: [NSObjectProtocol] = []
     private var lastAttempt: Date = .distantPast
+    /// Whether a timer poll would be seen. Each one starts a CLI now, so
+    /// none runs while Temple is hidden or the screen is locked; coming back
+    /// reads at once, through activation or the unlock observer. Asked when
+    /// the poll fires, so a launch into a locked session counts too.
+    var timerPollWanted: @MainActor () -> Bool = { !(NSApp?.isHidden ?? false) }
+    var screenLocked: @MainActor () -> Bool = { UsageMeterModel.screenIsLocked() }
+
+    static func screenIsLocked() -> Bool {
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        return (session["CGSSessionScreenIsLocked"] as? Bool) ?? false
+    }
 
     public init() {}
 
@@ -124,13 +166,27 @@ public final class UsageMeterModel: ObservableObject {
         }
         refreshIfIdle(floor: activationFloor)   // launch: lastAttempt is distantPast
         timer = Timer.scheduledTimer(withTimeInterval: refreshInterval, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refreshIfIdle(floor: 0) }
+            Task { @MainActor in
+                guard let self else { return }
+                guard self.timerPollWanted() else {
+                    UsageLog.info("refresh: skipped, Temple is hidden or the screen is locked")
+                    return
+                }
+                self.refreshIfIdle(floor: 0, fromTimer: true)
+            }
         }
         activationObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor in self?.refreshIfIdle(floor: self?.activationFloor ?? 0) }
         }
+        lockObservers = [
+            DistributedNotificationCenter.default().addObserver(
+                forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in self?.refreshIfIdle(floor: self?.activationFloor ?? 0) }
+            },
+        ]
     }
 
     /// An unattended refresh: skipped while one is already in flight, and
@@ -143,22 +199,35 @@ public final class UsageMeterModel: ObservableObject {
     /// wasteful: they finish in either order, so an older reading can land on
     /// top of a newer one, and a `.noCredentials` from the loser can latch the
     /// breaker over the winner's success.
-    private func refreshIfIdle(floor: TimeInterval) {
+    private func refreshIfIdle(floor: TimeInterval, fromTimer: Bool = false) {
         Task { @MainActor [weak self] in
             guard let self, !self.refreshing,
                   Date().timeIntervalSince(self.lastAttempt) > floor else { return }
-            await self.refreshNow(interactive: false)
+            // No unattended read while the screen is locked, whatever asked
+            // for it (launch, the toolchain, the timer): unlocking reads.
+            guard !self.screenLocked() else {
+                UsageLog.info("refresh: skipped, the screen is locked")
+                return
+            }
+            await self.refreshNow(interactive: false, fromTimer: fromTimer)
         }
     }
 
     /// The toolchain changed: ask now if a poll found no agy, or the agy
     /// to ask is no longer the one asked last.
     public func toolchainChanged() {
+        // A refresh in flight now sees this when it ends (see `refreshNow`).
+        if claudeWaitingForToolchain, toolchainReported(), !refreshing {
+            claudeWaitingForToolchain = false
+            refreshIfIdle(floor: 0)
+        }
         let path = geminiAgyPath()
         let changed = noteGeminiSource(path)
         // While a read runs, its end sees the change and asks again itself:
         // a read queued here as well would ask the new agy twice.
         guard started, path != nil, !geminiRefreshing, geminiWaitingForAgy || changed else { return }
+        // Unattended, so not while the screen is locked: unlocking reads.
+        guard !screenLocked() else { return }
         Task { await refreshGemini(manual: false) }
     }
 
@@ -319,7 +388,8 @@ public final class UsageMeterModel: ObservableObject {
     /// refresh control passes true (see `manualRefresh`).
     /// `includeGemini`: start an unattended Gemini read too. A click asks
     /// Gemini itself (`requestGemini`), so its refresh passes false.
-    func refreshNow(interactive: Bool = false, includeGemini: Bool = true) async {
+    /// `fromTimer`: the five-minute poll, which paces the setup-token read.
+    func refreshNow(interactive: Bool = false, includeGemini: Bool = true, fromTimer: Bool = false) async {
         // The guard lives where the work starts, not where it was queued:
         // two calls in one turn would otherwise both pass a check against
         // state neither has moved yet.
@@ -351,78 +421,242 @@ public final class UsageMeterModel: ObservableObject {
             if pendingInteractiveRefresh {
                 pendingInteractiveRefresh = false
                 Task { await self.refreshNow(interactive: true, includeGemini: false) }
+            } else if claudeWaitingForToolchain, toolchainReported() {
+                // The toolchain reported while this refresh ran without it.
+                claudeWaitingForToolchain = false
+                self.refreshIfIdle(floor: 0)
             }
         }
         if includeGemini { Task { await self.refreshGemini(manual: false) } }
-        async let codexReading = codexFetch()
+        // Each provider shows its answer as soon as it has one: a slow Codex
+        // read must not hold Claude's figures back, nor a Keychain prompt
+        // Codex's.
+        async let claudeShown = refreshClaude(interactive: interactive, fromTimer: fromTimer)
+        async let codexShown = refreshCodex()
+        let (newClaude, newCodex) = await (claudeShown, codexShown)
+        if newClaude || newCodex { updatedAt = Date() }
+    }
+
+    /// True when it put new Claude figures on screen.
+    private func refreshClaude(interactive: Bool, fromTimer: Bool) async -> Bool {
         var newClaude: ClaudeUsage?
-        if claudeCredentialsMissing {
+        var claudeAsked = true
+        let path = claudePath()
+        if claudeCredentialsMissing, path == nil {
+            // The breaker (ADR-035) holds back the in-process read only; with
+            // a claude to ask, it is asked regardless. A skipped poll is
+            // still a miss: nothing failing must not hide rotting figures.
             UsageLog.info("claude: skipped, waiting for the refresh control (no credentials or no permission)")
         } else if Date() < claudeBackoffUntil {
             UsageLog.info("claude: skipped, rate-limit backoff until \(self.claudeBackoffUntil)")
+        } else if path == nil, !toolchainReported() {
+            claudeAsked = false
+            claudeWaitingForToolchain = true
+            UsageLog.info("claude: skipped, waiting for the toolchain to find claude")
         } else {
-            let outcome = await claudeFetch(interactive)
-            // Any answer from the endpoint proves the credentials were read:
-            // permission is no longer the problem, whatever the answer was.
-            if claudeNeedsPermission, outcome.credentialsWereRead {
-                claudeNeedsPermission = false
-                UsageLog.notice("claude usage: keychain access granted")
-            }
-            switch outcome {
-            case .usage(let usage):
-                newClaude = usage
-                UsageLog.info("claude usage: ok — \(Self.summary(usage))")
-                if claudeSignInStale {
-                    claudeSignInStale = false
-                    UsageLog.notice("claude usage: sign-in accepted again")
-                }
-            case .unauthorized:
-                // Transitions log at notice — the persisted level — so the
-                // first refusal is still on disk days later; a repeat is info.
-                if claudeSignInStale {
-                    UsageLog.info("claude usage: 401 again; still waiting for a new sign-in")
-                } else {
-                    claudeSignInStale = true
-                    UsageLog.notice("claude usage: 401 — the token was rejected; a new Claude Code sign-in is needed")
-                }
-            case .needsPermission:
-                // Same breaker as no credentials — unattended polls must not
-                // keep asking — but a different line on the card, because
-                // the fix is one click away rather than a sign-in.
-                claudeCredentialsMissing = true
-                if !claudeNeedsPermission {
-                    claudeNeedsPermission = true
-                    UsageLog.notice("claude usage: the keychain item needs a prompt; automatic polls suspended until the refresh control asks")
-                }
-            case .noCredentials:
-                claudeCredentialsMissing = true
-                // Nothing to grant permission for any more (signed out).
-                claudeNeedsPermission = false
-                // Every one of these paths leaves stale numbers on screen, and
-                // without a log the only symptom is a percentage that quietly
-                // stops moving — which is exactly how this went unnoticed for
-                // eight days. One line each makes it a `log show` away.
-                UsageLog.notice("claude usage: no credentials; automatic polls suspended until a manual refresh")
-            case .rateLimited:
-                claudeBackoffUntil = Date().addingTimeInterval(rateLimitBackoff)
-                UsageLog.info("claude usage: rate limited; backing off \(self.rateLimitBackoff)s")
-            case .endpointFailure(let status):
-                let what = status.map { "HTTP \($0)" + ($0 == 200 ? " (body did not parse)" : "") } ?? "no answer"
-                UsageLog.info("claude usage: \(what); keeping the last reading")
-            }
+        let outcome = await claudeFetch(ClaudeUsageSource.Request(
+            interactive: interactive, claudePath: path,
+            allowKeychain: claudeKeychainAllowed && !claudeCredentialsMissing,
+            keychainHeldByBreaker: claudeKeychainAllowed && claudeCredentialsMissing, paceSetupToken: fromTimer))
+        // Any answer from the endpoint proves the credentials were read:
+        // permission is no longer the problem, whatever the answer was.
+        if claudeNeedsPermission, outcome.credentialsWereRead {
+            claudeNeedsPermission = false
+            UsageLog.notice("claude usage: keychain access granted")
         }
-        let newCodex = await codexReading
+        // What Claude Code said about its sign-in stands until it says
+        // something else: a skipped or failed read is no news.
+        // The in-process read is not Claude Code's word: its figures never
+        // overrule what the CLI said about its own sign-in.
+        let fromClaudeCode: Bool
+        if case .usage(let usage) = outcome { fromClaudeCode = usage.source != .endpoint } else { fromClaudeCode = false }
+        switch outcome {
+        case .signedOut: claudeNoPlanLimits = nil
+        case .usage where fromClaudeCode: claudeNoPlanLimits = nil
+        default: break
+        }
+        switch outcome {
+        case .noPlanLimits: claudeSignedOut = false
+        case .usage where fromClaudeCode: claudeSignedOut = false
+        default: break
+        }
+        // Figures from the CLI make the fallback's breaker moot: re-arm it.
+        // An unattended fallback never prompts, so this cannot cause one.
+        if case .usage(let usage) = outcome, usage.source != .endpoint, claudeCredentialsMissing {
+            claudeCredentialsMissing = false
+            UsageLog.info("claude usage: read by claude; the fallback may run again")
+        }
+        switch outcome {
+        case .usage(let usage):
+            newClaude = usage
+            UsageLog.info("claude usage: ok — \(Self.summary(usage))")
+            if claudeSignInStale {
+                claudeSignInStale = false
+                UsageLog.notice("claude usage: sign-in accepted again")
+            }
+        case .noPlanLimits(let reason):
+            // Not stale figures but no plan: whatever was shown belonged
+            // to another sign-in.
+            if claudeNoPlanLimits != reason {
+                UsageLog.notice("claude usage: claude's sign-in has no plan limits (\(reason == .apiKey ? "an API key" : "another provider")); meter hidden")
+            }
+            claudeNoPlanLimits = reason
+            claudeSignInStale = false
+            clearClaudeFigures()
+        case .signedOut:
+            if !claudeSignedOut { UsageLog.notice("claude usage: claude is signed out; meter hidden until it signs in") }
+            claudeSignedOut = true
+            claudeSignInStale = false
+            clearClaudeFigures()
+        case .unauthorized:
+            // Transitions log at notice — the persisted level — so the
+            // first refusal is still on disk days later; a repeat is info.
+            if claudeSignInStale {
+                UsageLog.info("claude usage: 401 again; still waiting for a new sign-in")
+            } else {
+                claudeSignInStale = true
+                UsageLog.notice("claude usage: 401 — the token was rejected; a new Claude Code sign-in is needed")
+            }
+        case .needsPermission:
+            // Same breaker as no credentials — unattended polls must not
+            // keep asking — but a different line on the card, because
+            // the fix is one click away rather than a sign-in.
+            claudeCredentialsMissing = true
+            if !claudeNeedsPermission {
+                claudeNeedsPermission = true
+                UsageLog.notice("claude usage: the keychain item needs a prompt; automatic polls suspended until the refresh control asks")
+            }
+        case .noCredentials:
+            claudeCredentialsMissing = true
+            // Nothing to grant permission for any more (signed out).
+            claudeNeedsPermission = false
+            // Every one of these paths leaves stale numbers on screen, and
+            // without a log the only symptom is a percentage that quietly
+            // stops moving — which is exactly how this went unnoticed for
+            // eight days. One line each makes it a `log show` away.
+            UsageLog.notice("claude usage: no credentials; automatic polls suspended until a manual refresh")
+        case .rateLimited:
+            claudeBackoffUntil = Date().addingTimeInterval(rateLimitBackoff)
+            UsageLog.info("claude usage: rate limited; backing off \(self.rateLimitBackoff)s")
+        case .notAsked:
+            // Deliberate (a paced setup-token, a demo's fallback): the
+            // figures are as fresh as allowed, not a miss.
+            claudeAsked = false
+        case .fallbackHeld:
+            // The breaker held the fallback back: a miss, as a skipped poll is.
+            break
+        case .endpointFailure(let status):
+            let what = status.map { "HTTP \($0)" + ($0 == 200 ? " (body did not parse)" : "") } ?? "no answer"
+            UsageLog.info("claude usage: \(what); keeping the last reading")
+        }
+        }
         // Keep the last good reading through a transient failure; only a
         // fresh success moves the numbers (or reveals the meter at all).
-        if newClaude != nil {
+        if let newClaude {
             claude = newClaude
             claudeUpdatedAt = Date()
             claudeMissedRefreshes = 0
-        } else {
+            return true
+        }
+        if claudeAsked, claudeNoPlanLimits == nil, !claudeSignedOut {
             claudeMissedRefreshes += 1
         }
-        if newCodex != nil { codex = newCodex }
-        if newClaude != nil || newCodex != nil { updatedAt = Date() }
+        return false
+    }
+
+    /// True when it put new Codex figures on screen.
+    private func refreshCodex() async -> Bool {
+        let request = CodexLiveUsage.Request(codexPath: codexPath(), backgroundServer: codexBackgroundServer)
+        let answer = await Self.readCodex(request, live: codexLiveFetch, snapshot: codexFetch)
+        return applyCodex(answer)
+    }
+
+    private func clearClaudeFigures() {
+        claude = nil
+        claudeUpdatedAt = nil
+        claudeMissedRefreshes = 0
+        claudeNeedsPermission = false
+    }
+
+    /// What one refresh learned about Codex: Codex's own answer, or, when it
+    /// could not be asked, the snapshot in its logs.
+    enum CodexAnswer: Sendable {
+        case live(CodexLiveUsage.Outcome)
+        case snapshot(CodexUsage?, liveFailure: String)
+    }
+
+    private nonisolated static func readCodex(
+        _ request: CodexLiveUsage.Request,
+        live: @Sendable (CodexLiveUsage.Request) async -> CodexLiveUsage.Outcome,
+        snapshot: @Sendable () async -> CodexUsage?
+    ) async -> CodexAnswer {
+        let outcome = await live(request)
+        guard case .failed(let reason) = outcome else { return .live(outcome) }
+        return .snapshot(await snapshot(), liveFailure: reason)
+    }
+
+    /// True when it put new figures on screen.
+    private func applyCodex(_ answer: CodexAnswer) -> Bool {
+        switch answer {
+        case .live(.usage(let usage)):
+            if codexNotice != nil { UsageLog.notice("codex usage: limits are back") }
+            codexNotice = nil
+            codex = usage
+            codexUpdatedAt = Date()
+            codexMissedRefreshes = 0
+            UsageLog.info("codex usage: ok — \(Self.summary(usage))")
+            return true
+        case .live(let notice):
+            // Signed out, an API key, a provider without plan limits: the
+            // figures on screen were another sign-in's.
+            if codexNotice != notice { UsageLog.notice("codex usage: \(Self.describe(notice)); meter hidden") }
+            codexNotice = notice
+            codex = nil
+            codexUpdatedAt = nil
+            codexMissedRefreshes = 0
+            return false
+        case .snapshot(let snapshot, let reason):
+            // What Codex said about its sign-in stands until Codex says
+            // otherwise: a failed read is no evidence of a new sign-in, and
+            // an old snapshot may be the previous account's.
+            if let notice = codexNotice {
+                UsageLog.info("codex usage: \(reason); still \(Self.describe(notice))")
+                return false
+            }
+            // A live reading on screen is fresher than any snapshot: keep it,
+            // and let the miss count say when it stopped being live.
+            if codex?.live == true {
+                codexMissedRefreshes += 1
+                UsageLog.info("codex usage: \(reason); keeping the last live reading")
+                return false
+            }
+            if let snapshot {
+                codex = snapshot
+                codexUpdatedAt = Date()
+                if reason != "no codex to ask" { UsageLog.info("codex usage: \(reason); showing the last turn's snapshot") }
+                return true
+            }
+            return false
+        }
+    }
+
+    nonisolated static func describe(_ outcome: CodexLiveUsage.Outcome) -> String {
+        switch outcome {
+        case .usage: return "limits"
+        case .spendOnly: return "its provider reports spend, not plan limits"
+        case .signedOut: return "codex is signed out"
+        case .noPlanLimits(.apiKey): return "codex uses an API key, which has no plan limits"
+        case .noPlanLimits(.otherProvider(_)): return "codex uses a provider without plan limits"
+        case .failed(let reason): return reason
+        }
+    }
+
+    /// As `claudeStaleSince`, for a live Codex reading. A snapshot carries
+    /// its own as-of line instead.
+    var codexStaleSince: Date? {
+        guard let codex, codex.live,
+              codexMissedRefreshes >= Self.staleAfterMissedRefreshes else { return nil }
+        return codexUpdatedAt
     }
 
     /// Refreshes in a row that produced no Claude reading — counting the ones
@@ -468,6 +702,13 @@ public final class UsageMeterModel: ObservableObject {
         for s in usage.scoped { parts.append("\(s.label) \(Int(s.pct.rounded()))%") }
         if let c = usage.creditsPct { parts.append("credits \(Int(c.rounded()))%") }
         return parts.isEmpty ? "no windows in the reply" : parts.joined(separator: ", ")
+    }
+
+    static func summary(_ usage: CodexUsage) -> String {
+        var parts: [String] = []
+        if let w = usage.fiveHour { parts.append("5h \(Int(w.pct.rounded()))%") }
+        if let w = usage.weekly { parts.append("weekly \(Int(w.pct.rounded()))%") }
+        return parts.joined(separator: ", ")
     }
 
     static func summary(_ usage: GeminiUsage) -> String {
@@ -533,11 +774,11 @@ public final class UsageMeterModel: ObservableObject {
     /// numbers only move when Codex itself runs a turn.
     var codexBreakdown: String? {
         guard let codex else { return nil }
-        let plan = codex.plan.map { " (\($0))" } ?? ""
+        let plan = CodexPlanName.label(for: codex.plan).map { " (\($0))" } ?? ""
         var lines = ["Codex\(plan)"]
         if let window = codex.fiveHour { lines.append("5-hour window: \(Int(window.pct.rounded()))%") }
         if let window = codex.weekly { lines.append("Weekly: \(Int(window.pct.rounded()))%") }
-        if let captured = codex.capturedAt {
+        if !codex.live, let captured = codex.capturedAt {
             lines.append("As of the last Codex turn, \(RelativeTime.string(from: captured))")
         }
         return lines.joined(separator: "\n")
@@ -547,6 +788,9 @@ public final class UsageMeterModel: ObservableObject {
         timer?.invalidate()
         if let activationObserver {
             NotificationCenter.default.removeObserver(activationObserver)
+        }
+        for observer in lockObservers {
+            DistributedNotificationCenter.default().removeObserver(observer)
         }
     }
 }

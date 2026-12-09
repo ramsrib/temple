@@ -2,12 +2,14 @@ import Foundation
 import os
 import Security
 
-// Subscription usage for Claude and Codex, read the way ccmeter reads it
-// (https://github.com/ramsrib — dotfiles CLI; the mechanics are ported 1:1):
+// Subscription usage for Claude and Codex. Since ADR-059 each CLI is asked
+// first (ClaudeUsageProbe.swift, CodexLiveUsage.swift); what is here is the
+// fallback when it can't be:
 //
 //   Claude : live read of the undocumented OAuth usage endpoint
 //            (GET api.anthropic.com/api/oauth/usage) using the Claude Code
-//            OAuth token from the Keychain / ~/.claude.
+//            OAuth token from the Keychain / ~/.claude (ADR-035). The only
+//            path that can need a Keychain prompt.
 //   Codex  : the most recent rate-limit snapshot Codex persists into its
 //            rollout logs — free, but only as fresh as the last Codex turn.
 //
@@ -18,7 +20,9 @@ import Security
 
 public struct UsageWindow: Equatable, Sendable {
     public let pct: Double
-    public init(pct: Double) { self.pct = pct }
+    /// Bounded, so a surprising value from a CLI or a header can never trap
+    /// an `Int(_:)` conversion downstream.
+    public init(pct: Double) { self.pct = pct.isNaN ? 0 : min(max(pct, 0), 1000) }
 }
 
 public struct ScopedUsage: Equatable, Sendable {
@@ -26,41 +30,74 @@ public struct ScopedUsage: Equatable, Sendable {
     public let pct: Double
     public init(label: String, pct: Double) {
         self.label = label
-        self.pct = pct
+        self.pct = UsageWindow(pct: pct).pct
+    }
+}
+
+/// Which of the card's windows a Codex window of this length is (ADR-059).
+/// Only the lengths the card has words for: a month is not "Weekly", nor two
+/// hours "5-hour". Used by the live read and the snapshot alike.
+public enum CodexWindowLength {
+    case fiveHour, weekly
+
+    public init?(minutes: Double) {
+        switch minutes {
+        case 240...360: self = .fiveHour
+        case (6 * 24 * 60)...(8 * 24 * 60): self = .weekly
+        default: return nil
+        }
     }
 }
 
 public struct ClaudeUsage: Equatable, Sendable {
+    /// Where a reading came from (ADR-059). The meter paces itself by it:
+    /// a setup-token's reading costs a model token, the others nothing.
+    public enum Source: Equatable, Sendable {
+        /// Claude Code's own `get_usage`.
+        case claudeCode
+        /// A setup-token's one-token request, read from the reply's headers.
+        case quotaHeaders
+        /// The usage endpoint, with the token Temple read itself (ADR-035).
+        case endpoint
+    }
+
     public let plan: String?
     public let fiveHour: UsageWindow?
     public let weekly: UsageWindow?
     public let scoped: [ScopedUsage]
     /// Extra-usage credit spend, when enabled (pct of the monthly limit).
     public let creditsPct: Double?
+    public let source: Source
 
     public init(plan: String?, fiveHour: UsageWindow?, weekly: UsageWindow?,
-                scoped: [ScopedUsage], creditsPct: Double?) {
+                scoped: [ScopedUsage], creditsPct: Double?, source: Source = .endpoint) {
         self.plan = plan
         self.fiveHour = fiveHour
         self.weekly = weekly
         self.scoped = scoped
         self.creditsPct = creditsPct
+        self.source = source
     }
 }
 
 public struct CodexUsage: Equatable, Sendable {
     public let plan: String?
-    /// When the snapshot was written (the rollout file's mtime).
+    /// When the snapshot was written (the rollout file's mtime); nil for a
+    /// live read, which is as of now.
     public let capturedAt: Date?
     public let fiveHour: UsageWindow?
     public let weekly: UsageWindow?
+    /// Read from Codex just now (`account/rateLimits/read`), not from the
+    /// last turn's snapshot in its logs.
+    public let live: Bool
 
     public init(plan: String?, capturedAt: Date?,
-                fiveHour: UsageWindow?, weekly: UsageWindow?) {
+                fiveHour: UsageWindow?, weekly: UsageWindow?, live: Bool = false) {
         self.plan = plan
         self.capturedAt = capturedAt
         self.fiveHour = fiveHour
         self.weekly = weekly
+        self.live = live
     }
 }
 
@@ -73,7 +110,7 @@ public enum ClaudeUsageReader {
     static let userAgent = "claude-code/2.1.201"
     static let keychainService = "Claude Code-credentials"
 
-    public enum Outcome: Sendable {
+    public enum Outcome: Equatable, Sendable {
         /// No token anywhere: no Keychain item carries one and there is no
         /// credentials file. The caller stops asking for the rest of the run
         /// (a sign-in lands in the Keychain without any action here, and the
@@ -95,13 +132,26 @@ public enum ClaudeUsageReader {
         /// caller should back off well past the normal poll interval.
         case rateLimited
         case usage(ClaudeUsage)
+        /// Claude Code says its sign-in is an API key, or another provider
+        /// than Anthropic: there are no plan limits to show (ADR-059).
+        case noPlanLimits(NoPlanLimitsReason)
+        /// Claude Code says it is not signed in. Unlike `noCredentials`, this
+        /// came from the CLI, which never prompts, so polls carry on and a
+        /// sign-in shows up by itself.
+        case signedOut
+        /// Deliberately not asked this time (a setup-token's paced read, a
+        /// demo's fallback): not a miss.
+        case notAsked
+        /// The CLI could not be asked and the in-process fallback was held
+        /// back (its breaker, ADR-035): a miss, as a skipped poll is.
+        case fallbackHeld
 
-        /// True for every outcome that came back from the endpoint — the
-        /// token was found and sent, whatever the answer.
+        /// True for every outcome that came back from the endpoint or from
+        /// Claude Code — the sign-in was read, whatever the answer.
         public var credentialsWereRead: Bool {
             switch self {
-            case .usage, .unauthorized, .rateLimited, .endpointFailure: return true
-            case .noCredentials, .needsPermission: return false
+            case .usage, .unauthorized, .rateLimited, .endpointFailure, .noPlanLimits, .signedOut: return true
+            case .noCredentials, .needsPermission, .notAsked, .fallbackHeld: return false
             }
         }
     }
@@ -224,13 +274,15 @@ public enum ClaudeUsageReader {
     }
 
     /// Pure mapping of the endpoint's JSON — tolerant: absent fields drop out.
-    public static func parse(_ data: Data, plan: String?) -> ClaudeUsage? {
+    /// Claude Code's `get_usage` answers `rate_limits` in the same shape.
+    public static func parse(_ data: Data, plan: String?, source: ClaudeUsage.Source = .endpoint) -> ClaudeUsage? {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         else { return nil }
 
         func window(_ any: Any?) -> UsageWindow? {
-            guard let dict = any as? [String: Any] else { return nil }
-            return UsageWindow(pct: (dict["utilization"] as? Double) ?? 0)
+            // No figure, no reading: a missing utilization is not 0%.
+            guard let dict = any as? [String: Any], let pct = dict["utilization"] as? Double else { return nil }
+            return UsageWindow(pct: pct)
         }
 
         // Model/surface-scoped caps (e.g. Fable) live only in `limits[]`.
@@ -246,14 +298,15 @@ public enum ClaudeUsageReader {
         var creditsPct: Double?
         if let extra = root["extra_usage"] as? [String: Any],
            extra["is_enabled"] as? Bool == true {
-            creditsPct = (extra["utilization"] as? Double) ?? 0
+            creditsPct = UsageWindow(pct: (extra["utilization"] as? Double) ?? 0).pct
         }
 
         return ClaudeUsage(plan: plan,
                            fiveHour: window(root["five_hour"]),
                            weekly: window(root["seven_day"]),
                            scoped: scoped,
-                           creditsPct: creditsPct)
+                           creditsPct: creditsPct,
+                           source: source)
     }
 
     // MARK: Credentials
@@ -467,11 +520,13 @@ public enum ClaudeUsageReader {
 // MARK: - Codex (rollout-log snapshot)
 
 public enum CodexUsageReader {
-    /// Same root resolution as CodexSessionStore, so `make demo` stays inside
-    /// its fake store.
+    /// The demo's store first, so `make demo` stays inside its fake store;
+    /// then CODEX_HOME, the home the live read asks about (ADR-059), so a
+    /// fallback never shows another profile's snapshot.
     public static func defaultSessionsRoot() -> URL {
-        let base = ProcessInfo.processInfo.environment["TEMPLE_CODEX_ROOT"]
-            .map { URL(fileURLWithPath: $0, isDirectory: true) }
+        let environment = ProcessInfo.processInfo.environment
+        let base = environment["TEMPLE_CODEX_ROOT"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? environment["CODEX_HOME"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true) }
             ?? FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent(".codex", isDirectory: true)
         return base.appendingPathComponent("sessions", isDirectory: true)
@@ -520,12 +575,11 @@ public enum CodexUsageReader {
         var weekly: UsageWindow?
         for slot in ["primary", "secondary"] {
             guard let window = last[slot] as? [String: Any] else { continue }
-            let pct = (window["used_percent"] as? Double) ?? 0
-            let minutes = (window["window_minutes"] as? Double) ?? 0
-            if minutes <= 24 * 60 {
-                fiveHour = UsageWindow(pct: pct)
-            } else {
-                weekly = UsageWindow(pct: pct)
+            guard let pct = window["used_percent"] as? Double else { continue }
+            switch (window["window_minutes"] as? Double).flatMap(CodexWindowLength.init(minutes:)) {
+            case .fiveHour?: fiveHour = UsageWindow(pct: pct)
+            case .weekly?: weekly = UsageWindow(pct: pct)
+            case nil: continue
             }
         }
         guard fiveHour != nil || weekly != nil else { return nil }

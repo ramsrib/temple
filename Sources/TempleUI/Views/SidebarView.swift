@@ -581,8 +581,16 @@ private struct UsageCard: View {
             let attention: String? = usage.claudeNeedsPermission
                 ? "Temple needs permission to read the Claude Code sign-in. Refresh to allow."
                 : usage.claudeSignInStale ? "Sign-in rejected. Run claude auth login." : nil
-            if let claude = usage.claude {
-                section(agent: .claude, name: "Claude", plan: claude.plan,
+            // What Claude Code said instead of figures (ADR-059). Facts about
+            // the sign-in, not failures: only signed out asks for anything.
+            let claudeNote: String? = usage.claudeSignedOut
+                ? "Claude Code is not signed in on this Mac. Run claude auth login in a terminal."
+                : usage.claudeNoPlanLimits.map(Self.claudeNoPlanLimitsLine)
+            if let claudeNote {
+                section(agent: .claude, name: "Claude", plan: nil, rows: [],
+                        footnote: claudeNote, showsRefresh: true, footnoteWarns: usage.claudeSignedOut)
+            } else if let claude = usage.claude {
+                section(agent: .claude, name: "Claude", plan: claude.plan?.capitalized,
                         rows: claudeRows(claude),
                         footnote: attention.map { $0 + (usage.claudeUpdatedAt.map { " Read \(RelativeTime.string(from: $0))." } ?? "") }
                             ?? usage.claudeStaleSince.map {
@@ -595,24 +603,33 @@ private struct UsageCard: View {
                 section(agent: .claude, name: "Claude", plan: nil, rows: [],
                         footnote: attention, showsRefresh: true, footnoteWarns: true)
             }
-            let claudeShown = usage.claude != nil || attention != nil
-            if claudeShown && usage.codex != nil {
+            let claudeShown = usage.claude != nil || attention != nil || claudeNote != nil
+            let codexNote = usage.codexNotice.flatMap(Self.codexLine)
+            let codexShown = usage.codex != nil || codexNote != nil
+            if claudeShown && codexShown {
                 Divider()
             }
-            if let codex = usage.codex {
-                section(agent: .codex, name: "Codex", plan: codex.plan,
+            if let codexNote {
+                section(agent: .codex, name: "Codex", plan: nil, rows: [],
+                        footnote: codexNote, showsRefresh: !claudeShown,
+                        footnoteWarns: usage.codexNotice == .signedOut)
+            } else if let codex = usage.codex {
+                // A live reading is silent until it stops being live; a
+                // snapshot says how old it is, always.
+                section(agent: .codex, name: "Codex", plan: CodexPlanName.label(for: codex.plan),
                         rows: codexRows(codex),
-                        footnote: codex.capturedAt.map {
-                            "As of the last Codex turn, \(RelativeTime.string(from: $0))"
-                        },
-                        showsRefresh: !claudeShown)
+                        footnote: codex.live
+                            ? usage.codexStaleSince.map { "Couldn't refresh. Read \(RelativeTime.string(from: $0))." }
+                            : codex.capturedAt.map { "As of the last Codex turn, \(RelativeTime.string(from: $0))" },
+                        showsRefresh: !claudeShown,
+                        footnoteWarns: codex.live && usage.codexStaleSince != nil)
             }
             // Signed out shows its advice with or without figures, as
             // Claude's does: the card is open because another meter has a
             // number, and this is where the remedy belongs.
             if usage.gemini != nil || usage.geminiSignedOut {
                 let gemini = usage.gemini ?? GeminiUsage(groups: [])
-                if claudeShown || usage.codex != nil { Divider() }
+                if claudeShown || codexShown { Divider() }
                 // Titled by the logo beside it (a "Gemini" heading by the
                 // Antigravity mark read as another app), each quota group a
                 // subheading, so Antigravity's Claude and GPT models are not
@@ -624,7 +641,7 @@ private struct UsageCard: View {
                             ? "Antigravity is signed out. Start an Antigravity session to sign in."
                                 + (usage.geminiUpdatedAt.map { " Read \(RelativeTime.string(from: $0))." } ?? "")
                             : usage.geminiStaleSince.map { "Couldn't refresh. Read \(RelativeTime.string(from: $0))." },
-                        showsRefresh: !claudeShown && usage.codex == nil,
+                        showsRefresh: !claudeShown && !codexShown,
                         footnoteWarns: usage.geminiSignedOut || usage.geminiStaleSince != nil)
             }
         }
@@ -656,6 +673,29 @@ private struct UsageCard: View {
         }
         .buttonStyle(.plain)
         .help("Refresh now")
+    }
+
+    // Each says on which machine and, where the person may want their
+    // plan's limits instead, how to get them (cold read, docs/copy-review.md).
+    static func claudeNoPlanLimitsLine(_ reason: NoPlanLimitsReason) -> String {
+        switch reason {
+        case .apiKey:
+            return "Claude Code uses an API key on this Mac, so there are no plan limits to show. To use your plan, remove the key and run claude auth login."
+        case .otherProvider(let name):
+            return "Claude Code uses \(name ?? "a provider other than Anthropic") on this Mac, so there are no plan limits to show."
+        }
+    }
+
+    static func codexLine(_ notice: CodexLiveUsage.Outcome) -> String? {
+        switch notice {
+        case .signedOut: return "Codex is not signed in on this Mac. Run codex login in a terminal."
+        case .noPlanLimits(.apiKey):
+            return "Codex uses an API key on this Mac, so there are no plan limits to show. To use your ChatGPT plan, run codex login."
+        case .noPlanLimits(.otherProvider):
+            return "Codex uses a provider other than OpenAI on this Mac, so there are no plan limits to show."
+        case .spendOnly: return "Codex uses a pay-as-you-go provider on this Mac, so there are no plan limits to show."
+        case .usage, .failed: return nil
+        }
     }
 
     private func claudeRows(_ claude: ClaudeUsage) -> [(String, Double)] {
@@ -693,7 +733,7 @@ private struct UsageCard: View {
                 Text(name)
                     .font(.system(size: 12, weight: .semibold))
                 if let plan {
-                    Text(plan.capitalized)
+                    Text(plan)
                         .font(.system(size: 9.5, weight: .medium))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 5)

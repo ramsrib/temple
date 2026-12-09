@@ -57,4 +57,70 @@ final class SupervisedCommandTests: XCTestCase {
         }
         XCTAssertLessThanOrEqual(openDescriptors(), before + 1, "a descriptor per run was left open")
     }
+
+    // MARK: A conversation over stdin
+
+    /// Without `answered`, the input is written and stdin closed at once.
+    func testInputIsWrittenAndClosed() throws {
+        let result = try SupervisedCommand.run("/bin/cat", [], timeout: 5, input: Data("one\ntwo\n".utf8))
+        XCTAssertEqual(result.output, "one\ntwo\n")
+        XCTAssertEqual(result.status, 0)
+        XCTAssertFalse(result.answered)
+    }
+
+    /// Exits on end of input before answering, as `codex app-server` does:
+    /// stdin stays open until the answer is in, then closes, and the command
+    /// ends by itself well inside the timeout.
+    func testStdinStaysOpenUntilAnswered() throws {
+        let script = "read line; sleep 0.3; echo \"got:$line\"; while read rest; do :; done; exit 0"
+        let started = Date()
+        let result = try SupervisedCommand.run("/bin/sh", ["-c", script], timeout: 10, input: Data("ask\n".utf8),
+                                               answered: { String(decoding: $0, as: UTF8.self).contains("got:ask\n") })
+        XCTAssertTrue(result.answered)
+        XCTAssertEqual(result.status, 0, "it saw its input end and exited by itself")
+        XCTAssertFalse(result.timedOut)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 3)
+    }
+
+    /// Answered, then ignores the end of its input: torn down after the
+    /// grace, and still reported as answered, not timed out.
+    func testAnAnsweredCommandThatStaysIsEnded() throws {
+        let started = Date()
+        let result = try SupervisedCommand.run("/bin/sh", ["-c", "echo done; exec sleep 30"], timeout: 20,
+                                               input: Data("x\n".utf8), answered: { !$0.isEmpty }, closeGrace: 0.3)
+        XCTAssertTrue(result.answered)
+        XCTAssertFalse(result.timedOut)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 4)
+    }
+
+    func testANeverAnsweredConversationTimesOut() throws {
+        let result = try SupervisedCommand.run("/bin/sh", ["-c", "while read l; do :; done"], timeout: 0.5,
+                                               input: Data("x\n".utf8), answered: { _ in false })
+        XCTAssertTrue(result.timedOut)
+        XCTAssertFalse(result.answered)
+    }
+
+    /// More than a pipe holds, to a command that starts reading late: all
+    /// of it arrives, fed from the supervised loop.
+    func testASlowReaderGetsAllItsInput() throws {
+        let big = Data(repeating: UInt8(ascii: "a"), count: 300 * 1024)
+        let result = try SupervisedCommand.run("/bin/sh", ["-c", "sleep 0.3; wc -c"], timeout: 10, input: big)
+        XCTAssertEqual(result.output.trimmingCharacters(in: .whitespacesAndNewlines), "\(300 * 1024)")
+    }
+
+    /// A command that never reads: the deadline still holds.
+    func testANonReaderCannotHoldTheRunner() throws {
+        let big = Data(repeating: UInt8(ascii: "a"), count: 300 * 1024)
+        let started = Date()
+        let result = try SupervisedCommand.run("/bin/sh", ["-c", "exec sleep 30"], timeout: 0.5, input: big)
+        XCTAssertTrue(result.timedOut)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 4)
+    }
+
+    /// Exits without reading: writing to it must not raise SIGPIPE here.
+    func testACommandThatReadsNothingDoesNotTakeUsDown() throws {
+        let big = Data(repeating: UInt8(ascii: "a"), count: 256 * 1024)
+        let result = try SupervisedCommand.run("/usr/bin/true", [], timeout: 5, input: big)
+        XCTAssertEqual(result.status, 0)
+    }
 }

@@ -16,11 +16,12 @@ private actor AskRecorder {
 @MainActor
 final class UsageMeterTests: XCTestCase {
     private func claude(fiveHour: Double? = nil, weekly: Double? = nil,
-                        scoped: [ScopedUsage] = [], credits: Double? = nil) -> ClaudeUsage {
+                        scoped: [ScopedUsage] = [], credits: Double? = nil,
+                        source: ClaudeUsage.Source = .endpoint) -> ClaudeUsage {
         ClaudeUsage(plan: "team",
                     fiveHour: fiveHour.map(UsageWindow.init),
                     weekly: weekly.map(UsageWindow.init),
-                    scoped: scoped, creditsPct: credits)
+                    scoped: scoped, creditsPct: credits, source: source)
     }
 
     func testHeadlineIsTheMostConstrainedWindow() async {
@@ -243,7 +244,7 @@ final class UsageMeterTests: XCTestCase {
         XCTAssertNil(model.claudeHeadlinePct)
         XCTAssertEqual(model.codexHeadlinePct, 17)
         XCTAssertNil(model.claudeBreakdown)
-        XCTAssertTrue((model.codexBreakdown ?? "").contains("Codex (pro)"))
+        XCTAssertTrue((model.codexBreakdown ?? "").contains("Codex (Pro 200)"), "the plan by the name Codex gives it")
         XCTAssertTrue((model.codexBreakdown ?? "").contains("Weekly: 17%"))
     }
 
@@ -288,7 +289,8 @@ final class UsageMeterTests: XCTestCase {
         let model = UsageMeterModel()
         let reading = claude(fiveHour: 20)
         let asks = AskRecorder()
-        model.claudeFetch = { interactive in
+        model.claudeFetch = { request in
+            let interactive = request.interactive
             await asks.record(interactive)
             return interactive ? .usage(reading) : .needsPermission
         }
@@ -321,7 +323,8 @@ final class UsageMeterTests: XCTestCase {
         let model = UsageMeterModel()
         let reading = claude(fiveHour: 20)
         let asks = AskRecorder()
-        model.claudeFetch = { interactive in
+        model.claudeFetch = { request in
+            let interactive = request.interactive
             await asks.record(interactive)
             try? await Task.sleep(nanoseconds: 30_000_000)   // a poll long enough to click into
             return interactive ? .usage(reading) : .needsPermission
@@ -356,7 +359,7 @@ final class UsageMeterTests: XCTestCase {
         // Permission granted, token then rejected: the card must move on to
         // the sign-in line, not keep saying permission is the problem.
         let model = UsageMeterModel()
-        model.claudeFetch = { interactive in interactive ? .unauthorized : .needsPermission }
+        model.claudeFetch = { request in request.interactive ? .unauthorized : .needsPermission }
         model.codexFetch = { nil }
         await model.refreshNow()
         XCTAssertTrue(model.claudeNeedsPermission)
@@ -369,7 +372,7 @@ final class UsageMeterTests: XCTestCase {
         // Likewise for a 429 and a plain endpoint failure.
         for outcome in [ClaudeUsageReader.Outcome.rateLimited, .endpointFailure(status: 503)] {
             let m = UsageMeterModel()
-            m.claudeFetch = { interactive in interactive ? outcome : .needsPermission }
+            m.claudeFetch = { request in request.interactive ? outcome : .needsPermission }
             m.codexFetch = { nil }
             await m.refreshNow()
             XCTAssertTrue(m.claudeNeedsPermission)
@@ -400,7 +403,8 @@ final class UsageMeterTests: XCTestCase {
         let model = UsageMeterModel()
         let reading = claude(fiveHour: 20)
         let asks = AskRecorder()
-        model.claudeFetch = { interactive in
+        model.claudeFetch = { request in
+            let interactive = request.interactive
             await asks.record(interactive)
             try? await Task.sleep(nanoseconds: 30_000_000)   // the prompt is "up"
             return interactive ? .usage(reading) : .needsPermission
@@ -414,4 +418,245 @@ final class UsageMeterTests: XCTestCase {
         let seen = await asks.asks
         XCTAssertEqual(seen, [true], "one prompt, not two")
     }
+
+    // MARK: Asking the CLIs (ADR-059)
+
+    func testTheCLIPathsReachTheFetches() async {
+        let model = UsageMeterModel()
+        let asked = AskPaths()
+        model.claudePath = { "/opt/claude" }
+        model.codexPath = { "/opt/codex" }
+        model.claudeFetch = { request in await asked.claude(request.claudePath); return .noCredentials }
+        model.codexLiveFetch = { request in await asked.codex(request.codexPath); return .failed("x") }
+        model.codexFetch = { nil }
+        await model.refreshNow()
+        let (claude, codex) = await (asked.claudePaths, asked.codexPaths)
+        XCTAssertEqual(claude, ["/opt/claude"])
+        XCTAssertEqual(codex, ["/opt/codex"])
+    }
+
+    func testSignedOutHidesTheFiguresAndKeepsPolling() async {
+        let model = UsageMeterModel()
+        let calls = Counter()
+        nonisolated(unsafe) var outcome: ClaudeUsageReader.Outcome = .usage(claude(fiveHour: 30))
+        model.claudeFetch = { _ in await calls.bump(); return outcome }
+        model.codexFetch = { nil }
+        await model.refreshNow()
+        XCTAssertEqual(model.claudeHeadlinePct, 30)
+
+        outcome = .signedOut
+        await model.refreshNow()
+        XCTAssertTrue(model.claudeSignedOut)
+        XCTAssertNil(model.claude, "another sign-in's figures are not this one's")
+        XCTAssertEqual(model.claudeMissedRefreshes, 0, "a fact, not a miss")
+        XCTAssertFalse(model.claudeCredentialsMissing, "no breaker: the CLI never prompts")
+
+        outcome = .usage(claude(fiveHour: 5, source: .claudeCode))
+        await model.refreshNow()
+        let total = await calls.value
+        XCTAssertEqual(total, 3)
+        XCTAssertFalse(model.claudeSignedOut)
+        XCTAssertEqual(model.claudeHeadlinePct, 5, "signing in shows up by itself")
+    }
+
+    func testNoPlanLimitsClearsTheFigures() async {
+        let model = UsageMeterModel()
+        nonisolated(unsafe) var outcome: ClaudeUsageReader.Outcome = .usage(claude(fiveHour: 30))
+        model.claudeFetch = { _ in outcome }
+        model.codexFetch = { nil }
+        await model.refreshNow()
+        outcome = .noPlanLimits(.apiKey)
+        await model.refreshNow()
+        XCTAssertEqual(model.claudeNoPlanLimits, .apiKey)
+        XCTAssertNil(model.claude)
+        XCTAssertNil(model.claudeStaleSince)
+    }
+
+    func testATimerPollPacesTheSetupTokenAndAPacedPollIsNotAMiss() async {
+        let model = UsageMeterModel()
+        let paced = AskRecorder()
+        model.claudeFetch = { request in await paced.record(request.paceSetupToken); return .notAsked }
+        model.codexFetch = { nil }
+        for _ in 0..<UsageMeterModel.staleAfterMissedRefreshes { await model.refreshNow(fromTimer: true) }
+        await model.refreshNow()
+        let asks = await paced.asks
+        XCTAssertEqual(asks, [true, true, true, false], "only the timer's polls are paced")
+        XCTAssertEqual(model.claudeMissedRefreshes, 0)
+    }
+
+    /// The reviews' case: one failed fallback used to stop Claude being
+    /// asked at all until a click.
+    func testTheBreakerHoldsBackOnlyTheKeychain() async {
+        let model = UsageMeterModel()
+        let asks = AskPaths()
+        nonisolated(unsafe) var outcome: ClaudeUsageReader.Outcome = .needsPermission
+        nonisolated(unsafe) var allowed: [Bool] = []
+        model.claudePath = { "/opt/claude" }
+        model.claudeFetch = { request in allowed.append(request.allowKeychain); await asks.claude(request.claudePath); return outcome }
+        model.codexFetch = { nil }
+        await model.refreshNow()
+        XCTAssertTrue(model.claudeCredentialsMissing)
+        outcome = .usage(claude(fiveHour: 12))
+        await model.refreshNow()
+        let paths = await asks.claudePaths
+        XCTAssertEqual(paths.count, 2, "the CLI is still asked")
+        XCTAssertEqual(allowed, [true, false], "but the fallback may not prompt")
+        XCTAssertEqual(model.claudeHeadlinePct, 12)
+        XCTAssertFalse(model.claudeNeedsPermission)
+
+        let demo = UsageMeterModel()
+        nonisolated(unsafe) var demoAllowed: [Bool] = []
+        demo.claudeKeychainAllowed = false
+        demo.claudeFetch = { request in demoAllowed.append(request.allowKeychain); return .notAsked }
+        demo.codexFetch = { nil }
+        await demo.refreshNow()
+        XCTAssertEqual(demoAllowed, [false])
+    }
+
+    func testCodexSignOutIsNotUndoneByAFailedRead() async {
+        let model = UsageMeterModel()
+        nonisolated(unsafe) var live: CodexLiveUsage.Outcome = .signedOut
+        model.claudeFetch = { _ in .noCredentials }
+        model.codexLiveFetch = { _ in live }
+        model.codexFetch = {
+            CodexUsage(plan: "pro", capturedAt: Date(timeIntervalSinceNow: -3600), fiveHour: nil, weekly: UsageWindow(pct: 80))
+        }
+        await model.refreshNow()
+        live = .failed("timeout")
+        await model.refreshNow()
+        XCTAssertNil(model.codex, "the previous account's snapshot does not come back")
+        XCTAssertEqual(model.codexNotice, .signedOut)
+    }
+
+    func testOneProviderDoesNotWaitForTheOther() async {
+        let model = UsageMeterModel()
+        model.claudeFetch = { _ in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            return .noCredentials
+        }
+        model.codexLiveFetch = { _ in
+            .usage(CodexUsage(plan: "plus", capturedAt: nil, fiveHour: nil, weekly: UsageWindow(pct: 9), live: true))
+        }
+        model.codexFetch = { nil }
+        let refresh = Task { await model.refreshNow() }
+        for _ in 0..<200 where model.codex == nil { try? await Task.sleep(nanoseconds: 1_000_000) }
+        XCTAssertEqual(model.codexHeadlinePct, 9, "Codex shows while Claude is still being asked")
+        await refresh.value
+    }
+
+    func testClaudeWaitsForTheToolchainBeforeFallingBack() async {
+        let model = UsageMeterModel()
+        let calls = Counter()
+        nonisolated(unsafe) var reported = false
+        model.toolchainReported = { reported }
+        model.claudePath = { nil }
+        model.claudeFetch = { _ in await calls.bump(); return .noCredentials }
+        model.codexFetch = { nil }
+        await model.refreshNow()
+        var total = await calls.value
+        XCTAssertEqual(total, 0, "with no claude known yet, the in-process read (which can prompt) waits")
+        XCTAssertEqual(model.claudeMissedRefreshes, 0)
+
+        reported = true
+        model.toolchainChanged()
+        for _ in 0..<200 where await calls.value == 0 { await Task.yield(); try? await Task.sleep(nanoseconds: 1_000_000) }
+        total = await calls.value
+        XCTAssertEqual(total, 1, "the toolchain's report starts the read")
+    }
+
+    func testCodexLiveLimitsReplaceTheSnapshot() async {
+        let model = UsageMeterModel()
+        let snapshotReads = Counter()
+        model.claudeFetch = { _ in .noCredentials }
+        model.codexLiveFetch = { _ in
+            .usage(CodexUsage(plan: "self_serve_business_prolite", capturedAt: nil, fiveHour: UsageWindow(pct: 12),
+                              weekly: UsageWindow(pct: 40), live: true))
+        }
+        model.codexFetch = { await snapshotReads.bump(); return nil }
+        await model.refreshNow()
+        let reads = await snapshotReads.value
+        XCTAssertEqual(reads, 0, "the logs are only read when Codex can't be asked")
+        XCTAssertEqual(model.codexHeadlinePct, 40)
+        let tip = model.codexBreakdown ?? ""
+        XCTAssertTrue(tip.contains("Codex (Business Premium)"))
+        XCTAssertFalse(tip.contains("As of"), "a live reading is as of now")
+    }
+
+    func testCodexFallsBackToTheSnapshotAndKeepsALiveReading() async {
+        let model = UsageMeterModel()
+        nonisolated(unsafe) var live: CodexLiveUsage.Outcome =
+            .usage(CodexUsage(plan: "plus", capturedAt: nil, fiveHour: nil, weekly: UsageWindow(pct: 50), live: true))
+        model.claudeFetch = { _ in .noCredentials }
+        model.codexLiveFetch = { _ in live }
+        model.codexFetch = {
+            CodexUsage(plan: "plus", capturedAt: Date(timeIntervalSinceNow: -3600), fiveHour: nil, weekly: UsageWindow(pct: 10))
+        }
+        await model.refreshNow()
+        live = .failed("offline")
+        for _ in 0..<UsageMeterModel.staleAfterMissedRefreshes { await model.refreshNow() }
+        XCTAssertEqual(model.codexHeadlinePct, 50, "an hour-old snapshot is not fresher than the last live reading")
+        XCTAssertNotNil(model.codexStaleSince)
+
+        let fresh = UsageMeterModel()
+        fresh.claudeFetch = { _ in .noCredentials }
+        fresh.codexLiveFetch = { _ in .failed("no codex to ask") }
+        fresh.codexFetch = model.codexFetch
+        await fresh.refreshNow()
+        XCTAssertEqual(fresh.codexHeadlinePct, 10, "with nothing live, the snapshot shows, as before")
+    }
+
+    func testCodexSignedOutHidesTheFigures() async {
+        let model = UsageMeterModel()
+        nonisolated(unsafe) var live: CodexLiveUsage.Outcome =
+            .usage(CodexUsage(plan: "plus", capturedAt: nil, fiveHour: nil, weekly: UsageWindow(pct: 50), live: true))
+        model.claudeFetch = { _ in .noCredentials }
+        model.codexLiveFetch = { _ in live }
+        model.codexFetch = { XCTFail("not read when Codex answered"); return nil }
+        await model.refreshNow()
+        live = .signedOut
+        await model.refreshNow()
+        XCTAssertNil(model.codex)
+        XCTAssertEqual(model.codexNotice, .signedOut)
+    }
+}
+
+extension UsageMeterTests {
+    func testNoUnattendedReadWhileTheScreenIsLocked() async {
+        let model = UsageMeterModel()
+        let calls = Counter()
+        model.screenLocked = { true }
+        model.claudeFetch = { _ in await calls.bump(); return .noCredentials }
+        model.codexFetch = { nil }
+        model.start()
+        for _ in 0..<50 { await Task.yield() }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        let total = await calls.value
+        XCTAssertEqual(total, 0, "launch into a locked session reads nothing")
+    }
+
+    func testANoticeSurvivesASkippedRead() async {
+        let model = UsageMeterModel()
+        nonisolated(unsafe) var outcome: ClaudeUsageReader.Outcome = .signedOut
+        model.claudeFetch = { _ in outcome }
+        model.codexFetch = { nil }
+        await model.refreshNow()
+        outcome = .notAsked
+        await model.refreshNow()
+        outcome = .endpointFailure(status: nil)
+        await model.refreshNow()
+        XCTAssertTrue(model.claudeSignedOut, "a skipped or failed read is no news")
+        outcome = .usage(claude(fiveHour: 3))
+        await model.refreshNow()
+        XCTAssertTrue(model.claudeSignedOut, "nor does the in-process read overrule Claude Code")
+        outcome = .usage(claude(fiveHour: 3, source: .claudeCode))
+        await model.refreshNow()
+        XCTAssertFalse(model.claudeSignedOut)
+    }
+}
+
+private actor AskPaths {
+    private(set) var claudePaths: [String?] = []
+    private(set) var codexPaths: [String?] = []
+    func claude(_ path: String?) { claudePaths.append(path) }
+    func codex(_ path: String?) { codexPaths.append(path) }
 }

@@ -969,6 +969,27 @@ public final class AppModel: ObservableObject {
                GeminiUsageReader.supportsUsage(version: version) == false { return nil }
             return path
         }
+        // Claude and Codex usage come from the CLIs the sessions run
+        // (ADR-059). A demo asks only a CLI its own settings name, as for agy:
+        // the installed one would show the real account's usage. Without a
+        // CLI, Claude falls back to its in-process read and Codex to its
+        // (demo) rollout-log snapshot.
+        let claudeDemo = ProcessInfo.processInfo.environment["TEMPLE_CLAUDE_ROOT"] != nil
+        let codexDemo = ProcessInfo.processInfo.environment["TEMPLE_CODEX_ROOT"] != nil
+        usage.claudePath = { [weak toolchain, weak settings] in
+            if claudeDemo, settings?.overridePath(for: .claude).isEmpty ?? true { return nil }
+            return toolchain?.runnablePath(for: .claude)
+        }
+        usage.codexPath = { [weak toolchain, weak settings] in
+            if codexDemo, settings?.overridePath(for: .codex).isEmpty ?? true { return nil }
+            return toolchain?.runnablePath(for: .codex)
+        }
+        usage.toolchainReported = { [weak toolchain] in toolchain?.lastChecked != nil }
+        // The background server under the real CODEX_HOME answers for the
+        // real account, whichever codex the demo names.
+        usage.codexBackgroundServer = !codexDemo
+        // Nor does a demo read the real Claude sign-in in-process.
+        usage.claudeKeychainAllowed = !claudeDemo
         // Only an agy the gate turned away is worth a new detection on a
         // click: the version it went by may be from before an upgrade.
         usage.geminiLookAgain = { [weak toolchain] in

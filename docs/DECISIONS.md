@@ -4071,3 +4071,132 @@ model's change, so a tile on screen regroups its tabs.
 **Not done.** The dot stays a dot, not the moving agent mark of ADR-056:
 a project can hold several agents of different kinds, and no one mark
 stands for them all.
+
+---
+
+## ADR-059 — Usage comes from the agents' own CLIs
+
+**Date:** 2026-12-08 · **Status:** Accepted (amends ADR-035; extends ADR-047 to Claude and Codex)
+
+**Context.** ADR-035 left one prompt per token refresh, and in practice that
+meant one on every launch: Claude Code rewrites its Keychain item when it
+refreshes the token, the rewrite drops Temple from the item's access list,
+and the meter showed nothing until the refresh control was clicked and the
+Keychain password typed. The owner stopped using the meter over it and ran
+ccmeter instead. Codex showed only the snapshot of the last Codex turn, and
+its plan as a raw backend id ("Self_Serve_Business_Prolite").
+
+Both CLIs will answer the question themselves (measured 2026-12-09, claude
+2.1.340, codex 0.174.0). Claude Code's stream-json control channel has
+`get_usage`, which returns the usage endpoint's own payload, read by the
+CLI with its own sign-in; `initialize` says which sign-in that is. Codex's
+app-server has `account/rateLimits/read`, the numbers `/status` shows,
+fetched from OpenAI now. agy already works this way (ADR-047).
+
+**Decisions.**
+
+- **Ask the CLI the sessions run** (`ToolchainModel.runnablePath`), with
+  Temple's own environment, the one a new session gets. The figures are
+  then those of the sign-in a new session would use, on any machine, with
+  no comparison of accounts. (Within limits: the probe runs without a
+  session's extra arguments and outside its project folder, so a provider
+  chosen there is not seen.) Claude Code reads its own Keychain item, which
+  trusts the tool it writes with, and refreshes an expired token itself:
+  Temple needs no grant of its own, and on this route never holds the
+  token. A locked login keychain could still ask, in the CLI's process, so
+  no poll runs while the screen is locked. The probe runs `claude -p` in
+  stream-json with hooks, MCP servers (claude.ai's included) and session
+  saving off, in an empty folder, and sends the two control requests and
+  no prompt; it costs nothing and takes about a second.
+- **When `get_usage` has no windows, the account report decides.** Signed
+  out (`tokenSource: none`): say so and keep polling, no breaker, since
+  nothing can prompt. An API key, a gateway's bearer, or Bedrock/Vertex:
+  there are no plan limits; say so, send nothing. A login that returned
+  none this time: a transient failure (the last figures stay). A
+  setup-token (`CLAUDE_CODE_OAUTH_TOKEN`) can run models but not read
+  usage, so Temple sends one one-token request with it (ccmeter's and
+  Claude Code's own quota check) and reads `anthropic-ratelimit-unified-*`
+  from the reply's headers. The token is the environment's, which is the
+  one Claude Code itself reported using; a Keychain login on the same Mac
+  may be another account and is never substituted. That read is a small
+  model request (a few input tokens, one output token), so the five-minute
+  poll sends one at most every 15 minutes, counted from when the last was
+  sent, whatever it answered.
+- **The account report holds even when `get_usage` fails.** An older CLI
+  that rejects `get_usage` after reporting a setup-token, an API key or no
+  sign-in is answered by that report, not by the fallback. With no report
+  at all, the fallback runs only when nothing in the environment points
+  away from the Keychain login (`CLAUDE_CODE_OAUTH_TOKEN`,
+  `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK` /
+  `_VERTEX` / `_FOUNDRY`).
+- **Codex: its background server, then a short-lived app-server, then the
+  snapshot.** When Codex's managed server is running for the session's
+  `CODEX_HOME`, Temple talks to its unix socket (WebSocket frames, as
+  ccmeter does), which starts nothing. Otherwise it runs `codex app-server`
+  for the one request; Codex exits on end of input before answering, so
+  stdin stays open until the answer is in (`SupervisedCommand`'s
+  `input`/`answered`). The socket, and the process answering on it, must
+  belong to this user, and the upgrade must answer the request's key.
+  The request is account-wide (no thread), so it reports the account
+  Codex is signed in with. Signed out, an API key, a provider without plan
+  limits, and a spend-only provider each say so and clear the figures, and
+  that stands through failed reads until Codex says otherwise. Any other
+  failure falls back to the rollout-log snapshot under the same
+  `CODEX_HOME`, with its "As of the last Codex turn" line; a live reading
+  on screen is kept over an older snapshot, with "Couldn't refresh" after
+  three misses. Only five-hour and weekly windows are shown: Codex has
+  others (a month, two hours) the card has no words for.
+- **The in-process read stays as the fallback** for when the CLI can't be
+  asked (none detected, too old for `get_usage`, timed out). It is the one
+  path that can need a Keychain prompt, and ADR-035's rules still hold for
+  it, except that its breaker now holds back only the fallback: the CLI is
+  still asked on every poll. At launch Claude waits for the first
+  toolchain detection instead of falling back while `claude` is merely not
+  known yet. A demo never runs the fallback.
+- **Each provider shows its answer when it has it**: a slow Codex read
+  does not hold Claude's figures, nor a Keychain prompt Codex's.
+- **Codex plans use Codex's own names** (`codex-rs/tui/src/subscription.rs`):
+  Pro 200, Pro 100, Business, Business Premium, Enterprise, Edu,
+  Academic Researchers…; an id it does not list drops `self_serve_` and
+  reads as words. Claude's badge is unchanged.
+- **Polls nobody can see are skipped.** Each poll now starts a process, so
+  the five-minute timer does nothing while Temple is hidden or the screen
+  is locked (asked of the session when the timer fires, so a launch into a
+  locked session counts); unlocking reads at once, as activation does. A
+  hidden or paced poll never counts toward "Couldn't refresh"; one skipped
+  by the breaker does, as before.
+- A demo asks only a `claude` or `codex` its own settings name, as for agy.
+
+**Considered and rejected.**
+
+- *This is ADR-035's rejected `security` route again.* It is not. That
+  route would have had Temple take the secret through a tool the user
+  trusted for Claude Code. Here Temple never sees the token: it asks the
+  user's own CLI, the one it runs in every Claude tab, a question the CLI
+  answers to any caller (as its `/usage` does).
+- *Compare the setup-token's account with the Keychain login's.* Worked on
+  this laptop, but it guesses what a machine's sessions use. The CLI's own
+  account report says it.
+- *Strip `CLAUDE_CODE_OAUTH_TOKEN` from the probe to force the login.* That
+  would show a different account from the one the sessions use whenever
+  the two differ.
+- *Always use the quota headers.* Costs a token per read for every user
+  when the free `get_usage` answers for most.
+
+**Not done.** A reply in flight when a Command changes in Settings can
+still land once; the next poll corrects it. A Command that is a wrapper
+setting its own `CLAUDE_CODE_OAUTH_TOKEN` is reported by name only, so the
+paid read uses Temple's environment's token. A message with no figures
+anywhere (a Claude-only user who signs out) has no footer to open the card
+from: the footer shows numbers or nothing (ADR-035), as before. A socket this user deliberately
+forwards (ssh) into Codex's own private socket folder passes the checks
+and would be asked; nothing short of Codex's server identifying itself
+could tell it apart. With `CLAUDE_CONFIG_DIR` set, Claude's fallback is
+off, since the in-process reader cannot tell that profile's sign-in from
+the default's.
+
+**Risks.** `get_usage` is marked experimental, and the app-server method
+and the background server's socket are Codex's internals. Each failure
+is a fallback to what shipped before, never an error, and usage.log says
+which path answered. CLI error text is not logged, only what kind of
+failure it was.

@@ -1150,19 +1150,52 @@ Dark palettes and never reads or modifies the user's Ghostty configuration.
 When a Claude Code, Codex or Gemini (Antigravity) subscription login is present, the sidebar footer
 shows a compact usage readout — one headline percentage per agent (the most
 constrained window: five-hour, weekly, or a per-model cap), a per-agent
-breakdown in its tooltip, colored as it approaches the limit. Claude is a
-live read of the OAuth usage endpoint using the CLI's own token (Keychain,
-file fallback); Codex is the latest rate-limit snapshot from its rollout
-logs, as fresh as the last Codex turn. Refreshes every five minutes, on app
-activation, and on click — each path floored, and a 429 backs off for an
-hour.
+breakdown in its tooltip, colored as it approaches the limit. Each agent's own
+CLI is asked, the `claude` and `codex` Temple's sessions run, with Temple's
+own environment, so the figures are those of the sign-in a new session would
+use (ADR-059). Claude Code answers from its own sign-in, which it reads and
+refreshes itself: Temple needs no Keychain permission, and nothing to allow
+after a restart.
+Codex answers what `/status` shows, read from OpenAI now, through Codex's
+background server when one is running or a short-lived `codex app-server`
+otherwise. Codex plans go by the names Codex gives them (Pro 200, Business,
+Business Premium, Enterprise…; an id Codex does not list yet reads as words,
+`self_serve_business_pro` as "Business Pro"). Refreshes every five minutes,
+on app activation, on unlocking the screen, and on click — each path floored,
+and a 429 backs off for an hour. The five-minute poll is skipped while Temple
+is hidden or the screen is locked, and never counts as a miss.
+
+What the CLI says instead of figures is shown as said. "Claude Code is not
+signed in on this Mac. Run claude auth login in a terminal." (and the same for
+Codex with codex login) keeps polling, so a sign-in appears by itself. An API
+key, or a provider other than Anthropic or OpenAI (Bedrock, Vertex, a
+gateway), has no plan limits, and the card says so, with the way back to the
+plan for an API key ("Claude Code uses an API key on this Mac, so there are no
+plan limits to show. To use your plan, remove the key and run claude auth login.");
+a pay-as-you-go Codex provider says so. Each clears the figures,
+which belonged to another sign-in. A setup-token (`claude setup-token`, in
+`CLAUDE_CODE_OAUTH_TOKEN`) cannot read usage, so Temple asks the model for
+one token and reads the subscription's windows from the reply's headers;
+that is a small model request, so the five-minute poll sends one at most
+every 15 minutes (a click or coming back to Temple reads at once).
+
+When a CLI can't be asked (none detected yet or at all, too old, timed out),
+Claude falls back to the read described below and Codex to the latest
+rate-limit snapshot in its rollout logs, as fresh as the last Codex turn
+("As of the last Codex turn, …"). Neither falls back to a sign-in other than
+the one the CLI reported, and what Codex said about its sign-in stands until
+it says otherwise. Claude waits for the first detection of its CLI rather
+than fall back at launch. These messages appear in the card, opened from the
+footer's numbers; with no numbers at all the footer stays empty, as before. A live Codex reading is kept
+through failed reads, with "Couldn't refresh" after three. A demo
+(`make demo`) asks only a `claude` or `codex` its own settings name.
 
 The endpoint is undocumented, so every reader treats any surprise as absence —
 no login, no subscription, or a changed API means the meter simply doesn't
 render, never an error.
 
-The Claude figures are live only while Temple can read the Claude Code
-sign-in and the sign-in is accepted. The Keychain is read in-process, and an
+The fallback read (ADR-035) is live only while Temple can read the Claude
+Code sign-in and the sign-in is accepted. The Keychain is read in-process, and an
 unattended poll never raises the macOS Keychain prompt: an item Temple has
 not been allowed to read fails closed and the card says "Temple needs
 permission to read the Claude Code sign-in. Refresh to allow." — the refresh

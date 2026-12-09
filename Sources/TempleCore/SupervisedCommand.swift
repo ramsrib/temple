@@ -22,6 +22,13 @@ import Foundation
 /// - **The output cap and `stop` end it at once.** `stop` is polled every
 ///   tick: the Gemini reader's sign-in guard sets it, and the tracked process
 ///   is what gets stopped, not whatever `$PPID` happens to be.
+/// - **A conversation ends when the answer is in.** With `input`, the
+///   command's stdin is a pipe that stays open: `codex app-server` exits on
+///   end of input before answering a request still in flight (measured,
+///   0.174), so closing it after writing would lose the answer. Once
+///   `answered` says the output holds what was asked for, stdin is closed and
+///   the command gets `closeGrace` to exit by itself (it ends its own
+///   helpers that way; a kill could strand them), then the usual teardown.
 ///
 /// Blocks for as long as the command takes: call it from a dispatch queue,
 /// not Swift's cooperative executor.
@@ -37,6 +44,9 @@ enum SupervisedCommand {
         let stopped: Bool
         /// Output passed `limit` and the process was stopped.
         let truncated: Bool
+        /// `answered` said the output held the answer. The process was then
+        /// asked to end (stdin closed), so a nil `status` is not a failure.
+        var answered: Bool = false
     }
 
     static let tick: useconds_t = 20_000
@@ -48,13 +58,17 @@ enum SupervisedCommand {
                     environment: [String: String]? = nil,
                     currentDirectory: URL? = nil,
                     exitGrace: TimeInterval = 0.3,
+                    input: Data? = nil,
+                    answered: ((Data) -> Bool)? = nil,
+                    closeGrace: TimeInterval = 2,
                     stop: () -> Bool = { false }) throws -> Result {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
         if let environment { process.environment = environment }
         if let currentDirectory { process.currentDirectoryURL = currentDirectory }
-        process.standardInput = FileHandle.nullDevice
+        let inputPipe = input.map { _ in Pipe() }
+        process.standardInput = inputPipe ?? FileHandle.nullDevice
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
@@ -72,6 +86,40 @@ enum SupervisedCommand {
         // could close a descriptor number already reused elsewhere.
         try process.run()
 
+        // The input is written without blocking, inside the supervised loop:
+        // a command that reads slowly, or never, must not hold us past the
+        // deadline. A command that exits without reading must not take
+        // Temple down with SIGPIPE, so the descriptor is told not to raise
+        // it. The process is running by now, so nothing here throws: if
+        // either setting fails, nothing is written and the command sees its
+        // input end.
+        var writer: FileHandle? = inputPipe?.fileHandleForWriting
+        defer { try? writer?.close() }
+        var pending = Data()
+        if let fd = writer?.fileDescriptor, let input {
+            let flags = fcntl(fd, F_GETFL)
+            if fcntl(fd, F_SETNOSIGPIPE, 1) == 0, flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 {
+                pending = input
+            }
+        }
+        /// Writes what the pipe takes now. Once all is in, or the command
+        /// stopped reading, stdin closes unless an answer is awaited.
+        func feed() {
+            guard let fd = writer?.fileDescriptor else { return }
+            while !pending.isEmpty {
+                let n = pending.withUnsafeBytes { write(fd, $0.baseAddress!, pending.count) }
+                if n > 0 { pending.removeFirst(n); continue }
+                if n < 0, errno == EINTR { continue }
+                if n < 0, errno == EAGAIN { return }
+                pending.removeAll()   // EPIPE and the like: it is not reading
+            }
+            if answered == nil {
+                try? writer?.close()
+                writer = nil
+            }
+        }
+        feed()
+
         var data = Data()
         var eof = false
         var buffer = [UInt8](repeating: 0, count: 16 * 1024)
@@ -87,11 +135,27 @@ enum SupervisedCommand {
 
         // Uptime, not the wall clock: a clock set back must not stretch a deadline.
         let deadline = now() + timeout
-        var timedOut = false, stopped = false, truncated = false
+        var timedOut = false, stopped = false, truncated = false, isAnswered = false
+        var answeredDeadline: TimeInterval = .infinity
+        var lastAsked = -1
         while process.isRunning {
+            feed()
             if drain() { truncated = true; break }
             if stop() { stopped = true; break }
-            if now() >= deadline { timedOut = true; break }
+            // Asked again only when the output grew: it scans all of it.
+            if !isAnswered, let answered, data.count != lastAsked {
+                lastAsked = data.count
+                if answered(data) {
+                    isAnswered = true
+                    try? writer?.close()
+                    writer = nil
+                    answeredDeadline = now() + closeGrace
+                }
+            }
+            // Asked to end and still running: the answer is in, so this is
+            // the teardown below, not a timeout.
+            if isAnswered, now() >= answeredDeadline { break }
+            if !isAnswered, now() >= deadline { timedOut = true; break }
             usleep(tick)
         }
         if process.isRunning {
@@ -118,10 +182,13 @@ enum SupervisedCommand {
         // `stop` can come true as the process exits on its own: the guard's
         // marker is what it says, whichever happened first.
         if !stopped, stop() { stopped = true }
+        // The answer can arrive with the exit, after the loop's last look.
+        if !isAnswered, let answered, answered(data) { isAnswered = true }
         let exitedOnItsOwn = !process.isRunning && !timedOut && !stopped && !truncated
         return Result(output: String(decoding: data, as: UTF8.self),
                       status: exitedOnItsOwn ? process.terminationStatus : nil,
-                      timedOut: timedOut, stopped: stopped, truncated: truncated)
+                      timedOut: timedOut, stopped: stopped, truncated: truncated,
+                      answered: isAnswered)
     }
 
     private static func waitForExit(_ process: Process, seconds: TimeInterval) -> Bool {
