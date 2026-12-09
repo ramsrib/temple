@@ -356,8 +356,8 @@ Fixture variants must be described in the run log with titles, IDs, membership, 
 #### HOM-001: Home content and safe routes
 - **Priority:** P1. **Safety:** Safe in demo, avoid creation/recent-project rows.
 - **Preconditions:** Base demo.
-- **Steps:** Press `⌘⇧H`. Inspect Temple masthead, tagline, Get started and Recent projects. Use Command palette, Session history, Archived sessions, Keyboard shortcuts and read-only Settings, returning home each time.
-- **Expected:** **Where agents answer the call.** appears. All named routes work; Archived sessions is always present, even when empty. First five projects match sidebar order; relative activity appears on hover. Home does not close existing utility tabs.
+- **Steps:** Press `⌘⇧H`. Inspect Temple masthead, Get started and Recent projects. Use Command palette, Session history, Archived sessions, Keyboard shortcuts and read-only Settings, returning home each time.
+- **Expected:** The Temple masthead appears. All named routes work; Archived sessions is always present, even when empty. First five projects match sidebar order; relative activity appears on hover. Home does not close existing utility tabs.
 - **Notes:** A recent-project click creates a new session, not a safe browsing action. Switch project row appears only with more than one open project.
 
 #### HOM-002: Creation menus and project picker, cancel path

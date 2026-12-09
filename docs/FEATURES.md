@@ -772,7 +772,7 @@ it. What follows appears for an enabled host only.
 ## Launcher / home page
 
 `⌘⇧H` shows the home page without closing existing tabs. Its masthead presents
-Temple and the tagline “Where agents answer the call.” Under it are the two
+the Temple mark and title. Under it are the two
 things you come to it for, and nothing else
 ([ADR-042](./DECISIONS.md#adr-042--the-sidebar-shows-what-is-open-then-what-is-recent)).
 

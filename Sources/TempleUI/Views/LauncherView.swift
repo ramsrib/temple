@@ -153,18 +153,12 @@ struct LauncherView: View {
     // MARK: Masthead
 
     private var masthead: some View {
-        HStack(spacing: 16) {
-            TempleMark(size: 46)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Temple")
-                    // The app's own face, as every other title is: the
-                    // rounded design appeared nowhere else (UX audit, 2026-12).
-                    .font(.system(size: 26, weight: .semibold))
-                Text("Where agents answer the call.")
-                    .font(.system(size: 14))
-                    .italic()
-                    .foregroundStyle(.secondary)
-            }
+        HStack(spacing: 14) {
+            TempleMark(size: 38)
+            Text("Temple")
+                // The app's own face, as every other title is: the
+                // rounded design appeared nowhere else (UX audit, 2026-12).
+                .font(.system(size: 26, weight: .semibold))
         }
         .background(LayoutMarker(id: Self.mastheadMarker))
     }
