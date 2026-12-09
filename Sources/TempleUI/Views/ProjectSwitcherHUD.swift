@@ -34,6 +34,9 @@ struct ProjectSwitcherHUD: View {
     static let padding: CGFloat = 18
     /// The margin kept between the panel and the window's sides.
     static let windowMargin: CGFloat = 24
+    /// The least room worth centring the row over the detail pane for: a
+    /// tile and a half beside its padding. Narrower, it uses the window.
+    static let minimumRoom: CGFloat = tileWidth * 1.5 + tileSpacing + 2 * padding
     /// Space between the tile's lines of text.
     static let lineGap: CGFloat = 3
     /// How far a 12 pt capital rises above a lowercase letter.
@@ -81,9 +84,7 @@ struct ProjectSwitcherHUD: View {
                     reveal(proxy, projects: projects, width: visibleWidth, fits: rowWidth <= visibleWidth)
                 }
             }
-            Text(model.switcherArmedByCommand ? "Release ⌘ to switch" : "Press Return to switch")
-                .font(.system(size: 12))
-                .foregroundStyle(.tertiary)
+            PanelFooterHint(text: model.switcherArmedByCommand ? "Release ⌘ to switch" : "Press Return to switch")
         }
         .padding(.horizontal, Self.padding)
         .padding(.top, Self.padding)
@@ -144,8 +145,8 @@ struct ProjectSwitcherHUD: View {
 
     /// The tile's last line: how many tabs the project has open, the same
     /// on every tile (the switcher lists only projects with tabs open). The
-    /// project you are leaving is marked by its filled folder and outline,
-    /// as the macOS app switcher marks nothing: "You're here" on it was the
+    /// project you are leaving is marked by its filled folder, drawn at full
+    /// strength, as the macOS app switcher marks nothing: "You're here" on it was the
     /// longest caption in the row and was cut off (owner, 2026-12-08).
     /// "N sessions" left open whether it meant open, running, or ever
     /// (cold read, 2026-11-29).
@@ -161,7 +162,7 @@ struct ProjectSwitcherHUD: View {
             ZStack(alignment: .topTrailing) {
                 Image(systemName: isCurrent ? "folder.fill" : "folder")
                     .font(.system(size: 40, weight: .light))
-                    .foregroundStyle(selected ? .primary : .secondary)
+                    .foregroundStyle(selected || isCurrent ? .primary : .secondary)
                     // Close to the glyph's own height: a taller frame left a
                     // gap under the icon over twice the text's line gaps.
                     .frame(width: 72, height: 44)
@@ -203,14 +204,11 @@ struct ProjectSwitcherHUD: View {
         }
         .frame(width: Self.tileWidth)
         .padding(.vertical, 14)
+        // The project you are leaving is its filled folder alone: the
+        // outline it also had is how a Mac marks keyboard focus, so it read
+        // as a second selection beside the real one (UX audit, 2026-12).
         .background(selected ? Palette.selectionFill : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 14))
-        // The project you are leaving keeps a quiet outline even when the
-        // highlight has moved on somewhere else.
-        .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(Color.primary.opacity(isCurrent ? 0.18 : 0), lineWidth: 1)
-        )
+                    in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
         .contentShape(Rectangle())
         .onTapGesture {
             model.projectSwitcherKeySelection = path

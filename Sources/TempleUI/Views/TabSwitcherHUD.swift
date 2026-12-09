@@ -59,9 +59,7 @@ struct TabSwitcherHUD: View {
                     }
                 }
             }
-            Text("Release ⌃ to switch")
-                .font(.system(size: 12))
-                .foregroundStyle(.tertiary)
+            PanelFooterHint(text: "Release ⌃ to switch")
         }
         .padding(.top, 8)
         .padding(.bottom, 10)
@@ -88,45 +86,50 @@ struct TabSwitcherHUD: View {
                 }
             }
             .frame(width: 18)
-            Text(model.tabDisplayTitle(tab))
-                .font(.system(size: 15, weight: selected ? .medium : .regular))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            // "this tab" sits before the project name so every row's project
-            // name stays anchored at the same trailing column with no blank
-            // gutter on non-current rows.
-            if isCurrent {
-                Text("this tab")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.tertiary)
+            // The title takes every point the trailing labels don't need
+            // (TitleMetaLayout): a 200 pt flexible frame on the project cut
+            // titles off ~150 pt short of it (UX audit, 2026-12).
+            TitleMetaLayout(spacing: 8, metaCap: 200) {
+                Text(model.tabDisplayTitle(tab))
+                    .font(.system(size: 15, weight: selected ? .medium : .regular))
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
-                    .fixedSize()
-            }
-            if tab.kind == .session {
-                HStack(spacing: 4) {
-                    Text(tab.projectKey.name)
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                    if let host = ProjectNameLabel.hostTag(tab.projectKey) {
-                        HostTag(host: host, font: .system(size: 12))
+                    .truncationMode(.tail)
+                // "this tab" sits before the project name so every row's
+                // project name stays anchored at the same trailing column.
+                HStack(spacing: 8) {
+                    if isCurrent {
+                        Text("this tab")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Palette.quietText)
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                    if tab.kind == .session {
+                        HStack(spacing: 4) {
+                            Text(tab.projectKey.name)
+                                .font(.system(size: 13))
+                                .foregroundStyle(.secondary)
+                            if let host = ProjectNameLabel.hostTag(tab.projectKey) {
+                                HostTag(host: host, font: .system(size: 12))
+                            }
+                        }
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                     }
                 }
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(maxWidth: 200, alignment: .trailing)
             }
-            ObservingTab(tab) { tab in
-                if !isCurrent,
-                   tab.activity == .needsAttention
-                    || (tab.activity == .running
-                        && !WorkingMark.moves(working: tab.agentReportsWorking, reduceMotion: reduceMotion)) {
-                    // A moving mark already says running (ADR-056).
-                    ActivityDot(state: tab.activity, size: 8)
+            FixedSlot(width: 10) {
+                ObservingTab(tab) { tab in
+                    if !isCurrent,
+                       tab.activity == .needsAttention
+                        || (tab.activity == .running
+                            && !WorkingMark.moves(working: tab.agentReportsWorking, reduceMotion: reduceMotion)) {
+                        // A moving mark already says running (ADR-056).
+                        ActivityDot(state: tab.activity, size: 8)
+                    }
                 }
             }
-            .frame(width: 10, alignment: .trailing)
         }
         .padding(.horizontal, 14)
         .frame(height: Self.rowHeight)

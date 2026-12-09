@@ -25,6 +25,9 @@ struct PaletteCommand: Identifiable, Equatable {
 /// whole index, plus built-in Temple commands (word-prefix match or via `>`).
 struct CommandPaletteView: View {
     @EnvironmentObject var model: AppModel
+    /// Available vertical budget inside the window below the top anchor so
+    /// the footer never clips below shorter windows (e.g. 600 pt).
+    var maxHeight: CGFloat = .infinity
     @State private var query = ""
     @State private var cursor = PaletteCursor()
     /// Activity reorders the open-session list without AppModel publishing
@@ -266,6 +269,13 @@ struct CommandPaletteView: View {
                     .padding(18)
             } else {
                 ScrollViewReader { proxy in
+                    // Hug the rows (a ScrollView greedily fills its proposal,
+                    // leaving dead space under short result lists); scroll
+                    // only past the cap — budgeted against `maxHeight` so the
+                    // pinned History row and footer never fall below a 600 pt window.
+                    let pinnedHistory = historyRow && !results.isEmpty
+                    let listBudget = Self.listHeightBudget(maxHeight: maxHeight, pinnedHistoryRow: pinnedHistory)
+                    let desiredList = CGFloat(totalRows + (historyRow && results.isEmpty ? 1 : 0)) * Self.rowHeight + 2 * Self.listPadding
                     ScrollView {
                         // A plain VStack (≤40 cheap rows): LazyVStack left
                         // already-materialized rows with a stale `selected`
@@ -306,10 +316,7 @@ struct CommandPaletteView: View {
                         }
                         .padding(.vertical, Self.listPadding)
                     }
-                    // Hug the rows (a ScrollView greedily fills its proposal,
-                    // leaving dead space under short result lists); scroll
-                    // only past the cap.
-                    .frame(height: min(CGFloat(totalRows + (historyRow && results.isEmpty ? 1 : 0)) * Self.rowHeight + 2 * Self.listPadding, Self.listCap))
+                    .frame(height: min(desiredList, listBudget))
                     // No scroller: with "Show scroll bars: Always" (or a mouse attached) it
                     // took a strip at the right edge, and the rows' highlight sat
                     // twice as far from the right side as the left, clipped square
@@ -338,6 +345,10 @@ struct CommandPaletteView: View {
                         .padding(.vertical, Self.listPadding)
                 }
             }
+            Divider()
+            PanelFooterHint(text: Self.footerHint(commandMode: commandMode, commandSelected: selectedCommand != nil))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
         }
         .frame(width: Self.width)
         .panelChrome()
@@ -394,6 +405,27 @@ struct CommandPaletteView: View {
     private static let listCap: CGFloat = rowHeight * 9.5 + 2 * listPadding
     /// ⌘N's width too: the two are visual siblings.
     static let width: CGFloat = 680
+
+    /// Chrome reserved above/below the scrolling list: header (~60 pt),
+    /// footer (~34 pt), dividers (2 pt), plus the pinned History row (55 pt)
+    /// when shown.
+    static func listHeightBudget(maxHeight: CGFloat, pinnedHistoryRow: Bool) -> CGFloat {
+        guard maxHeight.isFinite else { return listCap }
+        let chrome: CGFloat = 96 + (pinnedHistoryRow ? rowHeight + 2 * listPadding + 1 : 0)
+        return max(rowHeight * 2, min(listCap, maxHeight - chrome))
+    }
+
+    /// The key legend at the panel's foot, as the switchers' "Release ⌃ to
+    /// switch" is: derives the Return verb from whether a command row is
+    /// selected so ordinary searches that highlight a command still read
+    /// "↩ to run".
+    static func footerHint(commandMode: Bool, commandSelected: Bool = false) -> String {
+        if commandMode {
+            return "↑↓ to move · ↩ to run · esc to close"
+        }
+        let returnVerb = commandSelected ? "↩ to run" : "↩ to open"
+        return "↑↓ to move · \(returnVerb) · > for commands · esc to close"
+    }
 
     private func move(_ delta: Int) {
         let commandMode = Self.isCommandMode(query)
@@ -612,7 +644,7 @@ private struct PaletteCommandRow: View {
             if let shortcut = command.shortcut {
                 Text(shortcut)
                     .font(.system(size: 12))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Palette.quietText)
             }
         }
         .padding(.horizontal, 14)
@@ -658,29 +690,30 @@ private struct PaletteResultRow: View {
                 }
             }
             .frame(width: 18)
-            Text(model.displayTitle(session))
-                .font(.system(size: 15, weight: selected ? .medium : .regular))
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: 8)
-            Group {
-                if let project = session.project {
-                    ProjectNameLabel(key: project, font: .system(size: 13), hostFont: .system(size: 12),
-                                     nameStyle: AnyShapeStyle(.secondary))
-                } else {
-                    Text(openable ? "No project" : "No folder on record · opens in History")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
+            // The title takes every point the project name doesn't need
+            // (TitleMetaLayout): a 260 pt flexible frame on the name cut
+            // titles off ~200 pt short of it (UX audit, 2026-12).
+            TitleMetaLayout(spacing: 12, metaCap: 260) {
+                Text(model.displayTitle(session))
+                    .font(.system(size: 15, weight: selected ? .medium : .regular))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Group {
+                    if let project = session.project {
+                        ProjectNameLabel(key: project, font: .system(size: 13), hostFont: .system(size: 12),
+                                         nameStyle: AnyShapeStyle(.secondary))
+                    } else {
+                        Text(openable ? "No project" : "No folder on record · opens in History")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .lineLimit(1)
+                .truncationMode(.middle)
             }
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .frame(maxWidth: 260, alignment: .trailing)
-            // Reserve the trailing 10pt dot slot on every row (open and closed)
-            // using a concrete ZStack + Color.clear so the frame always exists
-            // and project names share one crisp trailing column in mixed lists.
-            ZStack(alignment: .trailing) {
-                Color.clear
+            // The trailing 10pt dot slot on every row (open and closed), so
+            // project names share one trailing column in mixed lists.
+            FixedSlot(width: 10, height: 10) {
                 if let openTab {
                     ObservingTab(openTab) { tab in
                         let moving = WorkingMark.moves(working: tab.agentReportsWorking, reduceMotion: reduceMotion)
@@ -690,7 +723,6 @@ private struct PaletteResultRow: View {
                     }
                 }
             }
-            .frame(width: 10, height: 10)
         }
         .opacity(openable ? 1 : 0.55)
         .padding(.horizontal, 14)

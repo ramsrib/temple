@@ -73,6 +73,13 @@ final class TitlebarBandHitTests: XCTestCase {
         let onChip = clip.convert(NSPoint(x: host.bounds.minX + 20, y: host.bounds.midY), from: host)
         let chipHit = try XCTUnwrap(strip.hitTest(onChip), "a chip click must not fall through")
         XCTAssertTrue(chipHit === host || chipHit.isDescendant(of: host), "got \(chipHit)")
+
+        // While a dimmed modal panel is up (⌘K / ⌘N / ⌘/), clicking a chip
+        // hands off to the content beneath (the panel's DimmingBackdrop).
+        model.commandPalettePresented = true
+        let dimmedHit = strip.hitTest(onChip)
+        XCTAssertTrue(dimmedHit === content, "dimmed strip must route clicks to backdrop, got \(String(describing: dimmedHit))")
+        model.commandPalettePresented = false
     }
 
     /// The title bar's + lights over its round highlight only, not the

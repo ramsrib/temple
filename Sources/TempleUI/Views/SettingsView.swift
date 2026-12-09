@@ -33,8 +33,6 @@ struct SettingsView: View {
     @State private var width: CGFloat? = PageWidthMemory.last
 
     static let labelColumn: CGFloat = 148
-    static let formWidth: CGFloat = 720
-    static let fieldWidth: CGFloat = 520
 
     private enum Anchor: Hashable {
         case top
@@ -64,7 +62,12 @@ struct SettingsView: View {
                                          codexArguments: settings.extraArgs(for: .codex))
                         .id(Anchor.hosts)
                 }
-                .frame(maxWidth: Self.formWidth, alignment: .leading)
+                // The full column, as History's list is: capped at 720 pt and
+                // left-aligned in it, the form left a ~300 pt empty band at
+                // its right on a wide window and looked off-centre beside
+                // History (UX audit, 2026-12). Compact controls keep their
+                // own widths; the command and argument fields take the rest.
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.bottom, 40)
                 // History's column, placed from the same page width, so the
                 // two sibling tabs put their titles at the same x.
@@ -429,9 +432,9 @@ struct SettingsView: View {
                 FontSizeChevron(systemName: "chevron.down", help: "Smaller") { stepFontSize(by: -1) }
             }
             .frame(width: 22, height: 28)
-            .background(Palette.controlFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Palette.hairline, lineWidth: 0.75))
+            .background(Palette.controlFill, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).strokeBorder(Palette.hairline, lineWidth: 0.75))
             Text("pt")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
@@ -580,9 +583,9 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 0) {
                 rows()
             }
-            .background(Palette.surfaceFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Palette.hairline, lineWidth: 1))
+            .background(Palette.surfaceFill, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(Palette.hairline, lineWidth: 1))
         }
         .padding(.top, 22)
     }
@@ -765,7 +768,8 @@ struct SettingsSectionHeader<Leading: View>: View {
                 .tracking(0.8)
                 .foregroundStyle(.secondary)
         }
-        .padding(.leading, 4)
+        // On the card's edge, as History's day headers sit on its rows' edge:
+        // 4 pt in, it sat between the card's edge and its labels.
         .padding(.bottom, 8)
     }
 }

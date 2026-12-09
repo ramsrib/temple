@@ -886,6 +886,9 @@ private struct HistoryPageRow: View, Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.inputs == rhs.inputs && lhs.metaWidth == rhs.metaWidth }
 
+    /// The status column's width, on every row whether or not it shows anything.
+    static let statusWidth: CGFloat = 56
+
     private var session: HistoryRow { inputs.row }
     private var history: HistoryModel { actions.history }
     private var inTemple: Bool { session.standing == .inTemple }
@@ -895,12 +898,33 @@ private struct HistoryPageRow: View, Equatable {
     /// Mouse tracking fires by rect through a floating panel (⌘K etc.).
     private var hovering: Bool { rawHovering && !overlayActive }
 
+    /// True when the trailing status slot holds an interactive button (Restore
+    /// or Import), which must sit outside the row's double-click recognizer.
+    private var statusHasButton: Bool {
+        guard !inputs.justImported else { return false }
+        switch session.standing {
+        case .archived, .outside: return true
+        case .inTemple, .conflict: return false
+        }
+    }
+
+    private func attachRowGestures<V: View>(_ view: V) -> some View {
+        view
+            .contentShape(Rectangle())
+            .onTapGesture {
+                history.requestListFocus()
+                history.click(session.id, modifier: Self.clickModifier())
+            }
+            .simultaneousGesture(TapGesture(count: 2).onEnded { history.primaryAction(session, undoManager: undoManager) })
+    }
+
     var body: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 10) {
+        HStack(spacing: 0) {
+            attachRowGestures(
+                HStack(spacing: 10) {
                 Text(session.timeText)
                     .font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Palette.quietText)
                     .frame(width: 44, alignment: .leading)
                 if let agent = session.agent {
                     AgentBadge(agent: agent, size: 13).opacity(inTemple ? 1 : 0.55)
@@ -948,14 +972,27 @@ private struct HistoryPageRow: View, Equatable {
                     meta.frame(width: metaWidth, alignment: .trailing)
                 }
             }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                history.requestListFocus()
-                history.click(session.id, modifier: Self.clickModifier())
+            .padding(.trailing, 10)
+            )
+            // A FixedSlot, not a frame: a row whose status draws nothing
+            // (the ordinary in-Temple row with no tab open) dropped a framed
+            // empty view, and its project name moved 66 pt right of every
+            // other row's (UX audit, 2026-12). Non-button slots share the row's
+            // click/double-click target so ordinary rows have no dead trailing
+            // area, while Restore and Import stay outside the double-click
+            // recognizer so double-clicking them never also runs primaryAction.
+            if statusHasButton {
+                FixedSlot(width: Self.statusWidth) {
+                    status(lit: inputs.selected || hovering)
+                }
+            } else {
+                attachRowGestures(
+                    FixedSlot(width: Self.statusWidth) {
+                        status(lit: inputs.selected || hovering)
+                    }
+                    .frame(maxHeight: .infinity)
+                )
             }
-            .simultaneousGesture(TapGesture(count: 2).onEnded { history.primaryAction(session, undoManager: undoManager) })
-            status(lit: inputs.selected || hovering)
-                .frame(width: 56, alignment: .trailing)
         }
         .padding(.horizontal, HistoryTabView.rowInset)
         .frame(height: HistoryTabView.rowHeight)

@@ -18,6 +18,17 @@ struct SidebarView: View {
                 header
             }
             sessionList
+                // Over a notice, the list's last row fades out rather than
+                // ending sliced mid-letter on the notice's edge (UX audit,
+                // 2026-12). A mask, always present, so the scroll view keeps
+                // its identity (and its scroll position) as notices come and go.
+                .mask {
+                    VStack(spacing: 0) {
+                        Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                            .frame(height: model.autoArchiveNotice != nil || model.remoteNotice != nil ? 20 : 0)
+                    }
+                }
             if let notice = model.autoArchiveNotice {
                 AutoArchiveNoticeBar(notice: notice,
                                      view: { model.viewAutoArchived() },
@@ -41,6 +52,13 @@ struct SidebarView: View {
         }
         .animation(.easeOut(duration: 0.18), value: model.autoArchiveNotice)
         .animation(.easeOut(duration: 0.18), value: model.remoteNotice)
+        // The column's width, for the overlays centred over the detail pane
+        // beside it (⌘K, ⌘N, ⌃⇥, ⌘P, ⌘/). A background reader: no layout of its own.
+        .background(GeometryReader { geo in
+            Color.clear
+                .onAppear { model.paneLayout.record(sidebarWidth: geo.size.width) }
+                .onChange(of: geo.size.width) { _, width in model.paneLayout.record(sidebarWidth: width) }
+        })
         .background(.ultraThinMaterial)
         // The rail's actions live in the title bar, where a Mac app keeps
         // them (Finder, Mail, Notes) — not in a row of their own over the
@@ -430,8 +448,8 @@ private struct AutoArchiveNoticeBar: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.surfaceFill))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.hairline))
+        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Palette.surfaceFill))
+        .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(Palette.hairline))
     }
 }
 
@@ -480,8 +498,8 @@ private struct RemoteNoticeBar: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.surfaceFill))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.hairline))
+        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Palette.surfaceFill))
+        .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(Palette.hairline))
     }
 }
 
@@ -532,7 +550,7 @@ private struct UsageMeterView: View {
             }
             .buttonStyle(.plain)
             .onHover { rawHovering = $0 }
-            .help("View subscription usage")
+            .help(usage.headlineHelp ?? "View subscription usage")
             .accessibilityLabel("Subscription usage")
             .accessibilityValue(spoken)
             // Dev-only, the snapshot gate's: TEMPLE_SNAPSHOT_PRESENT=usage-card
@@ -758,14 +776,14 @@ private struct UsageCard: View {
             }
             if let footnote {
                 // Codex's as-of line is a fact about how its numbers work, so
-                // it sits in tertiary with everything else that isn't asking
+                // it sits quiet with everything else that isn't asking
                 // for attention. A failed refresh is not that: the rows above
                 // it are wrong, and a note nobody reads is how this stayed
                 // invisible in the first place.
                 Text(footnote)
                     .font(.system(size: 10))
                     .foregroundStyle(footnoteWarns ? AnyShapeStyle(Color.orange)
-                                                   : AnyShapeStyle(.tertiary))
+                                                   : AnyShapeStyle(Palette.quietText))
             }
         }
     }

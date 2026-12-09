@@ -1,31 +1,33 @@
 import AppKit
 import SwiftUI
 
-/// Popover content takes Temple's theme, not the system's.
+/// Popover content takes Temple's theme and floating-panel surface.
 ///
 /// A popover is a window of its own, and its material (the background) is
 /// drawn by that window. `NSApp.appearance` and `RootView`'s
 /// `preferredColorScheme` reach the content's environment (the text resolves
 /// to the app's scheme) but not that window: Temple set to Light on a dark
-/// Mac drew the usage card dark grey with dark text (Mentes 6d8a298e,
-/// reproduced with `-AppleInterfaceStyle Dark` on the SwiftPM demo; a
-/// `preferredColorScheme` inside the content did not change it). So the
-/// popover's own window is given the theme's appearance once the content is
-/// in it, and given an opaque window-background fill: the popover's glass
-/// takes its tint from the system appearance whatever its window's says, and
-/// a material on top of it stays grey. With the System theme neither is
-/// applied: the popover follows the Mac, glass and all, as before.
+/// Mac drew the usage card dark grey with dark text (Mentes 6d8a298e). Every
+/// popover therefore paints `Palette.floatingSurface` with a subtle hairline
+/// edge so it separates cleanly from both the sidebar and the content pane in
+/// dark and light modes, and when Light or Dark overrides System, the popover's
+/// own window also gets that `NSAppearance`.
 struct PopoverTheme: ViewModifier {
     @EnvironmentObject private var model: AppModel
 
     func body(content: Content) -> some View {
         let appearance = model.effectiveTheme.nsAppearance
-        if appearance == nil {
-            content
-        } else {
-            content
+        let bordered = content
+            .overlay(
+                RoundedRectangle(cornerRadius: Radius.panel, style: .continuous)
+                    .strokeBorder(Palette.hairline, lineWidth: 1)
+            )
+            .presentationBackground(Palette.floatingSurface)
+        if let appearance {
+            bordered
                 .background(WindowAppearance(appearance: appearance))
-                .presentationBackground(Palette.panelBackground)
+        } else {
+            bordered
         }
     }
 }

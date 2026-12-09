@@ -110,10 +110,43 @@ enum Palette {
     /// while keeping open rows clearly dominant.
     static let closedRowText = mono(light: 0, 0.54, dark: 1, 0.58)
 
-    /// Floating-panel surface (⌘K palette, ⌘P switcher, ⌘/ shortcuts).
-    /// Opaque window background: the translucent material read as a muddy
-    /// gray unrelated to the rest of the app.
+    /// The window's own background, opaque: pages (History), popovers and
+    /// the small bars that float over a terminal. The translucent material
+    /// read as a muddy gray unrelated to the rest of the app.
     static let panelBackground = Color(nsColor: .windowBackgroundColor)
+
+    /// The floating panels' surface (⌘K, ⌘N, ⌃⇥, ⌘P, ⌘/). In light mode the
+    /// window background, which the shadow already lifts off the page. In
+    /// dark mode one step above it: on `panelBackground` the panel was the
+    /// page's own colour, its shadow invisible on near-black, and whatever
+    /// the page had beside it (the launcher's banner button) read as part
+    /// of the panel (UX audit, 2026-12).
+    static let floatingSurface = Color(light: .windowBackgroundColor,
+                                       dark: NSColor(white: 0.165, alpha: 1))
+
+    /// The dim laid over the window while a floating panel is up, so the
+    /// page under it steps back instead of competing with it.
+    static let scrim = mono(light: 0, 0.10, dark: 0, 0.32)
+
+    /// Small trailing text in a list (an age, a time, a key hint, a panel's
+    /// footer): a step below `.secondary`. `.tertiary` was ~2.3:1 on the dark
+    /// page, below what 11 pt text needs (UX audit, 2026-12; History's tags
+    /// had already moved off it for the same reason).
+    static let quietText = Color.secondary.opacity(0.8)
+}
+
+/// Temple's corner radii, outermost first. A shape nested inside another is
+/// concentric with it: its radius is the outer one less the inset between
+/// them (a panel's 14 less the rows' 8 pt inset is the rows' 6).
+enum Radius {
+    /// Floating panels (⌘K, ⌘N, ⌃⇥, ⌘P, ⌘/).
+    static let panel: CGFloat = 14
+    /// Cards on a page: Settings' groups, the launcher's banner, notices.
+    static let card: CGFloat = 10
+    /// Buttons, fields, segmented tracks.
+    static let control: CGFloat = 7
+    /// List rows, tab chips, keycaps' and segments' insides.
+    static let row: CGFloat = 6
 }
 
 /// True while a floating panel (⌘K / ⌘P / ⌘/) covers the window. Views with
@@ -135,12 +168,128 @@ extension View {
     /// Chrome shared by every floating panel (⌘K / ⌘N / ⌃⇥ / ⌘P / ⌘/), so
     /// they all match the app: opaque surface, hairline edge, one soft shadow,
     /// continuous corners.
-    func panelChrome(cornerRadius: CGFloat = 14) -> some View {
-        background(Palette.panelBackground,
+    func panelChrome(cornerRadius: CGFloat = Radius.panel) -> some View {
+        background(Palette.floatingSurface,
                    in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .strokeBorder(Palette.hairline))
-            .shadow(color: .black.opacity(0.22), radius: 28, y: 10)
+            .shadow(color: Color(light: NSColor(white: 0, alpha: 0.22),
+                                 dark: NSColor(white: 0, alpha: 0.55)),
+                    radius: 28, y: 10)
+            .modifier(PanelEntrance())
+    }
+}
+
+/// A panel arrives with a short settle (98% to full size, eased), the way
+/// Spotlight and Raycast do, instead of popping in. Reduce Motion keeps the
+/// fade only (the overlay's own transition).
+private struct PanelEntrance: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var settled = false
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(settled || reduceMotion ? 1 : 0.98)
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.easeOut(duration: 0.14)) { settled = true }
+            }
+    }
+}
+
+/// A fixed-width slot that keeps its width when it has nothing to show.
+///
+/// `.frame(width:)` on a view that may be empty is not enough: a
+/// `@ViewBuilder` whose `if` is false (or whose `switch` case draws nothing)
+/// produces no view, SwiftUI drops a frame around no view, and the stack
+/// closes up. History's project names jumped 66 pt left on every row whose
+/// status slot happened to be empty (UX audit, 2026-12). The clear fill is
+/// always there, so the slot is too.
+struct FixedSlot<Content: View>: View {
+    let width: CGFloat
+    var height: CGFloat? = nil
+    var alignment: Alignment = .trailing
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        ZStack(alignment: alignment) {
+            Color.clear
+            content
+        }
+        .frame(width: width, height: height)
+    }
+}
+
+/// One line of a list row: a title at the leading edge, a short label (the
+/// project) at the trailing edge, and the title gets every point the label
+/// does not need.
+///
+/// An `HStack` with `.frame(maxWidth: cap)` on the label cannot do this: the
+/// frame is flexible up to its cap, so the stack hands it the cap whatever
+/// the label's length and the title is cut off beside empty space (⌘K and
+/// ⌃⇥ lost ~200 pt that way; UX audit, 2026-12). Here the label takes its
+/// natural width, up to `metaCap` while the title needs the room (beyond it
+/// only if the title is short), the title the rest.
+///
+/// It measures only its two leaf views and answers for exactly the width it
+/// is offered, so it is not one of the measuring modifiers that cost the
+/// sidebar its titlebar inset from the detail pane (AGENTS.md).
+struct TitleMetaLayout: Layout {
+    var spacing: CGFloat = 8
+    var metaCap: CGFloat
+
+    /// The split of `available` points between title and label.
+    static func widths(available: CGFloat, titleIdeal: CGFloat, metaIdeal: CGFloat,
+                       metaCap: CGFloat, spacing: CGFloat) -> (title: CGFloat, meta: CGFloat) {
+        guard metaIdeal > 0 else { return (max(0, min(titleIdeal, available)), 0) }
+        let room = max(0, available - spacing)
+        // The label is whole when it fits its cap, or when the title leaves
+        // it the room; otherwise it is cut at the cap.
+        let meta = min(metaIdeal, max(metaCap, room - titleIdeal), room)
+        return (max(0, min(titleIdeal, room - meta)), max(0, meta))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard subviews.count == 2 else { return .zero }
+        let title = subviews[0].sizeThatFits(.unspecified)
+        let meta = subviews[1].sizeThatFits(.unspecified)
+        let ideal = title.width + (meta.width > 0 ? spacing + meta.width : 0)
+        // An unbounded offer (nil or infinite: an ideal-size query) gets the
+        // natural width, as a Text answers it; any other, exactly the offer.
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? ideal
+        let split = Self.widths(available: width, titleIdeal: title.width, metaIdeal: meta.width,
+                                metaCap: metaCap, spacing: spacing)
+        let height = max(subviews[0].sizeThatFits(ProposedViewSize(width: split.title, height: nil)).height,
+                         subviews[1].sizeThatFits(ProposedViewSize(width: split.meta, height: nil)).height)
+        // Its content's height, never the offer's: a row in a VStack is
+        // offered the whole stack's height, and answering with it spread the
+        // launcher's Continue rows down the page.
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 2 else { return }
+        let title = subviews[0].sizeThatFits(.unspecified)
+        let meta = subviews[1].sizeThatFits(.unspecified)
+        let split = Self.widths(available: bounds.width, titleIdeal: title.width, metaIdeal: meta.width,
+                                metaCap: metaCap, spacing: spacing)
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading,
+                          proposal: ProposedViewSize(width: split.title, height: bounds.height))
+        subviews[1].place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing,
+                          proposal: ProposedViewSize(width: split.meta, height: bounds.height))
+    }
+}
+
+/// The one-line key legend at the foot of a floating panel ("↩ to open ·
+/// esc to close"), as the switchers' "Release ⌃ to switch" is.
+struct PanelFooterHint: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 12))
+            .foregroundStyle(Palette.quietText)
+            .lineLimit(1)
     }
 }
 
@@ -174,10 +323,10 @@ struct TemplePrimaryButtonStyle: ButtonStyle {
             .foregroundStyle(isEnabled ? Palette.onAccent : Color.secondary)
             .padding(.horizontal, 14)
             .frame(minHeight: 28)
-            .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
                 .fill(isEnabled ? Palette.accent : Palette.controlFill))
             .opacity(configuration.isPressed ? 0.8 : 1)
-            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
     }
 }
 
@@ -201,7 +350,7 @@ struct TempleButtonStyle: ButtonStyle {
         private var hovering: Bool { rawHovering && !overlayActive }
 
         var body: some View {
-            let radius: CGFloat = compact ? 6 : 7
+            let radius: CGFloat = compact ? Radius.row : Radius.control
             configuration.label
                 .font(.system(size: compact ? 12 : 13))
                 .foregroundStyle(isEnabled ? Color.primary : Color.secondary)
@@ -242,7 +391,7 @@ struct PanelRowFill: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background(selected ? Palette.selectionFill : hovering ? Palette.hoverFill : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        in: RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
             .overlay(alignment: .leading) {
                 if let mark {
                     Capsule().fill(mark).frame(width: 3).padding(.vertical, 9).padding(.leading, 3)

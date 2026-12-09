@@ -231,7 +231,11 @@ open tabs; any other session returns the next time it is opened
   they end and starts after them. The macOS spring-loading that pops a
   collapsed sidebar open when a drag hovers its edge is turned off.
 - The footer is one line: the subscription meters beside the settings gear,
-  both on the right. It is the edge the list stops at.
+  both on the right. It is the edge the list stops at. Each number is the
+  most-used of that agent's limits; the meter's tooltip names which one
+  ("Codex: 41% of the weekly limit used"). Over a notice at the foot of the
+  list, the list's last row fades out rather than ending sliced on the
+  notice's edge.
 
 ### Select versus open
 
@@ -268,8 +272,12 @@ The sidebar and tab bar form a two-part navigation model:
   rather than like `⌘K`: hold `⌘` and tap `P` to walk the projects you have work
   open in, most recently used first, and release `⌘` to land — so one tap returns
   you to the project you were just in. Each tile says how many tabs the project
-  has open; the project you are leaving has a filled folder and an
-  outline, as the app switcher marks nothing in words. A dot on a folder
+  has open; the project you are leaving has a filled folder at full
+  strength, as the app switcher marks nothing in words (no outline: on a
+  Mac an outline is keyboard focus, and read as a second selection). The
+  row sits vertically centred over the detail pane, like macOS `⌘⇥`
+  (horizontally bounded by the pane, falling back to the window only when
+  the pane is too narrow for a tile and a half). A dot on a folder
   says an agent there is working (green) or wants you (orange), and keeps
   up while the switcher is open. Landing on a project returns you to the session you last used there.
   More projects than fit the window scroll sideways, the edge cutting a
@@ -285,10 +293,11 @@ The sidebar and tab bar form a two-part navigation model:
   to the tab you were just on. A fresh tap of `⌃⇧⇥` is the same bounce (not a
   jump to the oldest tab), so alternating the two chords ping-pongs between two
   tabs; `⇧` steers direction only mid-walk, while `⌃` holds the switcher open.
-  From the home page the bounce returns to the tab you left. Like `⌘P` it is a
-  panel centred in the window, 480 pt wide with no search field: one line a
-  tab, the agent's badge, the title, then the project (and machine) on the
-  right, with "Release ⌃ to switch" under them; up to nine lines, then it
+  From the home page the bounce returns to the tab you left. It is a panel
+  anchored high and centred over the detail pane, like `⌘K`, 560 pt wide with no search field:
+  one line a tab, the agent's badge, the title, then the project (and machine) on the
+  right (the title runs up to them, however short they are), with "Release
+  ⌃ to switch" under them; up to nine lines, then it
   scrolls. The trail spans projects; landing elsewhere switches the strip.
   The tab you are leaving says "this tab", a dot flags tabs whose agent is
   running or waiting, and a colour mark is a slim bar on the line's edge. The positional routes
@@ -445,7 +454,7 @@ session** heading, each row carrying that agent's own mark. The default agent
 leads and shows `⌘T`, the other `⌥⌘T`, where that is true (the active
 project only). An agent
 Temple has proof it cannot launch is disabled there and says which kind of
-proof; there is no tick for one that looks fine. **Choose folder…** starts in a
+proof; there is no tick for one that looks fine. **Choose Folder…** starts in a
 directory that is not yet indexed. Claude
 sessions receive a Temple-generated session ID; Codex creates its own ID, which
 Temple adopts when the new rollout file appears
@@ -489,9 +498,9 @@ anywhere else in Temple: no host rows in `⌘N`, no Group by Host, no
 shortcuts note, no sidebar notices; local tabs behave exactly as they would without
 it. What follows appears for an enabled host only.
 
-- **Starting one.** `⌘N` lists **Choose folder on <host>…** under **Choose
-  folder…** for each host (the home page's **New session in another
-  project or on another host…** opens it), and a host project's `+`,
+- **Starting one.** `⌘N` lists **Choose Folder on <host>…** under **Choose
+  Folder…** for each host (the home page's **New Session in Another
+  Project or Host…** opens it), and a host project's `+`,
   `⌘T` and `⌥⌘T` start there. The folder sheet takes a path on the host (`~/…`
   works), checks it there and shows where it resolved; under the field,
   "Recent folders on this host. Click one to start there." lists the host's
@@ -767,15 +776,18 @@ Temple and the tagline “Where agents answer the call.” Under it are the two
 things you come to it for, and nothing else
 ([ADR-042](./DECISIONS.md#adr-042--the-sidebar-shows-what-is-open-then-what-is-recent)).
 
-**Start** has a New session row for each agent, named in full (New Claude
-Code session, New Codex session, New Antigravity session), the default agent
+**Start** has a New Session row for each agent, named in full (New Claude
+Code Session, New Codex Session, New Antigravity Session), the default agent
 first and the second agent next, as the `+` menu orders them, each saying where it starts ("in acme-api", with the host's tag, a computer and its name, for a project
 on another machine): the active project, else the last-used one. With no
 project yet the rows end in "…" and ask for a folder. They show `⌘T` and
 `⌥⌘T` while a project is active (the keys' condition). A last row, **New
-session in another project…** (**…or on another host…** with a host
+Session in Another Project…** (**…or Host…** with a host
 enabled, `⌘N`), opens the `⌘N` picker, which lists every project, Choose
-folder…, and each host's folders.
+Folder…, and each host's folders. In the picker the agent's own mark sits
+where `⌘K` has its magnifier; a click on it, or `⇥` (`⇧⇥` back), changes
+the agent, in the `+` menu's order. A project's age is the list's ("5m",
+"3h"), as in the sidebar.
 
 **Continue** lists your five most recent sessions that aren't open in a tab
 and can be resumed, each with its project (and machine) and age; choosing
@@ -844,7 +856,8 @@ join and archived ones come back
 - **Rows.** One line per session, grouped under sticky Today / Yesterday /
   date headers: time, agent badge, displayed title, a condition tag (not on an archived
   row, whose tooltip says it), the project at the right, and a status
-  column. The status column holds the row's state or its verb: Temple's
+  column, the same width on every row whether or not it shows anything, so
+  the project names line up. The status column holds the row's state or its verb: Temple's
   rows in play read at full strength and end in nothing, or in the activity
   dot when a tab is open; archived rows step back a tone and end in a
   quiet **Restore**, whose tooltip says who archived it and why ("You archived
@@ -940,7 +953,19 @@ join and archived ones come back
   other; a file that turns up again does not, and Temple does not watch an
   archived session's files at all.
 - The palette and History fields include a `×` clear control. Esc dismisses
-  any panel from anywhere. `⌘K`, `⌘P`, and `⌘/` are mutually exclusive —
+  any panel from anywhere.
+- The modal overlays (`⌘K`, `⌘N`, and the `⌘/` reference card) dim the window
+  under them, the tab strip included (clicks on the dimmed strip dismiss the
+  overlay). The search panels (`⌘K`, `⌘N`) say their keys in one line at their
+  foot ("↑↓ to move · ↩ to open · > for commands · esc to close"). The held
+  switchers (`⌃⇥`, `⌘P`) dim nothing, as the macOS app switcher doesn't:
+  they open on every quick tap. In dark mode every panel's and popover's
+  surface is a step lighter than the page, and floating panels arrive with a
+  short settle (none with Reduce Motion). A title in `⌘K`, `⌃⇥` and the home
+  page's Continue list runs up to its project name rather than stopping short
+  of a fixed column. `⌘/` sits over the detail pane when it fits there, else as
+  near it as the window's margins allow; its keys are drawn as a menu draws
+  them. `⌘K`, `⌘P`, and `⌘/` are mutually exclusive —
   presenting one dismisses the others, and `⌘Y` and `⌘⇧Y` put them away too.
 
 ## Notifications & activity
@@ -1026,7 +1051,14 @@ that session and switches project context.
 ## Settings
 
 Settings opens as a singleton, card-grouped tab rather than a separate window.
-Changes apply live where applicable.
+Changes apply live where applicable. Its cards align with History's title and
+row-text column (History's row backgrounds extend 12 pt past its text edges),
+so the two titles share one edge and no band of the page is left empty; the
+command and argument fields take the cards' width. A
+problem worth interrupting for shows on the home page above **Start**: an
+orange triangle for a warning (the shell's PATH could not be read, so a
+tool may not be found), a red octagon on a red-tinted card for a blocker (a
+command or its arguments that do not run).
 
 - **Terminal:** font size and font family.
 - **Agents:** default agent used by `⌘T`, folder launches, and recent-project
@@ -1064,8 +1096,9 @@ Changes apply live where applicable.
   yet" until **Show running sessions** asks the host, then lists them in
   place, with the same rows and actions as the Running sessions sheet:
   selecting a host never connects to it. Done and the other buttons use
-  Temple's graphite, not the system blue. With none, "No hosts yet" and **Add
-  Host…**. **+** opens a small sheet with one
+  Temple's graphite, not the system blue. With none, one pane: the title,
+  "No hosts yet" and **Add Host…**, the list column arriving with the first
+  host. **+** opens a small sheet with one
   **Host** field ("alias from ~/.ssh/config, or user@host"). Under it,
   "Click a host to add it at once." heads the config's aliases not added yet
   (`Host` entries, one level of `Include`; patterns and `Match` blocks are
@@ -1139,9 +1172,10 @@ notice level under `com.sriramb.temple.app`, category `launch`. Settings shows
 the same reasons beside "Also found".
 
 System theme follows macOS live. Light and Dark override it, popovers
-included (the usage card, the project switcher): with an override they
-draw on an opaque window background, since the system's popover glass
-takes its tint from macOS, not Temple. The embedded
+included (the usage card, the project switcher): popovers draw on the shared
+floating surface with a hairline edge so they separate cleanly from both the
+sidebar and the content pane, and when Light or Dark overrides System the
+popover window takes that appearance too. The embedded
 terminal follows the resolved appearance with Temple-owned Adwaita / Adwaita
 Dark palettes and never reads or modifies the user's Ghostty configuration.
 

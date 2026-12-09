@@ -76,6 +76,58 @@ final class NewSessionPickerTests: XCTestCase {
         XCTAssertTrue(model.historyActive)
     }
 
+    /// ⇥ / ⇧⇥ (or a click on the agent's mark) changes the open picker's
+    /// agent in the + menu's order, publishes the change to SwiftUI, and is
+    /// intercepted before an active field editor can steal Tab.
+    func testTabCyclesThePickersAgentOnlyWhileItIsOpen() {
+        let model = makeModel([])
+        let order = model.agents(on: .local)
+        XCTAssertGreaterThan(order.count, 1)
+
+        let catcher = KeyCatcher.Coordinator()
+        func tabEvent(_ flags: NSEvent.ModifierFlags) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                             windowNumber: 0, context: nil, characters: "\t",
+                             charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48)!
+        }
+
+        // Closed: neither direct call nor KeyCatcher handles plain Tab.
+        model.cycleNewSessionPickerAgent()
+        XCTAssertFalse(model.newSessionPickerPresented, "closed: no panel to retarget, none opened")
+        XCTAssertFalse(catcher.handle(tabEvent([]), model), "closed: Tab belongs to the terminal / responder")
+
+        // Open with a real NSTextField editing: KeyCatcher intercepts Tab and
+        // Shift-Tab before AppKit's field editor can move focus, and publishes
+        // the change so SwiftUI updates the displayed badge and placeholder.
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let field = NSTextField(frame: NSRect(x: 10, y: 10, width: 200, height: 24))
+        window.contentView?.addSubview(field)
+        XCTAssertTrue(window.makeFirstResponder(field))
+        let editor = field.currentEditor()
+
+        model.toggleNewSessionPicker()
+        XCTAssertEqual(model.newSessionPickerAgent, order[0])
+        var published = 0
+        let cancel = model.objectWillChange.sink { published += 1 }
+        defer { cancel.cancel() }
+
+        XCTAssertTrue(catcher.handle(tabEvent([]), model))
+        XCTAssertEqual(model.newSessionPickerAgent, order[1])
+        XCTAssertGreaterThanOrEqual(published, 1, "cycling must publish so the displayed badge updates")
+        XCTAssertTrue(window.firstResponder === editor, "field editor stays focused after Tab")
+
+        XCTAssertTrue(catcher.handle(tabEvent(.shift), model))
+        XCTAssertEqual(model.newSessionPickerAgent, order[0])
+        XCTAssertTrue(catcher.handle(tabEvent(.shift), model))
+        XCTAssertEqual(model.newSessionPickerAgent, order[order.count - 1], "wraps backward")
+        for _ in 0..<order.count { model.cycleNewSessionPickerAgent() }
+        XCTAssertEqual(model.newSessionPickerAgent, order[order.count - 1], "a full turn lands where it began")
+        XCTAssertTrue(model.newSessionPickerPresented, "cycling never dismisses")
+    }
+
     func testCanStartSessionRefusesRemovedHostForPickerTargets() {
         let removedHost = HostID(rawValue: "removed-box")
         let remoteRow = Session(state: SessionState(id: "r1", pinned: false, archived: false, customName: nil, color: nil,

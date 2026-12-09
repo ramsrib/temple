@@ -852,6 +852,11 @@ public final class AppModel: ObservableObject {
 
     /// A floating panel is up (⌘K / ⌘N / ⌘/): it owns the keyboard,
     /// so find must not open — or claim focus — underneath it.
+    /// Where the detail pane is, for the overlays centred on it (⌘/, ⌘P).
+    /// Not published here: the sidebar's width changes on every frame of a
+    /// drag, and only an open overlay cares.
+    let paneLayout = PaneLayout()
+
     public var panelPresented: Bool {
         commandPalettePresented
             || newSessionPickerPresented || shortcutsPresented
@@ -2465,9 +2470,10 @@ public final class AppModel: ObservableObject {
         cancelTabSwitcher()
     }
 
-    /// Which agent the ⌘N picker will launch — set at present time, so the
-    /// panel can label itself and the open action needs no extra state.
-    public private(set) var newSessionPickerAgent: Agent = .claude
+    /// Which agent the ⌘N picker will launch — published so cycling via ⇥ /
+    /// badge click immediately redraws the badge, placeholder, and VoiceOver
+    /// label in sync with what Return will launch.
+    @Published public private(set) var newSessionPickerAgent: Agent = .claude
 
     /// ⌘/ — the shortcuts card, exclusive with the other panels like all of
     /// them. Every presenter (key monitor, menu bar, launcher row) must come
@@ -2588,6 +2594,18 @@ public final class AppModel: ObservableObject {
         shortcutsPresented = false
         cancelProjectSwitcher()
         cancelTabSwitcher()
+    }
+
+    /// ⇥ / ⇧⇥ or a click on the agent's mark in the open ⌘N picker: the next
+    /// (or previous) agent, in the + menu's order. The panel's own keys while
+    /// it has the keyboard, never a global binding (AGENTS.md), and never a
+    /// bare ⌥: that composes accented letters in the field.
+    public func cycleNewSessionPickerAgent(by delta: Int = 1) {
+        guard newSessionPickerPresented else { return }
+        let order = agents(on: .local)
+        guard order.count > 1 else { return }
+        let index = order.firstIndex(of: newSessionPickerAgent) ?? 0
+        newSessionPickerAgent = order[(index + delta % order.count + order.count) % order.count]
     }
 
     /// Projects for the ⌘N picker: every non-noise project in scope, most recent

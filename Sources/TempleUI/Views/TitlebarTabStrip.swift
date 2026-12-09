@@ -179,6 +179,11 @@ private struct StripOverlayBridge<Content: View>: View {
         content
             .environmentObject(model)
             .environment(\.overlayActive, model.overlayPresented)
+            // The band is under the scrim of a panel you type into (it
+            // dims the window's content, under these accessory views): the
+            // chips step back with it rather than stay lit above it.
+            .opacity(model.panelPresented ? 0.6 : 1)
+            .animation(.easeOut(duration: 0.14), value: model.panelPresented)
     }
 }
 
@@ -199,6 +204,7 @@ private final class StripHostingView: NSHostingView<AnyView>, TitleBandControl {
 
 @MainActor
 final class TabStripContainerView: NSView {
+    private weak var appModel: AppModel?
     private let pinnedHost: StripHostingView
     private let chipsHost: StripHostingView
     private let trailingHost: StripHostingView
@@ -423,6 +429,7 @@ final class TabStripContainerView: NSView {
     }
 
     init(model: AppModel) {
+        self.appModel = model
         pinnedHost = StripHostingView(rootView: AnyView(
             StripOverlayBridge(model: model) { TabStripPinnedCluster() }))
         trailingHost = StripHostingView(rootView: AnyView(
@@ -893,6 +900,10 @@ final class TabStripContainerView: NSView {
     /// handing the point to the content view under the band (the target in
     /// a window without the strip) cured it.
     override func hitTest(_ point: NSPoint) -> NSView? {
+        // While a modal panel dims the window (⌘K / ⌘N / ⌘/), route clicks on
+        // the dimmed strip to the backdrop beneath so clicking a dimmed chip
+        // or close button dismisses the panel instead of mutating tabs.
+        if appModel?.panelPresented == true { return contentBeneath(point) }
         guard let result = super.hitTest(point) else { return nil }
         if result === self || result === scrollClip { return contentBeneath(point) }
         return result

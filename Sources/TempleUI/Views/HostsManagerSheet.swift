@@ -52,13 +52,22 @@ struct HostsManagerSheet: View {
     /// System Settings' shape: the list in a shaded column with the title
     /// over it, the selected host's details beside it, Done at the bottom
     /// of the details. No title bar across the top.
+    /// With no host yet, one pane: the title, the empty state and Done. An
+    /// empty list column beside the empty state took a third of the sheet
+    /// to say nothing (UX audit, 2026-12); the list arrives with the first host.
     var body: some View {
         HStack(spacing: 0) {
-            hostList
-                .frame(width: Self.listWidth)
-                .background(Palette.surfaceFill)
-            Rectangle().fill(Palette.hairline).frame(width: 1)
+            if !records.isEmpty {
+                hostList
+                    .frame(width: Self.listWidth)
+                    .background(Palette.surfaceFill)
+                Rectangle().fill(Palette.hairline).frame(width: 1)
+            }
             VStack(spacing: 0) {
+                if records.isEmpty {
+                    listTitle
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 detail
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 HStack {
@@ -115,13 +124,17 @@ struct HostsManagerSheet: View {
 
     // MARK: List
 
+    private var listTitle: some View {
+        Text("Hosts")
+            .font(.system(size: 13, weight: .semibold))
+            .padding(.horizontal, 16)
+            .padding(.top, 20)
+            .padding(.bottom, 6)
+    }
+
     private var hostList: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Hosts")
-                .font(.system(size: 13, weight: .semibold))
-                .padding(.horizontal, 16)
-                .padding(.top, 20)
-                .padding(.bottom, 6)
+            listTitle
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(spacing: 1) {
@@ -286,7 +299,7 @@ struct HostsManagerSheet: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Palette.surfaceFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(Palette.surfaceFill, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
         }
     }
 

@@ -114,6 +114,10 @@ struct LauncherView: View {
     @ViewBuilder
     private var toolchainWarnings: some View {
         let warnings = model.toolchain.warnings(defaultAgent: model.settings.defaultAgent)
+        // A card that holds a blocker says so in its own colour, not only in
+        // its icon: a red octagon in a calm gray card read as two severities
+        // at once (UX audit, 2026-12). A warning keeps the neutral card.
+        let fatal = warnings.contains { $0.isFatal }
         if !warnings.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(warnings) { warning in
@@ -137,9 +141,11 @@ struct LauncherView: View {
             .padding(.vertical, 10)
             .padding(.horizontal, 13)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Palette.surfaceFill, in: RoundedRectangle(cornerRadius: 8))
+            .background(fatal ? Color.red.opacity(0.08) : Palette.surfaceFill,
+                        in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.hairline, lineWidth: 1)
+                RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+                    .strokeBorder(fatal ? Color.red.opacity(0.35) : Palette.hairline, lineWidth: 1)
             )
         }
     }
@@ -151,7 +157,9 @@ struct LauncherView: View {
             TempleMark(size: 46)
             VStack(alignment: .leading, spacing: 3) {
                 Text("Temple")
-                    .font(.system(size: 26, weight: .semibold, design: .rounded))
+                    // The app's own face, as every other title is: the
+                    // rounded design appeared nowhere else (UX audit, 2026-12).
+                    .font(.system(size: 26, weight: .semibold))
                 Text("Where agents answer the call.")
                     .font(.system(size: 14))
                     .italic()
@@ -184,7 +192,7 @@ struct LauncherView: View {
             }
             ForEach(launcherAgents, id: \.self) { agent in
                 LauncherRow(icon: .agent(agent),
-                            title: "New \(agent.displayName) session" + (project == nil ? "…" : ""),
+                            title: "New \(agent.displayName) Session" + (project == nil ? "…" : ""),
                             detail: project.map { "in " + $0.name },
                             detailTag: project.flatMap(ProjectNameLabel.hostTag),
                             shortcut: project.flatMap {
@@ -198,8 +206,8 @@ struct LauncherView: View {
             if project != nil {
                 LauncherRow(icon: .symbol("folder.badge.plus"),
                             title: model.remoteLaunchHosts.isEmpty
-                                ? "New session in another project…"
-                                : "New session in another project or on another host…",
+                                ? "New Session in Another Project…"
+                                : "New Session in Another Project or Host…",
                             shortcut: "⌘N") {
                     model.toggleNewSessionPicker()
                 }
@@ -301,11 +309,11 @@ private struct LauncherRow: View {
                 if let shortcut {
                     Text(shortcut)
                         .font(.system(size: 12))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(Palette.quietText)
                 } else if let trailing {
                     Text(trailing)
                         .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(Palette.quietText)
                 }
             }
             .padding(.horizontal, 8)
@@ -353,30 +361,34 @@ private struct ContinueRow: View {
                     }
                 }
                 .frame(width: 18, alignment: .center)
-                Text(title)
-                    .font(.system(size: 14))
-                    .lineLimit(1)
-                Spacer(minLength: 12)
-                if let project = session.project {
-                    // Plain frames, no layout priority: this page is the
-                    // detail pane, where a measuring modifier can cost the
-                    // sidebar its titlebar inset (AGENTS.md).
+                // The title takes every point the project doesn't need
+                // (TitleMetaLayout): the project's 150 pt flexible frame cut
+                // titles off ~130 pt short of it (UX audit, 2026-12). No
+                // layout priority and no fixedSize: this page is the detail
+                // pane, where those cost the sidebar its titlebar inset
+                // (AGENTS.md); the layout measures only its two leaves and
+                // answers for exactly the width it is offered.
+                TitleMetaLayout(spacing: 12, metaCap: 200) {
+                    Text(title)
+                        .font(.system(size: 14))
+                        .lineLimit(1)
                     HStack(spacing: 5) {
-                        Text(project.name)
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .frame(maxWidth: 150, alignment: .trailing)
-                        if let tag = ProjectNameLabel.hostTag(project) {
-                            HostTag(host: tag)
-                                .frame(maxWidth: 120, alignment: .leading)
+                        if let project = session.project {
+                            Text(project.name)
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            if let tag = ProjectNameLabel.hostTag(project) {
+                                HostTag(host: tag)
+                                    .lineLimit(1)
+                            }
                         }
                     }
                 }
                 Text(RelativeTime.compact(from: session.sortDate))
                     .font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Palette.quietText)
                     .frame(width: 30, alignment: .trailing)
             }
             .padding(.horizontal, 8)

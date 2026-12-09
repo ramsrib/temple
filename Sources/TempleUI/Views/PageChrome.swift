@@ -186,10 +186,10 @@ struct FlatSegmentedPicker<Value: Hashable>: View {
                         .frame(height: 24)
                         .foregroundStyle(selected || isHovered ? Color.primary : Color.secondary)
                         .background {
-                            RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                            RoundedRectangle(cornerRadius: Radius.control - 2, style: .continuous)
                                 .fill(selected ? thumbFill : isHovered ? Palette.hoverFill : Color.clear)
                                 .overlay {
-                                    RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                                    RoundedRectangle(cornerRadius: Radius.control - 2, style: .continuous)
                                         .strokeBorder(selected ? thumbStroke : Color.clear, lineWidth: 0.75)
                                 }
                                 .shadow(color: selected ? .black.opacity(colorScheme == .light ? 0.08 : 0.20) : .clear,
@@ -205,8 +205,8 @@ struct FlatSegmentedPicker<Value: Hashable>: View {
         }
         .padding(2)
         .frame(width: width, height: 28)
-        .background(Palette.controlFill, in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 7.5, style: .continuous).strokeBorder(Palette.hairline, lineWidth: 0.75))
+        .background(Palette.controlFill, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).strokeBorder(Palette.hairline, lineWidth: 0.75))
         .accessibilityRepresentation {
             Picker(label, selection: Binding(get: { selection },
                                              set: { option in

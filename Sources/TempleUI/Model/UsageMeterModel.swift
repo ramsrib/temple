@@ -748,10 +748,56 @@ public final class UsageMeterModel: ObservableObject {
 
     /// The most constrained window of the groups the card shows.
     var geminiHeadlinePct: Int? {
+        Self.geminiWinningWindow(gemini).map { Int($0.pct.rounded()) }
+    }
+
+    static func geminiWinningWindow(_ gemini: GeminiUsage?) -> (groupTitle: String, windowName: String, pct: Double)? {
         guard let gemini else { return nil }
-        let windows = gemini.shownGroups.flatMap { [$0.fiveHour?.pct, $0.weekly?.pct] }
-        guard let worst = windows.compactMap({ $0 }).max() else { return nil }
-        return Int(worst.rounded())
+        let candidates: [(groupTitle: String, windowName: String, pct: Double)] = gemini.shownGroups.flatMap { group in
+            [("5-hour", group.fiveHour?.pct), ("weekly", group.weekly?.pct)].compactMap { name, pct in
+                pct.map { (group.name, name, $0) }
+            }
+        }
+        return candidates.max { $0.pct < $1.pct }
+    }
+
+    /// The footer meter's tooltip: which limit each of its numbers is. The
+    /// footer shows one number an agent, the most-used of its limits, and
+    /// "41%" alone did not say whether that was the five-hour or the weekly
+    /// one (UX audit, 2026-12). A tooltip, not a label: the footer stays a
+    /// glance (no words where nothing is wrong).
+    var headlineHelp: String? {
+        Self.headlineHelp(claude: claude, codex: codex, gemini: gemini)
+    }
+
+    static func headlineHelp(claude: ClaudeUsage?, codex: CodexUsage?, gemini: GeminiUsage?) -> String? {
+        var lines: [String] = []
+        if let claude {
+            let windows: [(String, Double?)] = [("5-hour", claude.fiveHour?.pct), ("weekly", claude.weekly?.pct)]
+                + claude.scoped.map { ($0.label, $0.pct) }
+            if let win = windows.compactMap({ n, p in p.map { (n, $0) } }).max(by: { $0.1 < $1.1 }) {
+                lines.append("Claude: \(Int(win.1.rounded()))% of \(win.0) limit used")
+            }
+        }
+        if let codex {
+            let windows: [(String, Double?)] = [("5-hour", codex.fiveHour?.pct), ("weekly", codex.weekly?.pct)]
+            if let win = windows.compactMap({ n, p in p.map { (n, $0) } }).max(by: { $0.1 < $1.1 }) {
+                lines.append("Codex: \(Int(win.1.rounded()))% of \(win.0) limit used")
+            }
+        }
+        if let gemini, let win = geminiWinningWindow(gemini) {
+            let pct = Int(win.pct.rounded())
+            let subject = gemini.shownGroups.count > 1 ? "Antigravity (\(win.groupTitle))" : "Antigravity"
+            lines.append("\(subject): \(pct)% of \(win.windowName) limit used")
+        }
+        guard !lines.isEmpty else { return nil }
+        return (lines + ["Click to see all limits."]).joined(separator: "\n")
+    }
+
+    /// The name of the most-used window, the one a headline number is.
+    static func mostUsed(_ windows: [(name: String, pct: Double?)]) -> String? {
+        windows.compactMap { window in window.pct.map { (window.name, $0) } }
+            .max { $0.1 < $1.1 }?.0
     }
 
     /// Tooltip for the Claude segment: one window per line, headline first.

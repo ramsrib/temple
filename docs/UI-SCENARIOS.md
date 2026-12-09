@@ -210,8 +210,8 @@ Fixture variants must be described in the run log with titles, IDs, membership, 
 #### WIN-003: Minimum window, split width and traffic lights
 - **Priority:** P0. **Safety:** Needs care, PID-scoped resize only.
 - **Preconditions:** Base demo; frame preferences saved.
-- **Steps:** Request a size below minimum, then approximately 900, 1000 and 1400 points wide. Resize sidebar toward its 240 and 360 point bounds. Scroll it fully with launcher, History and Settings visible in turn.
-- **Expected:** Main content minimum is 900 by 600 points; measured outer frame may include chrome. Sidebar ideal width is 280. Traffic lights, search/toggle, project headers and left margins stay intact. No rows scroll across the titlebar or into an empty 52-point hit-test band.
+- **Steps:** Request a size below minimum, then approximately 900, 1000 and 1400 points wide. Resize sidebar toward its 240 and 420 point bounds. Scroll it fully with launcher, History and Settings visible in turn.
+- **Expected:** Main content minimum is 900 by 600 points; measured outer frame may include chrome. Sidebar ideal width is 310. Traffic lights, search/toggle, project headers and left margins stay intact. No rows scroll across the titlebar or into an empty 52-point hit-test band.
 - **Notes:** First pass reached approximately 901 points, not a proven exact minimum. Record actual dimensions.
 
 #### WIN-004: Sidebar collapse and titlebar reflow

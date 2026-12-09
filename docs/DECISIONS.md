@@ -4200,3 +4200,85 @@ and the background server's socket are Codex's internals. Each failure
 is a fallback to what shipped before, never an error, and usage.log says
 which path answered. CLI error text is not logged, only what kind of
 failure it was.
+
+---
+
+## ADR-060 — The UX audit of 2026-12: panels over a dimmed page, columns that hold
+
+**Date:** 2026-12-09 · **Status:** Accepted
+
+**Context.** An independent read of every surface, from screenshots and the
+code, found defects visible in the pixels. In dark mode a floating panel
+was the page's own colour (`windowBackgroundColor`), its shadow invisible
+on near-black, and nothing dimmed what was beside it: the launcher's
+banner button read as part of `⌘K`. `⌘K`, `⌃⇥` and the launcher's
+Continue rows cut titles off ~130–200 pt short of the project name,
+because a `.frame(maxWidth: cap)` on the name is flexible up to its cap
+and the stack hands it the cap; History had already found and fixed this
+with a measured column. History's project names jumped 66 pt on every
+row whose status slot was empty: a `.frame(width:)` around a
+`@ViewBuilder` that draws nothing is dropped with it (`⌘K` had already
+found and fixed this with a clear fill). `⌘/` and `⌘P` were centred on
+the window, so beside the sidebar they sat off to its side, and `⌘P`,
+sized to the window, crossed the sidebar's edge. The shell-PATH warning
+("may not find your tools") wore the red octagon of a blocker.
+
+**Decisions.**
+
+- **Shared parts, so a fix found once holds everywhere.** `FixedSlot`
+  (a slot that keeps its width when empty) and `TitleMetaLayout` (the
+  title gets every point the label doesn't need; the label takes its
+  natural width, up to a cap only while the title needs the room) live in
+  `Theme.swift`. `TitleMetaLayout` measures only its two leaves and
+  answers for exactly the width it is offered, which is why the launcher,
+  a detail-pane page, may use it (AGENTS.md's measuring-modifier rule);
+  `SidebarTitlebarInsetTests` and `TitleBandHeightTests` pass with it.
+- **The modal overlays (`⌘K`, `⌘N`, and the `⌘/` reference card) dim the window**
+  (`Palette.scrim`), and the tab strip fades with it and routes clicks through
+  to the backdrop. The held switchers (`⌃⇥`, `⌘P`) do not: they open on every
+  quick tap, and a window that darkened on each bounce between two tabs would
+  flash; the macOS app switcher dims nothing. Every panel's and popover's dark
+  surface is one step above the page (`Palette.floatingSurface`) with a shadow
+  that shows on it, and floating panels arrive with a 140 ms settle from 98%
+  (none with Reduce Motion).
+- **Every floating overlay (`⌘K`, `⌘N`, `⌃⇥`, `⌘P`, `⌘/`) centres
+  horizontally over the detail pane** (`PaneLayout`, fed by the sidebar's
+  measured width, published apart from `AppModel` so a sidebar drag redraws
+  only an open overlay, and re-centring on the full window when the sidebar
+  hides). Fixed-width panels (`⌘K`, `⌘N`, `⌃⇥`, `⌘/`) fall back toward the
+  window's centre as far as their margins need; `⌘P` is bounded horizontally
+  by the pane and uses the window only when the pane is too narrow for a tile
+  and a half. Vertically, search/list panels (`⌘K`, `⌘N`, `⌃⇥`) anchor high
+  (Spotlight-style) so their top edge stays put as results change, while
+  `⌘P` (like macOS `⌘⇥`) and `⌘/` stay vertically centred.
+- **`⌘P`'s current tile is its filled folder alone,** at full strength;
+  the outline is how a Mac marks keyboard focus and read as a second
+  selection (amends ADR-058's "filled folder and outline").
+- **`⌘K` and `⌘N` say their keys at their foot,** as the switchers'
+  "Release ⌃ to switch" does. No "Open" / "Recent" sections in `⌘K`: its
+  empty-query list is open sessions only, so a header would only name the
+  whole list.
+- **`⌘N` shows the agent it starts** where `⌘K` has its magnifier; a click
+  on it or `⇥` / `⇧⇥` changes it. Not a bare `⌥`: in the field, `⌥`
+  composes accented letters, and `⌥⌘N` already retargets the open picker.
+- **The shell-PATH warning is a warning** (orange triangle). A card that
+  holds a blocker is tinted red, so icon and card agree.
+- **Smaller consistency fixes:** Settings' cards fill History's title/text
+  column (the titles keep their shared edge; the form was 720 pt, left-aligned,
+  while History's row backgrounds still extend 12 pt past its text edges);
+  section headers sit on the card's edge; one corner-radius scale
+  (`Radius`: panel 14, card 10, control 7, row 6, nested shapes
+  concentric); small trailing text (ages, times, key hints, panel footers)
+  at `Palette.quietText` instead of `.tertiary` (~2.3:1 on the dark page);
+  ages in `⌘N` as the sidebar shows them ("5m"); `⌘/`'s keycaps in SF Pro
+  as a menu draws them, `↩` for Return; the launcher's masthead in the
+  app's face, not the rounded design used nowhere else; action labels in
+  title case ("Choose Folder…", "New Session in Another Project…"); the
+  usage meter's tooltip names the winning limit (including Antigravity's model
+  group when multiple groups are shown); the empty Hosts
+  sheet is one pane; the sidebar's list fades out above a notice.
+
+**Not done.** The selected tab chip still fills the title band's height:
+full-height chips are the strip's design since it was built (bcca22c,
+"Chips fill the band's full height"), not drift. `⌘P`'s tiles carry no
+colour: colour marks are a session's, and projects have none.

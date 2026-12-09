@@ -98,7 +98,7 @@ public struct RootView: View {
                 case "project-switcher-end":
                     model.advanceProjectSwitcher(by: -1, heldCommand: true)
                 // The ⌘N picker, and the same with its last row selected
-                // ("Choose folder…" with no host): its selection is the
+                // ("Choose Folder…" with no host): its selection is the
                 // view's own state, reached only by keys, so ↓ is delivered
                 // in-process (SettingsKeysProbe), never to the system.
                 case "picker", "picker-choose-folder":
@@ -252,21 +252,31 @@ public struct RootView: View {
         return "Close “\(name)”?"
     }
 
-    /// ⌘P switcher: centred like the app switcher, not top-anchored like ⌘K —
-    /// it is a momentary HUD you hold, not a surface you type into.
-    /// Bounded by the window's width, as ⌘/ is by its height: a row of
-    /// tiles wider than the window grew this window-level stack, and the
-    /// terminal under it widened with it.
+    /// ⌘P switcher: shaped like macOS ⌘⇥, so it sits vertically centred and
+    /// horizontally centred over the detail pane, not the window: centred on
+    /// the window it sat off to the sidebar's side and, sized to the window,
+    /// crossed the sidebar's edge (UX audit, 2026-12). Bounded by that room,
+    /// as ⌘/ is by the height: a row of tiles wider than the window grew
+    /// this window-level stack, and the terminal under it widened with it.
     private var projectSwitcherOverlay: some View {
         GeometryReader { geo in
-            ZStack {
-                OverlayBackdrop { model.cancelProjectSwitcher() }
-                    .ignoresSafeArea()
-                PanelHost {
-                    ProjectSwitcherHUD(maxWidth: max(200, geo.size.width - 2 * ProjectSwitcherHUD.windowMargin))
-                        .environmentObject(model)
+            PaneRegion(layout: model.paneLayout,
+                       sidebarShown: !model.sidebarVisibility.isSidebarHidden) { sidebarWidth in
+                let room = PaneLayout.room(windowWidth: geo.size.width, sidebarWidth: sidebarWidth,
+                                           minimumRoom: ProjectSwitcherHUD.minimumRoom,
+                                           margin: ProjectSwitcherHUD.windowMargin)
+                ZStack {
+                    OverlayBackdrop { model.cancelProjectSwitcher() }
+                        .ignoresSafeArea()
+                    PanelHost {
+                        ProjectSwitcherHUD(maxWidth: max(200, room.maxWidth))
+                            .environmentObject(model)
+                    }
+                    .fixedSize()
+                    .frame(width: room.width)
+                    .padding(.leading, room.leading)
+                    .frame(width: geo.size.width, alignment: .leading)
                 }
-                .fixedSize()
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
@@ -274,21 +284,31 @@ public struct RootView: View {
     }
 
     /// ⌃⇥ switcher: anchored high like ⌘K (owner, 2026-11-29: "like how
-    /// spotlight positions instead of center"), where the eye already is
-    /// for the other list of sessions. ⌘P's row of tiles stays centred.
+    /// spotlight positions instead of center"), and centred horizontally over
+    /// the detail pane like every other floating panel (re-centring on the
+    /// window when the sidebar is hidden). ⌘P stays vertically centred like
+    /// macOS ⌘⇥ and centres horizontally over the detail pane as well.
     private var tabSwitcherOverlay: some View {
         GeometryReader { geo in
-            ZStack(alignment: .top) {
-                OverlayBackdrop { model.cancelTabSwitcher() }
-                    .ignoresSafeArea()
-                PanelHost {
-                    TabSwitcherHUD()
-                        .environmentObject(model)
+            PaneRegion(layout: model.paneLayout,
+                       sidebarShown: !model.sidebarVisibility.isSidebarHidden) { sidebarWidth in
+                ZStack(alignment: .top) {
+                    OverlayBackdrop { model.cancelTabSwitcher() }
+                        .ignoresSafeArea()
+                    PanelHost {
+                        TabSwitcherHUD()
+                            .environmentObject(model)
+                    }
+                    .fixedSize()
+                    .padding(.leading, PaneLayout.cardLeading(windowWidth: geo.size.width,
+                                                              sidebarWidth: sidebarWidth,
+                                                              cardWidth: TabSwitcherHUD.width,
+                                                              margin: Self.overlayMargin))
+                    .frame(width: geo.size.width, alignment: .leading)
+                    .padding(.top, geo.size.height * Self.spotlightAnchor)
                 }
-                .fixedSize()
-                .frame(maxWidth: .infinity)
-                .padding(.top, geo.size.height * Self.spotlightAnchor)
             }
+            .frame(width: geo.size.width, height: geo.size.height)
         }
         .transition(.opacity)
     }
@@ -296,20 +316,31 @@ public struct RootView: View {
     /// ⌘/ reference card, same overlay pattern as the palette. Bounded by
     /// the window's height (`ShortcutsView.maxHeight`): an overlay taller
     /// than the window grows this window-level stack, and the split view
-    /// under it moves up into the title bar.
+    /// under it moves up into the title bar. Centred over the detail pane
+    /// where it fits there (centred on the window it left ~40 pt on the
+    /// sidebar's side and ~260 pt on the other; UX audit, 2026-12), else as
+    /// near that as the window's margins allow.
     private var shortcutsOverlay: some View {
         GeometryReader { geo in
-            ZStack {
-                OverlayBackdrop { model.shortcutsPresented = false }
-                    .ignoresSafeArea()
-                PanelHost(focus: model.overlayFocus, token: model.overlayFocus.token) {
-                    ShortcutsView(defaultAgent: model.settings.defaultAgent,
-                                  otherAgent: model.alternateAgent,
-                                  projectAgents: model.commandAgents,
-                                  maxHeight: max(200, geo.size.height - 2 * ShortcutsView.windowMargin),
-                                  remoteNote: model.remoteHosts.hasHosts)
+            PaneRegion(layout: model.paneLayout,
+                       sidebarShown: !model.sidebarVisibility.isSidebarHidden) { sidebarWidth in
+                ZStack {
+                    DimmingBackdrop { model.shortcutsPresented = false }
+                        .ignoresSafeArea()
+                    PanelHost(focus: model.overlayFocus, token: model.overlayFocus.token) {
+                        ShortcutsView(defaultAgent: model.settings.defaultAgent,
+                                      otherAgent: model.alternateAgent,
+                                      projectAgents: model.commandAgents,
+                                      maxHeight: max(200, geo.size.height - 2 * ShortcutsView.windowMargin),
+                                      remoteNote: model.remoteHosts.hasHosts)
+                    }
+                    .fixedSize()
+                    .padding(.leading, PaneLayout.cardLeading(windowWidth: geo.size.width,
+                                                              sidebarWidth: sidebarWidth,
+                                                              cardWidth: ShortcutsView.cardWidth,
+                                                              margin: ShortcutsView.windowMargin))
+                    .frame(width: geo.size.width, alignment: .leading)
                 }
-                .fixedSize()
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
@@ -322,42 +353,68 @@ public struct RootView: View {
     /// full list put the card's middle below the window's.
     static let spotlightAnchor: CGFloat = 0.15
 
+    /// Minimum clearance from the window's horizontal edges for pane-centred
+    /// floating overlays (⌘K, ⌘N, ⌃⇥).
+    static let overlayMargin: CGFloat = 24
+
     /// Full-window backdrop; the palette's TOP edge is anchored (Spotlight-
     /// style, `spotlightAnchor` down) so the card grows downward as results
-    /// change instead of re-centering and bouncing its top edge.
+    /// change instead of re-centering and bouncing its top edge, and centred
+    /// horizontally over the detail pane (re-centring when the sidebar hides).
     private var paletteOverlay: some View {
         GeometryReader { geo in
-            ZStack(alignment: .top) {
-                OverlayBackdrop { model.commandPalettePresented = false }
-                    .ignoresSafeArea()
-                PanelHost(focus: model.overlayFocus, token: model.overlayFocus.token) {
-                    CommandPaletteView()
-                        .environmentObject(model)
-                        .tint(Palette.accent)
+            let topInset = geo.size.height * Self.spotlightAnchor
+            let availableHeight = max(240, geo.size.height - topInset - Self.overlayMargin)
+            PaneRegion(layout: model.paneLayout,
+                       sidebarShown: !model.sidebarVisibility.isSidebarHidden) { sidebarWidth in
+                ZStack(alignment: .top) {
+                    DimmingBackdrop { model.commandPalettePresented = false }
+                        .ignoresSafeArea()
+                    PanelHost(focus: model.overlayFocus, token: model.overlayFocus.token) {
+                        CommandPaletteView(maxHeight: availableHeight)
+                            .environmentObject(model)
+                            .tint(Palette.accent)
+                    }
+                    .fixedSize()
+                    .padding(.leading, PaneLayout.cardLeading(windowWidth: geo.size.width,
+                                                              sidebarWidth: sidebarWidth,
+                                                              cardWidth: CommandPaletteView.width,
+                                                              margin: Self.overlayMargin))
+                    .frame(width: geo.size.width, alignment: .leading)
+                    .padding(.top, topInset)
                 }
-                .fixedSize()
-                .frame(maxWidth: .infinity)
-                .padding(.top, geo.size.height * Self.spotlightAnchor)
             }
+            .frame(width: geo.size.width, height: geo.size.height)
         }
         .transition(.opacity)
     }
 
-    /// ⌘N / ⌥⌘N — the project picker for a new session; ⌘K's chrome exactly.
+    /// ⌘N / ⌥⌘N — the project picker for a new session; ⌘K's chrome and
+    /// pane-centred placement exactly.
     private var newSessionPickerOverlay: some View {
         GeometryReader { geo in
-            ZStack(alignment: .top) {
-                OverlayBackdrop { model.newSessionPickerPresented = false }
-                    .ignoresSafeArea()
-                PanelHost(focus: model.overlayFocus, token: model.overlayFocus.token) {
-                    NewSessionPickerView()
-                        .environmentObject(model)
-                        .tint(Palette.accent)
+            let topInset = geo.size.height * Self.spotlightAnchor
+            let availableHeight = max(240, geo.size.height - topInset - Self.overlayMargin)
+            PaneRegion(layout: model.paneLayout,
+                       sidebarShown: !model.sidebarVisibility.isSidebarHidden) { sidebarWidth in
+                ZStack(alignment: .top) {
+                    DimmingBackdrop { model.newSessionPickerPresented = false }
+                        .ignoresSafeArea()
+                    PanelHost(focus: model.overlayFocus, token: model.overlayFocus.token) {
+                        NewSessionPickerView(maxHeight: availableHeight)
+                            .environmentObject(model)
+                            .tint(Palette.accent)
+                    }
+                    .fixedSize()
+                    .padding(.leading, PaneLayout.cardLeading(windowWidth: geo.size.width,
+                                                              sidebarWidth: sidebarWidth,
+                                                              cardWidth: CommandPaletteView.width,
+                                                              margin: Self.overlayMargin))
+                    .frame(width: geo.size.width, alignment: .leading)
+                    .padding(.top, topInset)
                 }
-                .fixedSize()
-                .frame(maxWidth: .infinity)
-                .padding(.top, geo.size.height * Self.spotlightAnchor)
             }
+            .frame(width: geo.size.width, height: geo.size.height)
         }
         .transition(.opacity)
     }
@@ -385,6 +442,77 @@ private final class LaunchFocusSweep {
 /// palette's NSView-backed text field ever responded). Both overlay layers
 /// therefore need REAL NSViews: a backdrop that swallows events (click =
 /// dismiss), and a nested hosting view that carries the panel itself.
+/// Where the detail pane is, for the window-level floating overlays that centre
+/// horizontally on it (⌘K, ⌘N, ⌃⇥, ⌘P, ⌘/). Only the sidebar's width is
+/// needed: the pane is the rest of the window. Its own object, published apart
+/// from `AppModel`, so a sidebar drag redraws the open overlay and nothing else.
+@MainActor
+final class PaneLayout: ObservableObject {
+    /// The sidebar column's width as last laid out.
+    @Published private(set) var sidebarWidth: CGFloat = 0
+
+    func record(sidebarWidth width: CGFloat) {
+        if abs(width - sidebarWidth) >= 0.5 { sidebarWidth = width }
+    }
+
+    /// The leading x of a card `cardWidth` wide: centred over the pane (from
+    /// `sidebarWidth` to the window's edge) when it fits there with `margin`
+    /// each side, else pulled toward the window's centre just far enough to
+    /// keep `margin` from the window's sides, and centred on the window when
+    /// even that is too narrow.
+    static func cardLeading(windowWidth: CGFloat, sidebarWidth: CGFloat,
+                            cardWidth: CGFloat, margin: CGFloat) -> CGFloat {
+        guard cardWidth + 2 * margin < windowWidth else { return (windowWidth - cardWidth) / 2 }
+        let paneMid = sidebarWidth + (windowWidth - sidebarWidth) / 2
+        let centred = paneMid - cardWidth / 2
+        return min(max(centred, margin), windowWidth - margin - cardWidth)
+    }
+
+    /// The region a card of variable width (⌘P's row of tiles) is centred
+    /// in, and the widest it may be: the pane less its margins when that
+    /// leaves at least `minimumRoom`, else the window less its margins.
+    struct Room: Equatable {
+        var leading: CGFloat
+        var width: CGFloat
+        var maxWidth: CGFloat
+    }
+
+    static func room(windowWidth: CGFloat, sidebarWidth: CGFloat,
+                     minimumRoom: CGFloat, margin: CGFloat) -> Room {
+        let paneWidth = windowWidth - sidebarWidth
+        if sidebarWidth > 0, paneWidth - 2 * margin >= minimumRoom {
+            return Room(leading: sidebarWidth, width: paneWidth, maxWidth: paneWidth - 2 * margin)
+        }
+        return Room(leading: 0, width: windowWidth, maxWidth: windowWidth - 2 * margin)
+    }
+}
+
+/// Hands its content where the pane is, watching the sidebar's width itself
+/// so only the overlay redraws as it changes.
+private struct PaneRegion<Content: View>: View {
+    @ObservedObject var layout: PaneLayout
+    let sidebarShown: Bool
+    @ViewBuilder let content: (_ sidebarWidth: CGFloat) -> Content
+
+    var body: some View {
+        content(sidebarShown ? layout.sidebarWidth : 0)
+    }
+}
+
+/// The scrim under the modal overlays (⌘K, ⌘N, ⌘/): the page steps back
+/// so nothing beside the panel reads as part of it (the launcher's banner
+/// button did; UX audit, 2026-12). The held switchers (⌃⇥, ⌘P) have none:
+/// they open on every quick tap, and a window that darkened on each bounce
+/// between two tabs would flash; the macOS app switcher dims nothing either.
+private struct DimmingBackdrop: View {
+    let dismiss: () -> Void
+
+    var body: some View {
+        OverlayBackdrop(dismiss: dismiss)
+            .background(Palette.scrim)
+    }
+}
+
 private struct OverlayBackdrop: NSViewRepresentable {
     let dismiss: () -> Void
 
@@ -706,6 +834,14 @@ struct KeyCatcher: NSViewRepresentable {
                 return true
             }
 
+            // ⇥ / ⇧⇥ while ⌘N is open cycles the agent before AppKit's
+            // NSTextView field editor can consume Tab for key-view movement.
+            if !ctrl && !cmd && !option && event.keyCode == 48,
+               model.newSessionPickerPresented {
+                model.cycleNewSessionPickerAgent(by: shift ? -1 : 1)
+                return true
+            }
+
             // The History tab: its list owns arrows, Return and Esc, and a few
             // ⌘ keys mean "this page" while it is the active tab — unless
             // another text field has the keyboard (HistoryKeys).
@@ -866,7 +1002,7 @@ struct TempleSplitView<Detail: View>: View {
             NavigationSplitView(columnVisibility: $columnVisibility) {
                 SidebarView()
                     .frame(minHeight: 0, idealHeight: height, maxHeight: .infinity)
-                    .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 360)
+                    .navigationSplitViewColumnWidth(min: 240, ideal: 310, max: 420)
             } detail: {
                 detail()
                     .frame(minHeight: 0, idealHeight: height, maxHeight: .infinity)

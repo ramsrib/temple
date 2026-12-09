@@ -419,8 +419,11 @@ public final class ToolchainModel: ObservableObject {
     /// Settings.
     public func warnings(defaultAgent: Agent) -> [ToolchainWarning] {
         var warnings: [ToolchainWarning] = []
+        // A warning, not a blocker: Temple still runs on the minimal GUI
+        // PATH, and says it "may not" find the tools. Shown as one, with
+        // the orange triangle, not the red octagon (UX audit, 2026-12).
         if let shell = LoginShellEnvironment.problem {
-            warnings.append(ToolchainWarning(agent: nil, message: shell, isFatal: true))
+            warnings.append(ToolchainWarning(agent: nil, message: shell, isFatal: false))
         }
         for agent in Agent.allCases {
             // An override means the user has decided. Narrating what detection

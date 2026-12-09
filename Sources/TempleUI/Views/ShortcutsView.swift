@@ -50,7 +50,8 @@ struct ShortcutsView: View {
         .init(keys: "⌘K / ⌘⇧P", action: "Command palette (open sessions, search sessions, > for commands)"),
         .init(keys: "⌘Y", action: "Session history"),
         .init(keys: "⌘⇧Y", action: "Archived sessions, in History"),
-        .init(keys: "↑ ↓ / Return", action: "Browse the sidebar / open the highlighted session"),
+        .init(keys: "↑↓", action: "Move through the sidebar"),
+        .init(keys: "↩", action: "Open the highlighted session"),
         .init(keys: "⌘B", action: "Toggle the sidebar"),
     ]
 
@@ -175,15 +176,19 @@ struct ShortcutsView: View {
                 if token == "/" {
                     Text("/")
                         .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(Palette.quietText)
                 } else {
+                    // SF Pro, as a Mac menu draws its key equivalents: in
+                    // the monospaced face ⌥⌘[ read as "\⌘[" and ⌘⇧H was
+                    // cramped (UX audit, 2026-12).
                     Text(String(token))
-                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                        .font(.system(size: 12, weight: .medium))
+                        .tracking(1)
                         .padding(.horizontal, 6)
                         .frame(minWidth: 24)
                         .frame(height: 22)
-                        .background(Palette.controlFill, in: RoundedRectangle(cornerRadius: 5))
-                        .overlay(RoundedRectangle(cornerRadius: 5)
+                        .background(Palette.controlFill, in: RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: Radius.row, style: .continuous)
                             .strokeBorder(Palette.hairline))
                 }
             }

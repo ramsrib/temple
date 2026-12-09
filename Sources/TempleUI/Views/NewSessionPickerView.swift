@@ -3,7 +3,7 @@ import TempleCore
 
 /// Identity of one selectable row in ⌘N, so a host becoming ineligible while
 /// the picker is open never silently shifts Return onto a neighboring project
-/// or falls back to "Choose folder…".
+/// or falls back to "Choose Folder…".
 enum PickerTarget: Hashable {
     case project(ProjectKey)
     case chooseFolder
@@ -15,6 +15,7 @@ enum PickerTarget: Hashable {
 /// ⌘N starts one *somewhere you name*. Same overlay chrome as ⌘K.
 struct NewSessionPickerView: View {
     @EnvironmentObject var model: AppModel
+    var maxHeight: CGFloat = .infinity
     @State private var query = ""
     @State private var selection: PickerTarget?
     /// Held as `@State` (not `@StateObject`) so flipping `hoverGate.enabled`
@@ -57,9 +58,9 @@ struct NewSessionPickerView: View {
         // One filter pass per render (the palettes' discipline).
         let projects = self.projects
         let hosts = model.remoteLaunchHosts.filter { model.canStartSession(on: $0) }
-        // The trailing pseudo-rows: "Choose folder…" is always reachable by
+        // The trailing pseudo-rows: "Choose Folder…" is always reachable by
         // keyboard, so a project Temple has never indexed is never mouse-only;
-        // below it, "Choose folder on <host>…" per host a session can start on.
+        // below it, "Choose Folder on <host>…" per host a session can start on.
         let targets = Self.targets(projects: projects, hosts: hosts)
         let actionCount = 1 + hosts.count
         let contentHeight = CGFloat(projects.count) * Self.rowHeight
@@ -68,9 +69,21 @@ struct NewSessionPickerView: View {
             + 2 * Self.listPadding
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 18))
-                    .foregroundStyle(.secondary)
+                // The agent it starts, where ⌘K has its magnifier: the
+                // placeholder alone said so, and went as soon as you typed
+                // (UX audit, 2026-12). A click, or ⇥, changes it.
+                Button {
+                    model.cycleNewSessionPickerAgent()
+                    fieldFocused = true
+                } label: {
+                    AgentBadge(agent: model.newSessionPickerAgent, size: 20)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Change agent (⇥)")
+                .accessibilityLabel("Agent: \(model.newSessionPickerAgent.displayName)")
+                .accessibilityHint("Changes the agent for the new session")
                 TextField("New \(model.newSessionPickerAgent.displayName) session in project…",
                           text: $query)
                     .plainCommandField()
@@ -136,7 +149,7 @@ struct NewSessionPickerView: View {
                     }
                     .padding(.vertical, Self.listPadding)
                 }
-                .frame(height: min(contentHeight, 360))
+                .frame(height: min(contentHeight, Self.listHeightBudget(maxHeight: maxHeight)))
                 // No scroller: with "Show scroll bars: Always" (or a mouse attached) it
                 // took a strip at the right edge, and the rows' highlight sat
                 // twice as far from the right side as the left, clipped square
@@ -149,6 +162,10 @@ struct NewSessionPickerView: View {
                     }
                 }
             }
+            Divider()
+            PanelFooterHint(text: Self.footerHint)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
         }
         .frame(width: CommandPaletteView.width)   // visual siblings
         .panelChrome()
@@ -176,11 +193,21 @@ struct NewSessionPickerView: View {
             selection = Self.steppedSelection(from: selection, delta: -1, in: targets)
             return .handled
         }
+        // ⇥ / ⇧⇥ agent cycling is owned in one place: KeyCatcher (RootView),
+        // which intercepts plain Tab / Shift-Tab before AppKit's field editor.
         .onKeyPress(.escape) { model.newSessionPickerPresented = false; return .handled }
     }
 
+    /// The key legend at the panel's foot, ⌘K's sibling.
+    static let footerHint = "↑↓ to move · ↩ to start · ⇥ to change agent · esc to close"
+
+    static func listHeightBudget(maxHeight: CGFloat) -> CGFloat {
+        guard maxHeight.isFinite else { return 360 }
+        return max(rowHeight * 2, min(360, maxHeight - 96))
+    }
+
     private static let rowHeight: CGFloat = 46
-    /// Tighter height for single-line folder action rows ("Choose folder…") so
+    /// Tighter height for single-line folder action rows ("Choose Folder…") so
     /// they don't carry dead vertical space around their text.
     private static let actionRowHeight: CGFloat = 36
     private static let listPadding: CGFloat = 6
@@ -193,7 +220,7 @@ struct NewSessionPickerView: View {
                 Image(systemName: "folder.badge.plus")
                     .font(.system(size: 14))
                     .foregroundStyle(.secondary)
-                Text("Choose folder…")
+                Text("Choose Folder…")
                     .font(.system(size: 14, weight: selected ? .medium : .regular))
                 Spacer()
             }
@@ -203,7 +230,7 @@ struct NewSessionPickerView: View {
     private func hostFolderRow(_ host: HostID, selected: Bool, hoverGate: PointerHoverGate) -> some View {
         PickerRowChrome(selected: selected, hoverGate: hoverGate) {
             HStack(spacing: 10) {
-                // As wide as "Choose folder…"'s glyph, so both labels start
+                // As wide as "Choose Folder…"'s glyph, so both labels start
                 // at the same x (that row is this Mac's and stays as it was).
                 ZStack {
                     Image(systemName: "folder.badge.plus").hidden()
@@ -211,7 +238,7 @@ struct NewSessionPickerView: View {
                 }
                 .font(.system(size: 14))
                 .foregroundStyle(.secondary)
-                Text("Choose folder on \(host.rawValue)…")
+                Text("Choose Folder on \(host.rawValue)…")
                     .font(.system(size: 14, weight: selected ? .medium : .regular))
                 Spacer()
             }
@@ -289,14 +316,16 @@ private struct ProjectPickerRow: View {
                                      hostFont: .system(size: 12))
                     Text(project.path)
                         .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(Palette.quietText)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
                 Spacer(minLength: 12)
-                Text(RelativeTime.string(from: project.lastActivity))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
+                // The list's age, as the sidebar and the launcher show it
+                // ("5m", not "5 min. ago"; UX audit, 2026-12).
+                Text(RelativeTime.compact(from: project.lastActivity))
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(Palette.quietText)
             }
         } action: { open() }
     }
