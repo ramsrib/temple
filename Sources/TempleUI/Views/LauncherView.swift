@@ -153,8 +153,9 @@ struct LauncherView: View {
     // MARK: Masthead
 
     private var masthead: some View {
-        HStack(spacing: 14) {
-            TempleMark(size: 38)
+        HStack(alignment: .center, spacing: 10) {
+            TempleMark(size: 26)
+                .offset(y: -1)
             Text("Temple")
                 // The app's own face, as every other title is: the
                 // rounded design appeared nowhere else (UX audit, 2026-12).
@@ -224,16 +225,23 @@ struct LauncherView: View {
 
     // MARK: Key hints
 
-    /// The rest of Temple, one key each: a line to learn the keys from, not
-    /// a list to scan past.
+    /// The rest of Temple, one key each: a footer bar spanning the column
+    /// under a hairline rule, matching the width of Start and Continue above.
     private var keyHints: some View {
-        HStack(spacing: 18) {
-            KeyHint(key: "⌘K", label: "Search Sessions") { model.toggleCommandPalette() }
-            KeyHint(key: "⌘Y", label: "History") { model.showHistory() }
-            KeyHint(key: "⌘/", label: "Keyboard Shortcuts") { model.toggleShortcuts() }
-            KeyHint(key: "⌘,", label: "Settings") { model.openSessions.openSettings() }
+        VStack(alignment: .leading, spacing: 14) {
+            Rectangle()
+                .fill(Palette.hairline)
+                .frame(height: 1)
+            HStack(spacing: 0) {
+                KeyHint(key: "⌘K", label: "Search Sessions") { model.toggleCommandPalette() }
+                Spacer(minLength: 12)
+                KeyHint(key: "⌘Y", label: "History") { model.showHistory() }
+                Spacer(minLength: 12)
+                KeyHint(key: "⌘/", label: "Keyboard Shortcuts") { model.toggleShortcuts() }
+                Spacer(minLength: 12)
+                KeyHint(key: "⌘,", label: "Settings") { model.openSessions.openSettings() }
+            }
         }
-        .padding(.leading, 8)
     }
 
     // MARK: Actions
@@ -409,11 +417,20 @@ private struct KeyHint: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 5) {
-                Text(key).foregroundStyle(.tertiary)
-                Text(label).foregroundStyle(hovering ? .primary : .secondary)
+            HStack(spacing: 6) {
+                Text(key)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(hovering ? .primary : .secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(Palette.surfaceFill,
+                                in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .strokeBorder(Palette.hairline, lineWidth: 1))
+                Text(label)
+                    .font(.system(size: 12))
+                    .foregroundStyle(hovering ? .primary : .secondary)
             }
-            .font(.system(size: 12))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

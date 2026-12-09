@@ -4249,8 +4249,8 @@ sized to the window, crossed the sidebar's edge. The shell-PATH warning
   flash; the macOS app switcher dims nothing. Every opaque panel's and
   popover's dark surface is one step above the page (`Palette.floatingSurface`)
   with a shadow that shows on it, while `⌘P` uses frosted-glass HUD chrome
-  (`.hudGlassChrome()`, `.ultraThinMaterial` + subtle tint + specular border)
-  to match macOS's `⌘⇥` app switcher. Panels use opacity fade only (a 98%
+  (`.hudGlassChrome()`, `NSVisualEffectView` `.hudWindow` + `.withinWindow`
+  blending + specular border) to match macOS's `⌘⇥` app switcher. Panels use opacity fade only (a 98%
   `.scaleEffect` entrance inside `NSHostingView` shifted embedded
   `NSScrollView` origins by +4 pt and caused a visible jerk on the first
   `⌃⇥` step; removed 2026-12-09).

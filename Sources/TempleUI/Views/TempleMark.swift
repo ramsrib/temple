@@ -9,9 +9,13 @@ struct TempleMark: View {
 
     var body: some View {
         Canvas { context, canvasSize in
-            let u = canvasSize.width / 512
+            // Gate spans 336 units wide (±168 around cx) and 330 units tall
+            // (y = 100 plinth base to y = 430 pediment tip, midpoint 265).
+            // Tightly fit and centre it in the canvas so it aligns flush with
+            // neighbouring text and section rules without dead margins.
+            let u = min(canvasSize.width / 336, canvasSize.height / 330)
             let cx = canvasSize.width / 2
-            let flip = { (y: CGFloat) in canvasSize.height - y * u }   // design space is y-up
+            let flip = { (y: CGFloat) in canvasSize.height / 2 + (265 - y) * u }   // design space is y-up
 
             var gate = Path()
             gate.move(to: CGPoint(x: cx - 165 * u, y: flip(330)))       // pediment
@@ -42,7 +46,7 @@ struct TempleMark: View {
                      cornerRadius: 8 * u),
                 with: .color(.primary))
         }
-        .frame(width: size, height: size * 0.86)
+        .frame(width: size, height: size * (330.0 / 336.0))
         .accessibilityLabel("Temple")
     }
 }

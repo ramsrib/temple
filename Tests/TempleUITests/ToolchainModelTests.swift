@@ -314,6 +314,35 @@ final class ToolchainModelTests: XCTestCase {
         XCTAssertTrue(warnings[0].isFatal)
     }
 
+    /// When the login shell's PATH couldn't be read, every agent found in a
+    /// fallback directory (`!isOnPATH`) is caused by that same shell problem.
+    /// Collapse the redundant per-agent notices to the one shell warning,
+    /// while still surfacing genuine failures (broken or missing agents).
+    func testShellPATHProblemSuppressesRedundantFallbackAgentWarnings() {
+        let claudeFallback = AgentInstall(path: "\(NSHomeDirectory())/.local/bin/claude",
+                                          origin: .knownLocation, version: "2.1", failure: nil)
+        let codexFallback = AgentInstall(path: "\(NSHomeDirectory())/.local/bin/codex",
+                                         origin: .knownLocation, version: "0.174", failure: nil)
+        let agyBroken = AgentInstall(path: "/opt/homebrew/bin/agy",
+                                     origin: .knownLocation, version: nil, failure: "crashed")
+        let model = model([
+            .claude: ToolchainResolution(agent: .claude, installs: [claudeFallback], chosen: claudeFallback),
+            .codex: ToolchainResolution(agent: .codex, installs: [codexFallback], chosen: codexFallback),
+            .antigravity: ToolchainResolution(agent: .antigravity, installs: [agyBroken], chosen: nil),
+        ])
+        let withShellProblem = model.warnings(defaultAgent: .claude, shellProblem: "Couldn't read PATH.")
+        XCTAssertEqual(withShellProblem.count, 2, "one shell warning + one genuinely broken agent, not redundant fallback notices")
+        XCTAssertNil(withShellProblem[0].agent)
+        XCTAssertEqual(withShellProblem[1].agent, Agent.antigravity)
+        XCTAssertTrue(withShellProblem[1].isFatal)
+
+        // Without a shell problem, fallback warnings still appear and abbreviate the home path.
+        let withoutShellProblem = model.warnings(defaultAgent: .claude, shellProblem: nil)
+        let claudeWarning = withoutShellProblem.first { $0.agent == Agent.claude }
+        XCTAssertNotNil(claudeWarning)
+        XCTAssertTrue(claudeWarning?.message.contains("~/.local/bin/claude") == true, claudeWarning?.message ?? "")
+    }
+
     // MARK: A failed probe is not a verdict for life
 
     /// The shape measured on 2026-09-26: the first probe of the current CLI

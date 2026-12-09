@@ -1057,7 +1057,7 @@ private struct HistoryPageRow: View, Equatable {
             // as the catalog has it, and not importable from here. The mark,
             // faint, says "in Temple, just not from here" — a dimmed "Import"
             // read as a disabled button worth trying again.
-            TempleMark(size: 14, tint: Color(nsColor: .quaternaryLabelColor))
+            TempleMark(size: 11, tint: Color(nsColor: .quaternaryLabelColor))
                 .help(conflict.message)
         case .outside:
             Button("Import") { history.requestImport([session]) }

@@ -92,9 +92,11 @@ struct RemoteSessionsList: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        ForEach(listing.sessions) { session in
+                        ForEach(Array(listing.sessions.enumerated()), id: \.element.id) { index, session in
+                            if index > 0 {
+                                Rectangle().fill(Palette.hairline).frame(height: 1)
+                            }
                             row(session, checked: listing.checked)
-                            Rectangle().fill(Palette.hairline).frame(height: 1)
                         }
                     }
                 }
@@ -134,6 +136,7 @@ struct RemoteSessionsList: View {
                 Text(model.trackedTitle(session, host: sheet.request.host))
                     .font(.system(size: 13))
                     .lineLimit(1)
+                    .truncationMode(.tail)
                     .help(RemoteCopy.trackedHandleHelp(session.handle))
                 Spacer(minLength: 8)
                 // The state in a slot of its own, so it never reads as an
@@ -142,6 +145,7 @@ struct RemoteSessionsList: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .fixedSize()
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
                     .background(Capsule().fill(Palette.controlFill))
@@ -183,7 +187,9 @@ struct RemoteSessionsList: View {
                         }
                     }
                 }
-                .padding(.leading, 16)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.leading, 8)
             }
             if let reason = session.leftRunning, Self.offersDismiss(session, dismissed: sheet.dismissedNotes) {
                 Text(RemoteCopy.leftRunningLine(host, reason: reason))

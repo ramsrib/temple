@@ -417,12 +417,13 @@ public final class ToolchainModel: ObservableObject {
 
     /// Problems worth interrupting the user for, as opposed to merely reporting in
     /// Settings.
-    public func warnings(defaultAgent: Agent) -> [ToolchainWarning] {
+    public func warnings(defaultAgent: Agent,
+                         shellProblem: String? = LoginShellEnvironment.problem) -> [ToolchainWarning] {
         var warnings: [ToolchainWarning] = []
         // A warning, not a blocker: Temple still runs on the minimal GUI
         // PATH, and says it "may not" find the tools. Shown as one, with
         // the orange triangle, not the red octagon (UX audit, 2026-12).
-        if let shell = LoginShellEnvironment.problem {
+        if let shell = shellProblem {
             warnings.append(ToolchainWarning(agent: nil, message: shell, isFatal: false))
         }
         for agent in Agent.allCases {
@@ -432,9 +433,10 @@ public final class ToolchainModel: ObservableObject {
             // choice doesn't run.
             if let check = overrideCheck(for: agent) {
                 if let failure = check.failure {
+                    let displayPath = (check.path as NSString).abbreviatingWithTildeInPath
                     warnings.append(ToolchainWarning(
                         agent: agent,
-                        message: "\(agent.displayName) is set to \(check.path), which doesn't run: \(failure)",
+                        message: "\(agent.displayName) is set to \(displayPath), which doesn't run: \(failure)",
                         isFatal: true))
                 }
                 continue
@@ -443,8 +445,18 @@ public final class ToolchainModel: ObservableObject {
             // An agent they neither use nor installed isn't a problem — nagging
             // about it trains them to ignore the banner that matters.
             guard !resolution.installs.isEmpty || agent == defaultAgent else { continue }
+            // When the shell's PATH couldn't be read, every agent found in a
+            // fallback location reports "!isOnPATH" for that same root cause.
+            // Don't stack three extra warnings + Settings buttons when the
+            // agent was found and works cleanly.
+            if shellProblem != nil,
+               let chosen = resolution.chosen,
+               !chosen.isOnPATH,
+               resolution.shadowedFailures.isEmpty {
+                continue
+            }
             warnings.append(ToolchainWarning(agent: agent,
-                                             message: problem,
+                                             message: Self.abbreviatingHome(in: problem),
                                              isFatal: resolution.chosen == nil))
         }
         // Arguments go on *every* launch, so a rejected flag breaks every session —
@@ -457,6 +469,12 @@ public final class ToolchainModel: ObservableObject {
                 isFatal: true))
         }
         return warnings
+    }
+
+    private static func abbreviatingHome(in text: String) -> String {
+        let home = NSHomeDirectory()
+        guard !home.isEmpty, home != "/" else { return text }
+        return text.replacingOccurrences(of: home + "/", with: "~/")
     }
 }
 

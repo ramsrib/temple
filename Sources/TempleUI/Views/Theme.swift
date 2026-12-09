@@ -182,26 +182,48 @@ extension View {
     }
 
     /// Frosted-glass HUD chrome for ⌘P, modelled after macOS's ⌘⇥ app
-    /// switcher: translucent material blurring the workspace behind it, a
-    /// subtle tint for contrast in both appearances, a crisp specular edge,
-    /// generous continuous corners, and a soft elevation shadow.
+    /// switcher: an active `NSVisualEffectView` (`.hudWindow`, `.withinWindow`)
+    /// so it genuinely blurs the workspace/terminal directly beneath the HUD
+    /// rather than showing a flat behind-window tint, framed by continuous
+    /// corners, a specular hairline edge, and a soft elevation shadow.
     func hudGlassChrome(cornerRadius: CGFloat = 18) -> some View {
-        background(.ultraThinMaterial,
-                   in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .background(
-                Color(light: NSColor(white: 1, alpha: 0.35),
-                      dark: NSColor(white: 0.14, alpha: 0.45)),
-                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            )
-            .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(
-                    Color(light: NSColor(white: 0, alpha: 0.12),
-                          dark: NSColor(white: 1, alpha: 0.18)),
-                    lineWidth: 1
-                ))
-            .shadow(color: Color(light: NSColor(white: 0, alpha: 0.20),
-                                 dark: NSColor(white: 0, alpha: 0.55)),
-                    radius: 30, y: 12)
+        background(
+            HUDVisualEffectSurface(material: .hudWindow, blendingMode: .withinWindow)
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        )
+        .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .strokeBorder(
+                Color(light: NSColor(white: 0, alpha: 0.14),
+                      dark: NSColor(white: 1, alpha: 0.20)),
+                lineWidth: 1
+            ))
+        .shadow(color: Color(light: NSColor(white: 0, alpha: 0.22),
+                             dark: NSColor(white: 0, alpha: 0.55)),
+                radius: 30, y: 12)
+    }
+}
+
+/// Real AppKit frosted-glass vibrancy blurring content inside the window
+/// (SwiftUI's `.ultraThinMaterial` inside a nested `NSHostingView` defaults to
+/// behind-window blending, which reads as a flat uniform fill over an opaque
+/// terminal).
+private struct HUDVisualEffectSurface: NSViewRepresentable {
+    let material: NSVisualEffectView.Material
+    let blendingMode: NSVisualEffectView.BlendingMode
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = .active
+        view.isEmphasized = false
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = .active
     }
 }
 
