@@ -173,8 +173,8 @@ struct TabStripChipsRow: View {
     /// measured frames lags a preference tick behind layout and the chip
     /// visibly shook around the cursor at every swap.
     @State private var dragSlotMinX: CGFloat = 0
-    /// Inter-chip gap (the hairline tick), captured at grab.
-    @State private var dragGap: CGFloat = 1
+    /// Inter-chip gap, captured at grab (chips abut cleanly with overlay ticks).
+    @State private var dragGap: CGFloat = 0
     @State private var frames: [SessionTab.ID: CGRect] = [:]
     @State private var pendingReveal: SessionTab.ID?
 
@@ -191,24 +191,17 @@ struct TabStripChipsRow: View {
         // Captured with `visible`: the frames this body produces belong to
         // THIS project, whatever the model says by the time the report fires.
         let project = model.openSessions.activeProjectKey
-        // Chips abut (browser-style): the tick between them is the whole gap.
+        // Chips abut with zero gap (browser-style): the 1 pt boundary tick is
+        // drawn as an overlay on the seam so adjacent coloured inactive chips
+        // never expose a 1 pt trough slit above/below the tick. The 6 pt
+        // horizontal padding gives the first and last active tab's outward
+        // concave bottom feet room inside `scrollClip` without clipping.
         HStack(spacing: 0) {
             ForEach(Array(visible.enumerated()),
                     id: \.element.id) { index, tab in
-                // A hairline tick marks the boundary between adjacent tabs —
-                // full-height chips carry no outline of their own. Beside the
-                // active tab it goes invisible, not absent: its fill marks that
-                // boundary already, and removing the tick would change the row's
-                // width — which must never depend on which tab is active.
-                if index > 0 {
-                    RoundedRectangle(cornerRadius: 0.5)
-                        .fill(Color.primary.opacity(0.15))
-                        .frame(width: 1, height: 16)
-                        .opacity(tab.id != activeID && visible[index - 1].id != activeID
-                                 ? 1 : 0)
-                        .animation(dragging != nil ? .easeInOut(duration: 0.18) : nil,
-                                   value: visible.map(\.id))
-                }
+                let showLeadingTick = index > 0
+                    && tab.id != activeID
+                    && visible[index - 1].id != activeID
                 // The chip itself travels with the cursor (Chrome-style
                 // mouse tracking, not system drag-and-drop: the ghost
                 // preview + spring-back of NSItemProvider drags read as
@@ -217,6 +210,12 @@ struct TabStripChipsRow: View {
                 // GeometryReader sits OUTSIDE the offset chain, so it reports
                 // the chip's layout SLOT, not its dragged position.
                 TabChip(tab: tab, dragged: dragging == tab.id)
+                    .overlay(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 0.5)
+                            .fill(Color.primary.opacity(0.15))
+                            .frame(width: 1, height: 16)
+                            .opacity(showLeadingTick ? 1 : 0)
+                    }
                     .offset(x: dragOffset(for: tab.id))
                     // No scaleEffect lift: rasterize-and-scale blurs the
                     // title. The shadow and opaque skin carry "in hand".
@@ -227,7 +226,10 @@ struct TabStripChipsRow: View {
                         Color.clear.preference(key: ChipFramesKey.self,
                                                value: [tab.id: geo.frame(in: .named("temple.chipsRow"))])
                     })
-                    .zIndex(dragging == tab.id ? 2 : 0)
+                    // Active tab sits above inactive neighbours so its outward
+                    // concave bottom flares tuck cleanly over adjacent chips;
+                    // a dragged chip sits above everything.
+                    .zIndex(dragging == tab.id ? 2 : tab.id == activeID ? 1 : 0)
                     // Neighbors GLIDE aside to open the drop gap (the natural
                     // make-room feel) — but ONLY while a drag is in hand. The
                     // ids array also changes when tabs open/close, and an
@@ -240,6 +242,7 @@ struct TabStripChipsRow: View {
                                value: visible.map(\.id))
             }
         }
+        .padding(.horizontal, 6)
         .coordinateSpace(name: "temple.chipsRow")
         .onPreferenceChange(ChipFramesKey.self) { new in
             frames = new
@@ -671,8 +674,8 @@ private struct TabChip: View {
         // of air around its glyph, so the chip edge needs less of its own —
         // but the 18pt hover ring reaches 2pt past that box, and it wants
         // clear air before the chip's border (5pt here).
-        .padding(.leading, 12)
-        .padding(.trailing, 10)
+        .padding(.leading, 10)
+        .padding(.trailing, 8)
         // Constant width for session chips: inside a fixed box a title change
         // repaints text but can never move the strip. Settings keeps its
         // natural size — its title is a constant.
@@ -894,8 +897,9 @@ private struct TabChip: View {
 }
 
 /// Chrome/Safari-style attached tab silhouette with smooth rounded top corners
-/// and concave outward-flaring bottom feet that flow tangent into the 1 pt
-/// bottom titlebar divider on both sides.
+/// and concave outward-flaring bottom feet that overlap adjacent tabs cleanly
+/// (no dark crevices beside coloured inactive neighbours) and flow tangent into
+/// the 1 pt bottom titlebar divider on both sides.
 private struct AttachedTabShape: Shape {
     let topRadius: CGFloat
     let footRadius: CGFloat
@@ -903,9 +907,9 @@ private struct AttachedTabShape: Shape {
 
     func path(in rect: CGRect) -> Path {
         let foot = min(footRadius, rect.width / 6, rect.height / 3)
-        let topR = min(topRadius, (rect.width - 2 * foot) / 2, rect.height - foot)
-        let xL = rect.minX + foot
-        let xR = rect.maxX - foot
+        let topR = min(topRadius, rect.width / 2, rect.height - foot)
+        let xL = rect.minX
+        let xR = rect.maxX
         // Inset the stroke half a point from top and bottom so the 1 pt open
         // outline sits crisp inside the top edge and lands squarely on top of
         // the 1 pt bottom titlebar hairline on both flanks.
@@ -913,7 +917,7 @@ private struct AttachedTabShape: Shape {
         let yB = closeBottom ? rect.maxY : rect.maxY - 0.5
 
         var path = Path()
-        path.move(to: CGPoint(x: rect.minX, y: yB))
+        path.move(to: CGPoint(x: xL - foot, y: yB))
         path.addQuadCurve(to: CGPoint(x: xL, y: yB - foot),
                           control: CGPoint(x: xL, y: yB))
         path.addLine(to: CGPoint(x: xL, y: yT + topR))
@@ -923,7 +927,7 @@ private struct AttachedTabShape: Shape {
         path.addQuadCurve(to: CGPoint(x: xR, y: yT + topR),
                           control: CGPoint(x: xR, y: yT))
         path.addLine(to: CGPoint(x: xR, y: yB - foot))
-        path.addQuadCurve(to: CGPoint(x: rect.maxX, y: yB),
+        path.addQuadCurve(to: CGPoint(x: xR + foot, y: yB),
                           control: CGPoint(x: xR, y: yB))
         if closeBottom {
             path.closeSubpath()

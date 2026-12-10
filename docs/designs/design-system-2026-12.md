@@ -90,11 +90,16 @@ swatches (persisted `rawValue`s unchanged: `red`, `orange`, `yellow`, `green`,
   pages with their own background (e.g. `HistoryTabView`) must use
   `ignoresSafeAreaEdges: []` so they never paint over the titlebar trough.
 - **Attached Chrome/Safari silhouette (`AttachedTabShape`):** `12 pt` rounded
-  top corners + `6 pt` smooth quadratic-Bézier concave bottom flares contained
-  entirely within the chip's frame (so the first and last tabs never clip),
-  with an open-bottom `1 pt` `Palette.hairline` that joins the titlebar divider
-  tangentially on both flanks. The active tab's opaque `activeTabSurface` covers
-  the `1 pt` divider under it and merges seamlessly into the terminal below.
+  top corners + `6 pt` smooth quadratic-Bézier concave outward-flaring bottom
+  feet on the active tab (`zIndex: 1`, overlapping adjacent inactive chips so
+  no dark crevices appear beside coloured neighbours, with `6 pt` horizontal
+  padding on `TabStripChipsRow` so the first and last tabs never clip), with an
+  open-bottom `1 pt` `Palette.hairline` that joins the titlebar divider
+  tangentially on both flanks. Inactive chips abut with `0 pt` layout gap and
+  draw the `1 pt × 16 pt` boundary tick as a leading `.overlay` so adjacent
+  coloured inactive tabs never show a `1 pt` trough slit. The active tab's
+  opaque `activeTabSurface` covers the `1 pt` divider under it and merges
+  seamlessly into the terminal below.
 - **Dragged tab:** lifts into a 4-corner `Radius.card` card with shadow; all
   state layers stay in the view tree toggled by `.opacity` (never `if`-branch
   swaps, which caused ghost cross-fades on drop).
