@@ -896,10 +896,10 @@ final class TabStripContainerView: NSView {
     /// handing the point to the content view under the band (the target in
     /// a window without the strip) cured it.
     override func hitTest(_ point: NSPoint) -> NSView? {
-        // While a modal panel is up (⌘K / ⌘N / ⌘/), route clicks on the tab
-        // strip to the backdrop beneath so clicking a chip or close button
-        // dismisses the panel instead of mutating tabs.
-        if appModel?.panelPresented == true { return contentBeneath(point) }
+        // While a modal panel or the quitting HUD is up, route clicks on the
+        // tab strip to the backdrop beneath so clicking chips or `+` cannot
+        // mutate tabs behind the panel or after quit freezes the tab set.
+        if appModel?.panelPresented == true || appModel?.isQuittingHUD == true { return contentBeneath(point) }
         guard let result = super.hitTest(point) else { return nil }
         if result === self || result === scrollClip { return contentBeneath(point) }
         return result

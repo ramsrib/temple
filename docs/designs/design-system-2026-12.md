@@ -155,6 +155,21 @@ swatches (persisted `rawValue`s unchanged: `red`, `orange`, `yellow`, `green`,
   single lines (`.lineLimit(1).fixedSize()`) and render dividers only between
   rows (`index > 0`).
 
+### 5. Hold ⌘Q Quit HUD (`QuitHUD.swift`) & Sidebar Footer (`SidebarView.swift`)
+- **Circular Liquid Glass Quit HUD (`172 × 172 pt`):** uses `.hudGlassChrome(in: Circle())`
+  with sculpted monochrome `⌘` and `Q` keycaps (`40 × 40 pt`, `10 pt` continuous
+  corners) centered between `"Hold"` and `"to Quit"`, then morphs in place into
+  `"Quitting…"` with live drain status (`"Stopping N agents…"` → `"Saving sessions…"`
+  / `"Release ⌘Q"`).
+- **Single mild monochrome perimeter arc:** rendered in `.overlay` *above*
+  `.hudGlassChrome` (`2 pt` rounded stroke, `white @ 62%` dark / `black @ 24%`
+  light, zero secondary groove ring, zero colour) so progress stays peripheral
+  and text/keycaps remain the clear focus.
+- **Footer Settings menu:** native SwiftUI `.popover(arrowEdge: .top)` with
+  `.popoverTheme()`, matching the adjacent usage card and titlebar project menu
+  rather than a bare AppKit `NSMenu`, with `model.footerMenuPresented` wired into
+  `KeyCatcher` so arrows/Return never leak to the sidebar behind it.
+
 ---
 
 ## Rejected Patterns (Do Not Reintroduce)
@@ -175,3 +190,7 @@ swatches (persisted `rawValue`s unchanged: `red`, `orange`, `yellow`, `green`,
 - **White focus card on light Liquid Glass:** vanishes into bright white glass.
 - **Solid full-strength black `folder.fill` on the non-selected current tile in
   `⌘P`:** steals visual attention away from the selected destination tile.
+- **Coloured or double-ring Quit HUD progress indicators (red ring, groove
+  track + arc, or power icon above text):** breaks monochrome discipline and
+  pulls attention away from the `⌘Q` prompt; keep one mild monochrome rim arc
+  above the circular glass edge.

@@ -297,6 +297,7 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     /// Either way the session's project becomes active (UX "Open an existing
     /// session").
     public func openSession(_ session: Session) {
+        guard !isQuitting else { return }
         // Focusing a live process does not require resume facts or spawn again.
         if let existing = sessionTab(for: session.id), existing.hasSurface {
             focusOrReconnect(existing)
@@ -415,6 +416,9 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
             projectPath: spec.projectPath,
             title: spec.title,
             isProvisional: spec.isProvisional, host: project.host)
+        // Once quit freezes the saved tab set, never append, record, or persist
+        // a new tab whose process cannot start.
+        guard !isQuitting else { return tab }
         tabs.append(tab)
         if let sid = spec.sessionID {
             _ = openedHandler?(SessionOpen(id: sid, host: project.host, via: .created, agent: spec.agent, locator: nil))
@@ -438,6 +442,7 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     /// configured default agent (UX keyboard path — no menu).
     @discardableResult
     public func newSessionDefaultAgent(project: ProjectKey? = nil) -> SessionTab? {
+        guard !isQuitting else { return nil }
         guard let key = project ?? activeProjectKey else { return nil }
         // The tmux rule, one rule everywhere: a host proven unable to keep a
         // session starts none from ⌘T either (the launcher says why).

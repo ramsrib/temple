@@ -117,6 +117,7 @@ final class AppLifecycleTests: XCTestCase {
     func testCloseAsksOnceAndTheQuitItStartsDoesNotAskAgain() {
         let delegate = TempleAppDelegate()
         let model = makeModel()
+        model.quitDrainTimeout = 0.15
         delegate.model = model
         delegate.hasCancellableWindow = { true }
         model.openSessions.openSession(Fixture.session("a1", project: "/p/a"))
@@ -136,6 +137,7 @@ final class AppLifecycleTests: XCTestCase {
     func testCancelledCloseDoesNotBankAnApproval() {
         let delegate = TempleAppDelegate()
         let model = makeModel()
+        model.quitDrainTimeout = 0.15
         delegate.model = model
         delegate.hasCancellableWindow = { true }
         model.openSessions.openSession(Fixture.session("a1", project: "/p/a"))
@@ -171,6 +173,7 @@ final class AppLifecycleTests: XCTestCase {
     func testHiddenWindowStillAsksBeforeQuitting() {
         let delegate = TempleAppDelegate()
         let model = makeModel()
+        model.quitDrainTimeout = 0.15
         delegate.model = model
         model.openSessions.openSession(Fixture.session("a1", project: "/p/a"))
 
@@ -188,6 +191,7 @@ final class AppLifecycleTests: XCTestCase {
     func testNoPromptOnceTheWindowIsActuallyGone() {
         let delegate = TempleAppDelegate()
         let model = makeModel()
+        model.quitDrainTimeout = 0.15
         delegate.model = model
         delegate.hasCancellableWindow = { false }
         model.openSessions.openSession(Fixture.session("a1", project: "/p/a"))
@@ -204,6 +208,7 @@ final class AppLifecycleTests: XCTestCase {
     func testPressingCloseWithWorkRunningLeavesTheWindowOpen() {
         let delegate = TempleAppDelegate()
         let model = makeModel()
+        model.quitDrainTimeout = 0.15
         delegate.model = model
         model.openSessions.openSession(Fixture.session("a1", project: "/p/a"))
         delegate.confirmQuitWhileWorking = { _ in false }
@@ -221,6 +226,7 @@ final class AppLifecycleTests: XCTestCase {
     func testPressingCloseAfterApprovalLetsTheWindowGo() {
         let delegate = TempleAppDelegate()
         let model = makeModel()
+        model.quitDrainTimeout = 0.15
         delegate.model = model
         model.openSessions.openSession(Fixture.session("a1", project: "/p/a"))
         delegate.confirmQuitWhileWorking = { _ in true }
@@ -240,6 +246,7 @@ final class AppLifecycleTests: XCTestCase {
     func testApprovalDoesNotSurviveIntoAnUnrelatedQuit() async {
         let delegate = TempleAppDelegate()
         let model = makeModel()
+        model.quitDrainTimeout = 0.15
         delegate.model = model
         delegate.hasCancellableWindow = { true }
         model.openSessions.openSession(Fixture.session("a1", project: "/p/a"))
@@ -364,6 +371,7 @@ final class AppLifecycleTests: XCTestCase {
     func testQuitAsksWhileAnAgentIsWorkingAndCancelStopsIt() {
         let delegate = TempleAppDelegate()
         let model = makeModel()
+        model.quitDrainTimeout = 0.15
         delegate.model = model
         delegate.hasCancellableWindow = { true }
         delegate.hasCancellableWindow = { true }
@@ -380,6 +388,7 @@ final class AppLifecycleTests: XCTestCase {
     func testConfirmedQuitDrainsInsteadOfTerminatingImmediately() {
         let delegate = TempleAppDelegate()
         let model = makeModel()
+        model.quitDrainTimeout = 0.15
         delegate.model = model
         delegate.hasCancellableWindow = { true }
         model.openSessions.openSession(Fixture.session("a1", project: "/p/a"))
@@ -394,6 +403,7 @@ final class AppLifecycleTests: XCTestCase {
     func testIdleSessionQuitsWithoutAsking() {
         let delegate = TempleAppDelegate()
         let model = makeModel()
+        model.quitDrainTimeout = 0.15
         delegate.model = model
         delegate.hasCancellableWindow = { true }
         model.openSessions.openSession(Fixture.session("a1", project: "/p/a"))
@@ -434,6 +444,7 @@ final class AppLifecycleTests: XCTestCase {
     func testDrainForQuitPublishesQuittingHUDProgress() {
         let delegate = TempleAppDelegate()
         let model = makeModel()
+        model.quitDrainTimeout = 0.15
         delegate.model = model
         delegate.hasCancellableWindow = { true }
         model.openSessions.openSession(Fixture.session("a1", project: "/p/a"))
@@ -465,11 +476,13 @@ final class AppLifecycleTests: XCTestCase {
     func testHoldToQuitDoesNotDeadlockNestedRunLoopDuringDrain() {
         let delegate = TempleAppDelegate()
         let model = makeModel()
+        model.quitDrainTimeout = 0.15
         delegate.model = model
         delegate.hasCancellableWindow = { true }
         model.openSessions.openSession(Fixture.session("a1", project: "/p/a"))
         model.openSessions.tabs.first?.activity = .idle
         model.quitHoldDuration = 0.05
+        model.quitDrainTimeout = 0.15
         model.quitKeyReleaseTimeout = 0.05
 
         var replied = false
@@ -517,5 +530,39 @@ final class AppLifecycleTests: XCTestCase {
             try await Task.sleep(nanoseconds: 15_000_000)
         }
         XCTAssertTrue(completed, "releasing ⌘Q must complete quit promptly")
+    }
+
+    /// If a menu/window drag swallowed Q's key-up before the hold timer fired,
+    /// verifying physical key state right before `triggerQuit()` prevents an
+    /// unintended quit.
+    func testHoldToQuitCancelsWhenPhysicalKeyIsAlreadyUpAtCompletion() async throws {
+        let model = makeModel()
+        model.quitHoldDuration = 0.05
+        var physicallyDown = true
+        model.isQuitChordPhysicallyDown = { _ in physicallyDown }
+        var quitCalls = 0
+        model.triggerQuit = { quitCalls += 1 }
+
+        model.beginHoldToQuit(keyCode: 12)
+        physicallyDown = false // released without a keyUp reaching KeyCatcher
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(quitCalls, 0, "missed key-up must not turn a tap into a quit")
+        XCTAssertNil(model.quitHUD)
+    }
+
+    /// Hiding the Hold ⌘Q HUD before showing the working-agent alert must keep
+    /// the tracked physical hold state intact so confirming Quit still waits
+    /// for ⌘Q release before exiting.
+    func testDismissQuitHUDForAlertPreservesPhysicalHoldGuard() {
+        let model = makeModel()
+        model.quitHoldDuration = 10
+        model.isQuitChordPhysicallyDown = { _ in true }
+        model.beginHoldToQuit(keyCode: 12)
+        XCTAssertTrue(model.isHoldingToQuit)
+        XCTAssertTrue(model.quitKeyPhysicallyHeld)
+
+        model.dismissQuitHUDForAlert()
+        XCTAssertNil(model.quitHUD)
+        XCTAssertTrue(model.quitKeyPhysicallyHeld, "physical hold state must survive alert dismissal")
     }
 }

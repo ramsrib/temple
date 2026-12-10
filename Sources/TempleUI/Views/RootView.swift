@@ -45,10 +45,10 @@ public struct RootView: View {
             if let quitHUD = model.quitHUD {
                 ZStack {
                     if model.isQuittingHUD {
-                        // Quiet click shield while Temple is draining so new
-                        // actions cannot start mid-shutdown.
-                        Color.black.opacity(0.001)
-                            .ignoresSafeArea()
+                        // AppKit-backed click shield over the split view while
+                        // Temple is draining so clicks cannot mutate tabs after
+                        // `prepareForQuit()` freezes the saved tab set.
+                        OverlayBackdrop {}
                     }
                     QuitHUD(state: quitHUD)
                 }
@@ -883,10 +883,11 @@ struct KeyCatcher: NSViewRepresentable {
             // own .onKeyPress only fires while its field is focused).
             if event.keyCode == 53,
                model.commandPalettePresented
-                || model.newSessionPickerPresented || model.shortcutsPresented {
+                || model.newSessionPickerPresented || model.shortcutsPresented || model.footerMenuPresented {
                 model.commandPalettePresented = false
                 model.newSessionPickerPresented = false
                 model.shortcutsPresented = false
+                model.footerMenuPresented = false
                 return true
             }
 
@@ -912,6 +913,7 @@ struct KeyCatcher: NSViewRepresentable {
                 && !model.commandPalettePresented
                 && !model.newSessionPickerPresented
                 && !model.shortcutsPresented
+                && !model.footerMenuPresented
             // ⇧ with an arrow in a field (the sidebar search) selects text.
             let selectingText = shift && event.window?.firstResponder is NSTextView
             if browsing && !cmd && !ctrl && !selectingText {
@@ -924,6 +926,18 @@ struct KeyCatcher: NSViewRepresentable {
             }
 
             guard cmd, !ctrl else { return false }
+
+            // Chrome-style "Hold ⌘Q to Quit": prefer the Command-translated
+            // `characters` (so Dvorak-QWERTY ⌘'s ⌘X isn't mistaken for ⌘Q via
+            // its unmodified `q`), falling back to `chars` only when empty.
+            let quitChar = (event.characters?.isEmpty == false ? event.characters! : chars).lowercased()
+            if !option && !shift && quitChar == "q" {
+                if !event.isARepeat {
+                    heldQuitKeyCode = event.keyCode
+                    model.beginHoldToQuit(keyCode: event.keyCode)
+                }
+                return true
+            }
 
             // ⌥ means "the other agent": ⌥⌘T and ⌥⌘N are ⌘T and ⌘N with it.
             // No other ⌥⌘ chord is Temple's.
@@ -939,15 +953,6 @@ struct KeyCatcher: NSViewRepresentable {
             }
 
             switch chars {
-            case "q":
-                // Chrome-style "Hold ⌘Q to Quit": swallow both initial press
-                // and key-repeats so AppKit's menu bar Quit doesn't fire on an
-                // accidental tap.
-                if !event.isARepeat {
-                    heldQuitKeyCode = event.keyCode
-                    model.beginHoldToQuit()
-                }
-                return true
             case "T":
                 model.openSessions.reopenLastClosedTab(); return true
             case "t":

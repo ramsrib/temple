@@ -866,7 +866,7 @@ public final class AppModel: ObservableObject {
     /// covers the window: shared between RootView and the titlebar accessory's
     /// separate NSHostingView roots so hover never bleeds through.
     public var overlayPresented: Bool {
-        panelPresented || projectSwitcherPresented || tabSwitcherPresented
+        panelPresented || projectSwitcherPresented || tabSwitcherPresented || isQuittingHUD
     }
 
     /// The History tab is on screen: ⌘F, ⌘R, ⌘A, arrows and Esc are its.
@@ -1286,7 +1286,7 @@ public final class AppModel: ObservableObject {
             .filter { [weak self] _ in !(self?.suppressingSidebarProjectScroll ?? true) }
             .receive(on: RunLoop.main)
             .sink { [weak self] project in
-                guard let self, let project else { return }
+                guard let self, let project, self.openSessions.activeProjectKey == project else { return }
                 self.revealProjectInSidebarIfOpen(project)
             }
             .store(in: &cancellables)
@@ -1623,6 +1623,8 @@ public final class AppModel: ObservableObject {
         FileManager.default.createFile(atPath: marker.path, contents: nil)
     }
 
+    /// Graceful drain window for local agents during quit (overridden in tests).
+    var quitDrainTimeout: TimeInterval = 3.0
     /// How long a quit waits for the engines and their sources to stop
     /// before replying anyway: a stuck host must never make Temple
     /// unquittable. Hitting it is logged.
@@ -1646,6 +1648,9 @@ public final class AppModel: ObservableObject {
     var quitHoldDuration: TimeInterval = 0.85
     /// How long the "Hold ⌘Q to Quit" reminder lingers after an early tap-release.
     var quitHintDuration: TimeInterval = 0.75
+    /// Footer gear Settings/Shortcuts/About popover visibility. Exposed on the
+    /// model so `KeyCatcher` does not route arrows/Return to the sidebar behind it.
+    @Published public var footerMenuPresented = false
     /// Upper bound on waiting for a still-held ⌘Q key to be released after
     /// drain finishes (prevents stray ⌘Q repeats from quitting the app behind
     /// Temple while ensuring a missed key-up can never stall quit).
@@ -1653,6 +1658,14 @@ public final class AppModel: ObservableObject {
     /// True while the user is still physically holding ⌘Q from a Hold-to-Quit
     /// gesture, including across the transition into `.quitting`.
     public private(set) var quitKeyPhysicallyHeld = false
+    private var quitKeyCode: UInt16?
+    /// Live hardware check for whether both Command and the initiating Q key
+    /// are still physically down (guards against missed keyUp during menu/drag
+    /// tracking and tracks release across modal alerts; overridden in tests).
+    var isQuitChordPhysicallyDown: (_ keyCode: UInt16) -> Bool = { keyCode in
+        NSEvent.modifierFlags.contains(.command)
+            && CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(keyCode))
+    }
     /// Quit action invoked once the ⌘Q hold completes (overridden in tests).
     /// Must NEVER run inside a Swift `MainActor` `Task` OR a `DispatchQueue.main`
     /// block: `NSApp.terminate` blocks synchronously in a nested CFRunLoop
@@ -1676,9 +1689,10 @@ public final class AppModel: ObservableObject {
     }
 
     /// Start the Chrome-style Hold ⌘Q countdown on initial keyDown.
-    public func beginHoldToQuit() {
+    public func beginHoldToQuit(keyCode: UInt16? = nil) {
         guard !isQuittingHUD, !isHoldingToQuit else { return }
         quitKeyPhysicallyHeld = true
+        quitKeyCode = keyCode
         quitHintTimer?.invalidate()
         quitHintTimer = nil
         quitHoldTimer?.invalidate()
@@ -1701,6 +1715,7 @@ public final class AppModel: ObservableObject {
     /// termination and leave the "Hold ⌘Q to Quit" hint briefly.
     public func releaseHoldToQuit() {
         quitKeyPhysicallyHeld = false
+        quitKeyCode = nil
         guard isHoldingToQuit else { return }
         quitHoldTimer?.invalidate()
         quitHoldTimer = nil
@@ -1718,11 +1733,11 @@ public final class AppModel: ObservableObject {
         quitHintTimer = timer
     }
 
-    /// Dismiss the hold/hint HUD immediately (Esc, app resignation, or before
-    /// showing a modal "agent is still working" confirmation alert). Never
+    /// Dismiss the hold/hint HUD immediately (Esc or app resignation). Never
     /// clears an active `.quitting` drain indicator.
     public func cancelQuitHUD() {
         quitKeyPhysicallyHeld = false
+        quitKeyCode = nil
         quitHoldTimer?.invalidate()
         quitHoldTimer = nil
         quitHintTimer?.invalidate()
@@ -1730,6 +1745,29 @@ public final class AppModel: ObservableObject {
         if !isQuittingHUD {
             quitHUD = nil
         }
+    }
+
+    /// Clear the visual hold HUD before presenting the modal "agent is still
+    /// working" alert, preserving physical ⌘Q tracking in case the user is
+    /// still holding it when they confirm Quit.
+    public func dismissQuitHUDForAlert() {
+        quitHoldTimer?.invalidate()
+        quitHoldTimer = nil
+        quitHintTimer?.invalidate()
+        quitHintTimer = nil
+        if !isQuittingHUD {
+            quitHUD = nil
+        }
+    }
+
+    private func isQuitChordStillHeld() -> Bool {
+        guard quitKeyPhysicallyHeld else { return false }
+        if let code = quitKeyCode, !isQuitChordPhysicallyDown(code) {
+            quitKeyPhysicallyHeld = false
+            quitKeyCode = nil
+            return false
+        }
+        return true
     }
 
     /// Dev-only snapshot helper (`TEMPLE_SNAPSHOT_PRESENT=quit-hold|quit-draining`).
@@ -1745,6 +1783,12 @@ public final class AppModel: ObservableObject {
         quitHoldTimer?.invalidate()
         quitHoldTimer = nil
         guard isHoldingToQuit else { return }
+        // Guard against a missed key-up during menu/window-drag tracking: if
+        // either ⌘ or Q is already physically up, cancel instead of quitting.
+        guard isQuitChordStillHeld() else {
+            quitHUD = nil
+            return
+        }
         triggerQuit()
         // If termination was cancelled (e.g. alert dismissed) without entering
         // drainForQuit, drop any lingering hold state.
@@ -1796,8 +1840,9 @@ public final class AppModel: ObservableObject {
             initialDetail = "Saving sessions…"
         }
         quitHUD = .quitting(detail: initialDetail)
-        SessionRuntimeController().drainAll(graceful: plan.graceful, detach: plan.detach,
-                                            remote: openSessions.remoteTabs.operations) { [self] in
+        SessionRuntimeController(gracefulTimeout: quitDrainTimeout)
+            .drainAll(graceful: plan.graceful, detach: plan.detach,
+                      remote: openSessions.remoteTabs.operations) { [self] in
             quitHUD = .quitting(detail: "Saving sessions…")
             // Final barrier for writes queued while the processes drained.
             overlay.flushPendingTitles()
@@ -1823,10 +1868,10 @@ public final class AppModel: ObservableObject {
                 // If the user is still physically holding ⌘Q from Hold-to-Quit,
                 // wait briefly for them to lift ⌘ or Q before exiting so macOS
                 // does not deliver ⌘Q key-repeats to the app behind Temple.
-                if self.quitKeyPhysicallyHeld {
+                if self.isQuitChordStillHeld() {
                     self.quitHUD = .quitting(detail: "Release ⌘Q")
                     let releaseDeadline = Date().addingTimeInterval(self.quitKeyReleaseTimeout)
-                    while self.quitKeyPhysicallyHeld && Date() < releaseDeadline {
+                    while self.isQuitChordStillHeld() && Date() < releaseDeadline {
                         try? await Task.sleep(nanoseconds: 25_000_000)
                     }
                 }
@@ -2791,6 +2836,7 @@ public final class AppModel: ObservableObject {
     /// ⌥⌘T — ⌘T with the other agent: same target resolution and host gate as
     /// ⌘T. With no target project, asks where with the ⌥⌘N picker.
     public func newSessionAlternateAgent() {
+        guard !openSessions.isQuitting else { return }
         if let active = openSessions.activeProjectKey {
             guard canStartSession(on: active.host) else {
                 TempleUILog.launch.notice("alternate new session refused on \(active.host.rawValue, privacy: .public): host unavailable")

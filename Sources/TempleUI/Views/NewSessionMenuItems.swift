@@ -205,7 +205,8 @@ struct NewSessionMenuButton: NSViewRepresentable {
         }
 
         @objc private func pickAgent(_ sender: NSMenuItem) {
-            guard let payload = sender.representedObject as? NewSessionMenuBuilder.ItemPayload else { return }
+            guard !model.openSessions.isQuitting,
+                  let payload = sender.representedObject as? NewSessionMenuBuilder.ItemPayload else { return }
             let availability = model.hostRegistry.entry(for: payload.project.host)?
                 .launcher.availability(payload.agent)
             guard availability == .available else { return }

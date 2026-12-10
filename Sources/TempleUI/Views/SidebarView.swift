@@ -848,14 +848,13 @@ private struct UsageBar: View {
 /// Footer settings button opening a themed popover cleanly above the gear,
 /// matching the adjacent usage card and titlebar project menu.
 private struct FooterGearButton: View {
-    let model: AppModel
-    @State private var presented = false
+    @ObservedObject var model: AppModel
     @State private var rawHovering = false
     @Environment(\.overlayActive) private var overlayActive
-    private var hovering: Bool { (rawHovering || presented) && !overlayActive }
+    private var hovering: Bool { (rawHovering || model.footerMenuPresented) && !overlayActive }
 
     var body: some View {
-        Button { presented.toggle() } label: {
+        Button { model.footerMenuPresented.toggle() } label: {
             Image(systemName: "gearshape")
                 .font(.system(size: 12.5))
                 .foregroundStyle(hovering ? .primary : .secondary)
@@ -868,19 +867,19 @@ private struct FooterGearButton: View {
         .onHover { rawHovering = $0 }
         .help("Settings and more")
         .accessibilityLabel("Settings")
-        .popover(isPresented: $presented, arrowEdge: .top) {
+        .popover(isPresented: $model.footerMenuPresented, arrowEdge: .top) {
             VStack(alignment: .leading, spacing: 1) {
                 FooterMenuRow(title: "Settings…", symbol: "gearshape", shortcut: "⌘,") {
-                    presented = false
+                    model.footerMenuPresented = false
                     model.openSessions.openSettings()
                 }
                 FooterMenuRow(title: "Keyboard Shortcuts", symbol: "keyboard", shortcut: "⌘/") {
-                    presented = false
+                    model.footerMenuPresented = false
                     model.toggleShortcuts()
                 }
                 Divider().padding(.vertical, 4)
                 FooterMenuRow(title: "About Temple", symbol: "info.circle", shortcut: nil) {
-                    presented = false
+                    model.footerMenuPresented = false
                     WorkingAppIcon.showAbout()
                 }
             }

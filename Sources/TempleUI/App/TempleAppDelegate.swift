@@ -189,7 +189,9 @@ public final class TempleAppDelegate: NSObject, NSApplicationDelegate {
         let working = model.openSessions.localWorkingTabs.count
         let asked = consumeCloseApproval()
         if working > 0, !asked, hasCancellableWindow() {
-            model.cancelQuitHUD()
+            // Clear the hold HUD before the modal alert without erasing the
+            // tracked physical ⌘Q key state (the user may still be holding it).
+            model.dismissQuitHUDForAlert()
             if !confirmQuit(workingCount: working, remoteHosts: model.openSessions.remoteConnectedHosts) {
                 return .terminateCancel
             }
