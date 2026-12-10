@@ -8,6 +8,7 @@ import TempleCore
 /// open).
 struct SidebarView: View {
     @EnvironmentObject var model: AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The blocks' and hosts' folds are `model.sidebarFolds`, so the arrow
     /// keys walk only what is on screen.
     private var collapsedHosts: Set<HostID> { model.sidebarFolds.collapsedHosts }
@@ -350,6 +351,19 @@ struct SidebarView: View {
                     proxy.scrollTo(Self.rowScrollID(reveal.session), anchor: .center)
                 }
             }
+            // Smoothly bring the newly active project (and its sessions below
+            // its header) into view whenever projects switch outside the rail.
+            .onChange(of: model.sidebarProjectReveal) { _, reveal in
+                guard let reveal else { return }
+                let target = Self.projectScrollID(reveal.project)
+                if reduceMotion {
+                    proxy.scrollTo(target, anchor: .top)
+                } else {
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        proxy.scrollTo(target, anchor: .top)
+                    }
+                }
+            }
         }
     }
 
@@ -357,6 +371,12 @@ struct SidebarView: View {
     /// reveal lands on the row inside its project.
     /// The session's id on its host: the same id on two hosts is two rows.
     static func rowScrollID(_ session: SessionKey) -> String { "sidebar-row:\(session.host.rawValue)/\(session.id)" }
+
+    /// A project header's scroll target, used to scroll the active project and
+    /// its sessions into view on project switch.
+    static func projectScrollID(_ project: ProjectKey) -> String {
+        "sidebar-project:\(project.host.rawValue)/\(project.path)"
+    }
 
     /// A group heading without a disclosure, in the project headers' language.
     private func groupLabel(_ title: String) -> some View {
@@ -1397,6 +1417,7 @@ private struct ProjectDisclosure: View {
             .animation(.easeOut(duration: 0.12), value: headerHovering)
             .frame(height: topGap + ProjectHeaderTitle.lineHeight, alignment: .trailing)
         }
+        .background(Color.clear.id(SidebarView.projectScrollID(project.key)))
         // The header is the drag handle. Dropping on a header lands the
         // dragged project above it; when this project is collapsed, the lower
         // half of the header means below it instead (it has no body to drop on).
@@ -1661,6 +1682,7 @@ private struct NewSessionMenu: View {
             circularHitTest: false,
             trailingAligned: false,
             accessibilityTitle: "New session in \(project.displayName)",
+            suppressSidebarProjectScroll: true,
             onMenuClosed: { point, bounds in
                 rawHovering = point.map { bounds.contains($0) } ?? false
                 onMenuClosed(point, bounds)

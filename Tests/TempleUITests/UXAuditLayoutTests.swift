@@ -366,4 +366,63 @@ final class UXAuditLayoutTests: XCTestCase {
         XCTAssertEqual(sv.documentVisibleRect.origin.y, 0, accuracy: 0.5,
                        "first ⌃⇥ step must not jerk the scroll origin")
     }
+
+    @MainActor
+    func testProjectSwitchRevealsProjectInOpenSidebarAndSkipsSidebarClicks() throws {
+        let database = try TempleDB.inMemory()
+        let rowA = Fixture.row("s-a", project: "/work/alpha", title: "Alpha", updated: 200)
+        let rowB = Fixture.row("s-b", project: "/work/beta", title: "Beta", updated: 100)
+        Fixture.join([rowA, rowB], to: database)
+        let model = AppModel(
+            surfaceFactory: FakeTerminalSurfaceFactory(),
+            engines: [FakeEngine(CatalogFixtureIndex(projects: []))],
+            database: database,
+            settings: SettingsStore(defaults: Fixture.uniqueDefaults()),
+            overlay: SessionOverlayStore(db: database)
+        )
+        let projA = ProjectKey(host: .local, path: "/work/alpha")
+        let projB = ProjectKey(host: .local, path: "/work/beta")
+
+        model.openSessions.openSession(rowA)
+        model.openSessions.openSession(rowB)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(model.sidebarProjectReveal?.project, projB)
+
+        // Switching projects externally (e.g. ⌘P / titlebar menu) with sidebar open emits a reveal.
+        let beforeSwitch = model.sidebarProjectReveal
+        model.openSessions.activateProject(projA)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(model.sidebarProjectReveal?.project, projA)
+        XCTAssertNotEqual(model.sidebarProjectReveal, beforeSwitch)
+
+        // Clicking a row inside the sidebar suppresses auto-scroll so the list stays under the pointer.
+        let beforeSidebarClick = model.sidebarProjectReveal
+        model.withoutSidebarProjectScroll {
+            model.openSessions.openSession(rowB)
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(model.sidebarProjectReveal, beforeSidebarClick,
+                       "sidebar-originated click must not yank the sidebar scroll position")
+
+        // A later external switch still reveals (suppression does not leak).
+        model.openSessions.activateProject(projA)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(model.sidebarProjectReveal?.project, projA)
+
+        // With sidebar hidden, switching projects neither reveals nor opens the sidebar.
+        model.sidebarVisibility = .detailOnly
+        let whileHidden = model.sidebarProjectReveal
+        model.openSessions.activateProject(projB)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(model.sidebarProjectReveal, whileHidden)
+        XCTAssertTrue(model.sidebarVisibility.isSidebarHidden)
+
+        // With sidebar search active, switching projects leaves the search scroll alone.
+        model.sidebarVisibility = .all
+        model.searchText = "alpha"
+        let whileSearching = model.sidebarProjectReveal
+        model.openSessions.activateProject(projA)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(model.sidebarProjectReveal, whileSearching)
+    }
 }

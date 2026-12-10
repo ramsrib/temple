@@ -101,6 +101,7 @@ struct NewSessionMenuButton: NSViewRepresentable {
     let circularHitTest: Bool
     let trailingAligned: Bool
     let accessibilityTitle: String
+    var suppressSidebarProjectScroll = false
     /// Called after the menu finishes tracking with the pointer position in the
     /// button's local coordinates (if inside a window) and the button's bounds,
     /// so each caller can reconcile hover against its exact hit region.
@@ -124,6 +125,7 @@ struct NewSessionMenuButton: NSViewRepresentable {
         context.coordinator.model = model
         context.coordinator.project = project
         context.coordinator.trailingAligned = trailingAligned
+        context.coordinator.suppressSidebarProjectScroll = suppressSidebarProjectScroll
         context.coordinator.onMenuClosed = onMenuClosed
         apply(to: button)
     }
@@ -140,6 +142,7 @@ struct NewSessionMenuButton: NSViewRepresentable {
             model: model,
             project: project,
             trailingAligned: trailingAligned,
+            suppressSidebarProjectScroll: suppressSidebarProjectScroll,
             onMenuClosed: onMenuClosed
         )
     }
@@ -166,17 +169,20 @@ struct NewSessionMenuButton: NSViewRepresentable {
         var model: AppModel
         var project: ProjectKey
         var trailingAligned: Bool
+        var suppressSidebarProjectScroll: Bool
         var onMenuClosed: (_ localPointer: NSPoint?, _ buttonBounds: NSRect) -> Void
 
         init(
             model: AppModel,
             project: ProjectKey,
             trailingAligned: Bool,
+            suppressSidebarProjectScroll: Bool,
             onMenuClosed: @escaping (_ localPointer: NSPoint?, _ buttonBounds: NSRect) -> Void
         ) {
             self.model = model
             self.project = project
             self.trailingAligned = trailingAligned
+            self.suppressSidebarProjectScroll = suppressSidebarProjectScroll
             self.onMenuClosed = onMenuClosed
         }
 
@@ -203,7 +209,13 @@ struct NewSessionMenuButton: NSViewRepresentable {
             let availability = model.hostRegistry.entry(for: payload.project.host)?
                 .launcher.availability(payload.agent)
             guard availability == .available else { return }
-            model.openSessions.newSession(agent: payload.agent, project: payload.project)
+            if suppressSidebarProjectScroll {
+                model.withoutSidebarProjectScroll {
+                    model.openSessions.newSession(agent: payload.agent, project: payload.project)
+                }
+            } else {
+                model.openSessions.newSession(agent: payload.agent, project: payload.project)
+            }
         }
     }
 }

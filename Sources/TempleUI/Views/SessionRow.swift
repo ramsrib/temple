@@ -183,7 +183,9 @@ struct SessionRow: View {
 
     private func open() {
         model.highlightedID = session.id
-        model.openSessions.openSession(session)
+        model.withoutSidebarProjectScroll {
+            model.openSessions.openSession(session)
+        }
     }
 
     @ViewBuilder

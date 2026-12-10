@@ -1280,6 +1280,16 @@ public final class AppModel: ObservableObject {
                 }
             }
             .store(in: &cancellables)
+        openSessions.$activeProjectKey
+            .removeDuplicates()
+            .dropFirst()
+            .filter { [weak self] _ in !(self?.suppressingSidebarProjectScroll ?? true) }
+            .receive(on: RunLoop.main)
+            .sink { [weak self] project in
+                guard let self, let project else { return }
+                self.revealProjectInSidebarIfOpen(project)
+            }
+            .store(in: &cancellables)
         // Live appearance (U9/U10), from the settings that change it and nothing
         // else. Re-applying is a config rewrite pushed to every terminal, and it
         // used to run on *any* settings change, so each key typed in an agent's
@@ -1436,6 +1446,34 @@ public final class AppModel: ObservableObject {
         let serial: Int
     }
     @Published public private(set) var sidebarReveal: SidebarReveal?
+
+    /// Asks the sidebar (when open) to scroll the active project's header and
+    /// sessions into view after an external project switch (⌘P, titlebar
+    /// dropdown, ⌘K, ⌘N, etc.).
+    public struct SidebarProjectReveal: Equatable {
+        public let project: ProjectKey
+        let serial: Int
+    }
+    @Published public private(set) var sidebarProjectReveal: SidebarProjectReveal?
+    private var suppressingSidebarProjectScroll = false
+
+    /// Run a sidebar-originated action (clicking a row or a project header's
+    /// `+`) without auto-scrolling the sidebar out from under the pointer.
+    public func withoutSidebarProjectScroll(_ body: () -> Void) {
+        let was = suppressingSidebarProjectScroll
+        suppressingSidebarProjectScroll = true
+        defer { suppressingSidebarProjectScroll = was }
+        body()
+    }
+
+    private func revealProjectInSidebarIfOpen(_ project: ProjectKey) {
+        guard !sidebarVisibility.isSidebarHidden,
+              searchText.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        sidebarProjectReveal = SidebarProjectReveal(
+            project: project,
+            serial: (sidebarProjectReveal?.serial ?? 0) + 1
+        )
+    }
 
     /// History's "Show in Sidebar": light the row in the rail and scroll it
     /// into view, opening the rail if it is hidden. The user stays where they
@@ -2199,7 +2237,9 @@ public final class AppModel: ObservableObject {
     public func openHighlighted() {
         guard let id = highlightedID,
               let session = highlightableSessions.first(where: { $0.id == id }) else { return }
-        openSessions.openSession(session)
+        withoutSidebarProjectScroll {
+            openSessions.openSession(session)
+        }
     }
 
     // MARK: Command palette (U8)
