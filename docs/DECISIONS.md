@@ -4242,18 +4242,19 @@ sized to the window, crossed the sidebar's edge. The shell-PATH warning
   answers for exactly the width it is offered, which is why the launcher,
   a detail-pane page, may use it (AGENTS.md's measuring-modifier rule);
   `SidebarTitlebarInsetTests` and `TitleBandHeightTests` pass with it.
-- **The modal overlays (`⌘K`, `⌘N`, and the `⌘/` reference card) dim the window**
-  (`Palette.scrim`), and the tab strip fades with it and routes clicks through
-  to the backdrop. The held switchers (`⌃⇥`, `⌘P`) do not: they open on every
-  quick tap, and a window that darkened on each bounce between two tabs would
-  flash; the macOS app switcher dims nothing. Every opaque panel's and
-  popover's dark surface is one step above the page (`Palette.floatingSurface`)
-  with a shadow that shows on it, while `⌘P` uses frosted-glass HUD chrome
-  (`.hudGlassChrome()`, `NSVisualEffectView` `.hudWindow` + `.withinWindow`
-  blending + specular border) to match macOS's `⌘⇥` app switcher. Panels use opacity fade only (a 98%
-  `.scaleEffect` entrance inside `NSHostingView` shifted embedded
-  `NSScrollView` origins by +4 pt and caused a visible jerk on the first
-  `⌃⇥` step; removed 2026-12-09).
+- **Floating overlays (`⌘K`, `⌘N`, `⌘/`, `⌃⇥`, `⌘P`) leave the window
+  undimmed**, matching Spotlight, Raycast, and the macOS app switcher (a scrim
+  plus a separate `0.14 s` tab-strip opacity fade created an uneven two-step
+  flash on `⌘K`/`⌘N`; removed 2026-12-09). Clicking anywhere outside a panel
+  dismisses it; for the three modal panels (`⌘K`, `⌘N`, `⌘/`), clicks on the
+  tab strip also route to the backdrop so they dismiss instead of mutating tabs.
+  Every opaque panel's and popover's dark surface is one step above the page
+  (`Palette.floatingSurface`) with a shadow that shows on it, while `⌘P` uses
+  native macOS 26+ Liquid Glass (`.hudGlassChrome()`, `.glassEffect(.regular)`
+  with `NSVisualEffectView` fallback on macOS 14–15) to match macOS's `⌘⇥` app
+  switcher. Panels use opacity fade only (a 98% `.scaleEffect` entrance inside
+  `NSHostingView` shifted embedded `NSScrollView` origins by +4 pt and caused a
+  visible jerk on the first `⌃⇥` step; removed 2026-12-09).
 - **Every floating overlay (`⌘K`, `⌘N`, `⌃⇥`, `⌘P`, `⌘/`) centres
   horizontally over the detail pane** (`PaneLayout`, fed by the sidebar's
   measured width, published apart from `AppModel` so a sidebar drag redraws
@@ -4266,9 +4267,23 @@ sized to the window, crossed the sidebar's edge. The shell-PATH warning
   (Spotlight-high at 15% on laptop-sized windows `<= 960 pt`, smoothly
   blending to vertically centred on tall monitor windows `>= 1260 pt`), while
   `⌘P` (like macOS `⌘⇥`) and `⌘/` stay vertically centred.
-- **`⌘P`'s current tile is its filled folder alone,** at full strength;
-  the outline is how a Mac marks keyboard focus and read as a second
-  selection (amends ADR-058's "filled folder and outline").
+- **`⌘P`'s current tile is its filled folder alone,** dimmed to ~34–38% alpha
+  when another tile is selected so a solid dark silhouette never steals focus
+  from the destination tile (amends ADR-058's "filled folder and outline"). The
+  tile row is symmetrically centred inside a `36 pt`-radius Liquid Glass pill
+  (`22 pt` vertical margin, `20 pt` concentric focus plate) with the switching
+  hint tucked into the bottom margin at `Palette.quietText`.
+- **Browser-style figure-ground polarity on the tab strip.** When tabs are open,
+  the detail titlebar carries a muted trough (`Palette.tabStripBackground`) with
+  a `1 pt` bottom hairline behind the titlebar accessory; the active tab lifts
+  onto `Palette.activeTabSurface` (`#FFFFFF` light / `#1C1C1F` Adwaita Dark)
+  inside an attached silhouette (`AttachedTabShape`: `12 pt` top corners, `6 pt`
+  concave bottom flares, open bottom edge) so it covers the divider under it and
+  merges seamlessly into the terminal below. Session colour marks use a curated
+  adaptive 7-colour sRGB palette (`TabColorMark`) rather than raw `.system*`
+  colours, and active coloured tabs share the same quiet neutral `Palette.hairline`
+  outline as uncoloured tabs. Full taste guide and rejected alternatives live in
+  `docs/designs/design-system-2026-12.md`.
 - **`⌘K` and `⌘N` say their keys at their foot,** as the switchers'
   "Release ⌃ to switch" does. No "Open" / "Recent" sections in `⌘K`: its
   empty-query list is open sessions only, so a header would only name the
@@ -4282,8 +4297,8 @@ sized to the window, crossed the sidebar's edge. The shell-PATH warning
   column (the titles keep their shared edge; the form was 720 pt, left-aligned,
   while History's row backgrounds still extend 12 pt past its text edges);
   section headers sit on the card's edge; one corner-radius scale
-  (`Radius`: panel 14, card 10, control 7, row 6, nested shapes
-  concentric); small trailing text (ages, times, key hints, panel footers)
+  (`Radius`: panel 16, card 12, control 8, row 7, nested shapes
+  concentric, `.continuous` squircles everywhere); small trailing text (ages, times, key hints, panel footers)
   at `Palette.quietText` instead of `.tertiary` (~2.3:1 on the dark page);
   ages in `⌘N` as the sidebar shows them ("5m"); `⌘/`'s keycaps in SF Pro
   as a menu draws them, `↩` for Return; the launcher's masthead in the

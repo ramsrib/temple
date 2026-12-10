@@ -321,7 +321,7 @@ private struct LauncherRow: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 7)
             .background(hovering ? Palette.hoverFill : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 6))
+                        in: RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -396,7 +396,7 @@ private struct ContinueRow: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 7)
             .background(hovering ? Palette.hoverFill : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 6))
+                        in: RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

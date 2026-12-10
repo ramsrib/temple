@@ -20,12 +20,22 @@ struct MainContentView: View {
             // The band itself never moved (TitleBandHeightTests).
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
             .background(TitlebarTabStripInstaller())
-            // Separates the tab band from the content below it. As this pane's
-            // overlay it spans exactly the detail area — the sidebar keeps its
-            // own seamless join with the title bar.
-            .overlay(alignment: .top) {
+            // Muted trough + bottom 1 pt hairline behind the titlebar tab strip
+            // only (fills only the top titlebar safe area when tabs are open,
+            // leaving Home clean). Living behind the titlebar accessory means
+            // the opaque active tab naturally covers the 1 pt divider under it
+            // and connects seamlessly into the pane below.
+            .background(alignment: .top) {
                 if !model.openSessions.visibleTabs.isEmpty {
-                    Divider()
+                    Color.clear
+                        .frame(height: 0)
+                        .background(
+                            VStack(spacing: 0) {
+                                Palette.tabStripBackground
+                                Palette.hairline.frame(height: 1)
+                            }
+                            .ignoresSafeArea(edges: .top)
+                        )
                 }
             }
     }

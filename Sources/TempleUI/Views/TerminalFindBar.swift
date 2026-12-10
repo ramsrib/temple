@@ -25,7 +25,7 @@ struct TerminalFindOverlay: View {
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background(Palette.controlFill, in: RoundedRectangle(cornerRadius: 5))
+                        .background(Palette.controlFill, in: RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
                 }
             }
             .padding(10)
@@ -58,7 +58,7 @@ private struct TerminalFindBar: View {
                 .padding(.leading, 8)
                 .padding(.trailing, 54)   // room for the count
                 .padding(.vertical, 5)
-                .background(Palette.controlFill, in: RoundedRectangle(cornerRadius: 6))
+                .background(Palette.controlFill, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
                 .onSubmit {
                     // The field reports only the submit; the modifier is on the event.
                     if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
@@ -84,8 +84,8 @@ private struct TerminalFindBar: View {
             control("xmark", help: "Done (Esc)") { find.close() }
         }
         .padding(6)
-        .background(Palette.panelBackground, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.hairline))
+        .background(Palette.panelBackground, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(Palette.hairline))
         .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
         // The bar is rebuilt with every tab switch, so the keyboard is claimed
         // only when the model asked for it (open / ⌘F), never on a plain rebuild.

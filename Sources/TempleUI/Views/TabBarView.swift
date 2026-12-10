@@ -423,7 +423,7 @@ private struct ProjectSwitcher: View {
             // Full height, like the chips: the hover fill claims the band.
             .frame(maxHeight: .infinity)
             .background(Color.primary.opacity(hovering || presented ? 0.08 : 0),
-                        in: RoundedRectangle(cornerRadius: 6))
+                        in: RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -671,8 +671,8 @@ private struct TabChip: View {
         // of air around its glyph, so the chip edge needs less of its own —
         // but the 18pt hover ring reaches 2pt past that box, and it wants
         // clear air before the chip's border (5pt here).
-        .padding(.leading, 9)
-        .padding(.trailing, 7)
+        .padding(.leading, 12)
+        .padding(.trailing, 10)
         // Constant width for session chips: inside a fixed box a title change
         // repaints text but can never move the strip. Settings keeps its
         // natural size — its title is a constant.
@@ -848,40 +848,87 @@ private struct TabChip: View {
     }
 
     private var chipBackground: some View {
-        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        let dragShape = RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+        let activeFillShape = AttachedTabShape(topRadius: Radius.card, footRadius: 6, closeBottom: true)
+        let activeStrokeShape = AttachedTabShape(topRadius: Radius.card, footRadius: 6, closeBottom: false)
         let wash: Color = if dragged {
             // Active-strength wash, not heavier: the border and shadow
             // already say "lifted", and a darker fill dimmed the title.
             colorMark.map { Palette.markWash($0.color, selected: true, hovering: false) }
-                ?? Palette.selectionFill
+                ?? .clear
         } else if let mark = colorMark?.color {
             // Adaptive wash so light-mode colored chips never shout louder
             // than the neutral selection.
             Palette.markWash(mark, selected: isActive, hovering: hovering)
         } else {
-            // No outline at rest: boundaries come from the ticks between
-            // chips, and active/hover fills seat the tab without shouting.
-            isActive ? Palette.selectionFill : hovering ? Palette.hoverFill : Color.clear
-        }
-        let borderColor: Color = if dragged {
-            colorMark?.color.opacity(0.28) ?? Palette.hairline
-        } else if let mark = colorMark?.color {
-            mark.opacity(isActive ? 0.22 : 0)
-        } else {
-            Palette.hairline.opacity(isActive ? 1 : 0)
+            // Uncolored resting tabs sit directly on the muted tab strip;
+            // active tabs lift onto `activeTabSurface` for full text contrast.
+            isActive ? .clear : hovering ? Palette.hoverFill : .clear
         }
         return ZStack {
-            // Opaque base only while lifted in hand so sliding neighbors never
-            // show through. Kept in the tree at opacity 0 when at rest (instead
-            // of an `if dragged` branch swap) so dropping never triggers a
-            // cross-fading ghost box between the old and new positions.
-            shape
-                .fill(Color(nsColor: .windowBackgroundColor))
-                .opacity(dragged ? 1 : 0)
-            shape
+            // Resting / hovered inactive tab background (flush full-height on
+            // the muted trough, behind the active tab's smooth flared silhouette).
+            Rectangle()
                 .fill(wash)
+                .opacity(!isActive && !dragged ? 1 : 0)
+
+            // Active attached tab: rounded top corners + smooth concave bottom
+            // flares seamlessly joining the 1 pt bottom divider on both sides.
+            ZStack {
+                activeFillShape.fill(Palette.activeTabSurface)
+                activeFillShape.fill(wash)
+                activeStrokeShape.stroke(Palette.hairline, lineWidth: 1)
+            }
+            .opacity(isActive && !dragged ? 1 : 0)
+
+            // Lifted card while dragging in hand (all 4 corners rounded).
+            ZStack {
+                dragShape.fill(Palette.activeTabSurface)
+                dragShape.fill(wash)
+                dragShape.strokeBorder(Palette.hairline, lineWidth: 1)
+            }
+            .padding(.vertical, 2)
+            .opacity(dragged ? 1 : 0)
         }
-        .overlay(shape.strokeBorder(borderColor, lineWidth: 1))
+    }
+}
+
+/// Chrome/Safari-style attached tab silhouette with smooth rounded top corners
+/// and concave outward-flaring bottom feet that flow tangent into the 1 pt
+/// bottom titlebar divider on both sides.
+private struct AttachedTabShape: Shape {
+    let topRadius: CGFloat
+    let footRadius: CGFloat
+    let closeBottom: Bool
+
+    func path(in rect: CGRect) -> Path {
+        let foot = min(footRadius, rect.width / 6, rect.height / 3)
+        let topR = min(topRadius, (rect.width - 2 * foot) / 2, rect.height - foot)
+        let xL = rect.minX + foot
+        let xR = rect.maxX - foot
+        // Inset the stroke half a point from top and bottom so the 1 pt open
+        // outline sits crisp inside the top edge and lands squarely on top of
+        // the 1 pt bottom titlebar hairline on both flanks.
+        let yT = closeBottom ? rect.minY : rect.minY + 0.5
+        let yB = closeBottom ? rect.maxY : rect.maxY - 0.5
+
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: yB))
+        path.addQuadCurve(to: CGPoint(x: xL, y: yB - foot),
+                          control: CGPoint(x: xL, y: yB))
+        path.addLine(to: CGPoint(x: xL, y: yT + topR))
+        path.addQuadCurve(to: CGPoint(x: xL + topR, y: yT),
+                          control: CGPoint(x: xL, y: yT))
+        path.addLine(to: CGPoint(x: xR - topR, y: yT))
+        path.addQuadCurve(to: CGPoint(x: xR, y: yT + topR),
+                          control: CGPoint(x: xR, y: yT))
+        path.addLine(to: CGPoint(x: xR, y: yB - foot))
+        path.addQuadCurve(to: CGPoint(x: rect.maxX, y: yB),
+                          control: CGPoint(x: xR, y: yB))
+        if closeBottom {
+            path.closeSubpath()
+        }
+        return path
     }
 }
 

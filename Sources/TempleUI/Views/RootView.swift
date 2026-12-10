@@ -328,7 +328,7 @@ public struct RootView: View {
             PaneRegion(layout: model.paneLayout,
                        sidebarShown: !model.sidebarVisibility.isSidebarHidden) { sidebarWidth in
                 ZStack {
-                    DimmingBackdrop { model.shortcutsPresented = false }
+                    OverlayBackdrop { model.shortcutsPresented = false }
                         .ignoresSafeArea()
                     PanelHost(focus: model.overlayFocus, token: model.overlayFocus.token) {
                         ShortcutsView(defaultAgent: model.settings.defaultAgent,
@@ -373,7 +373,7 @@ public struct RootView: View {
             PaneRegion(layout: model.paneLayout,
                        sidebarShown: !model.sidebarVisibility.isSidebarHidden) { sidebarWidth in
                 ZStack(alignment: .top) {
-                    DimmingBackdrop { model.commandPalettePresented = false }
+                    OverlayBackdrop { model.commandPalettePresented = false }
                         .ignoresSafeArea()
                     PanelHost(focus: model.overlayFocus, token: model.overlayFocus.token) {
                         CommandPaletteView(maxHeight: availableHeight)
@@ -404,7 +404,7 @@ public struct RootView: View {
             PaneRegion(layout: model.paneLayout,
                        sidebarShown: !model.sidebarVisibility.isSidebarHidden) { sidebarWidth in
                 ZStack(alignment: .top) {
-                    DimmingBackdrop { model.newSessionPickerPresented = false }
+                    OverlayBackdrop { model.newSessionPickerPresented = false }
                         .ignoresSafeArea()
                     PanelHost(focus: model.overlayFocus, token: model.overlayFocus.token) {
                         NewSessionPickerView(maxHeight: availableHeight)
@@ -519,20 +519,6 @@ private struct PaneRegion<Content: View>: View {
 
     var body: some View {
         content(sidebarShown ? layout.sidebarWidth : 0)
-    }
-}
-
-/// The scrim under the modal overlays (⌘K, ⌘N, ⌘/): the page steps back
-/// so nothing beside the panel reads as part of it (the launcher's banner
-/// button did; UX audit, 2026-12). The held switchers (⌃⇥, ⌘P) have none:
-/// they open on every quick tap, and a window that darkened on each bounce
-/// between two tabs would flash; the macOS app switcher dims nothing either.
-private struct DimmingBackdrop: View {
-    let dismiss: () -> Void
-
-    var body: some View {
-        OverlayBackdrop(dismiss: dismiss)
-            .background(Palette.scrim)
     }
 }
 

@@ -87,8 +87,10 @@ struct HistoryTabView: View {
         }
         // The split view's own detail grey is not windowBackgroundColor, which
         // the sticky day headers are painted in: in dark the headers showed as
-        // a lighter band. Paint the page so the two agree by construction.
-        .background(Palette.panelBackground)
+        // a lighter band. Paint the page so the two agree by construction —
+        // keeping `ignoresSafeAreaEdges: []` so the page background never
+        // covers MainContentView's titlebar tab trough and hairline above it.
+        .background(Palette.panelBackground, ignoresSafeAreaEdges: [])
         .onAppear {
             history.activate()
             FieldFocus.claim { searchFocused = true }

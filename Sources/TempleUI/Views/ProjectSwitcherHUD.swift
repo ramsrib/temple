@@ -29,9 +29,10 @@ struct ProjectSwitcherHUD: View {
 
     /// Wide enough for a typical project name whole; a longer one, or a
     /// machine name, truncates from the middle on its own line.
-    static let tileWidth: CGFloat = 150
-    static let tileSpacing: CGFloat = 6
+    static let tileWidth: CGFloat = 132
+    static let tileSpacing: CGFloat = 8
     static let padding: CGFloat = 18
+    static let verticalPadding: CGFloat = 22
     /// The margin kept between the panel and the window's sides.
     static let windowMargin: CGFloat = 24
     /// The least room worth centring the row over the detail pane for: a
@@ -57,39 +58,45 @@ struct ProjectSwitcherHUD: View {
         let rowWidth = CGFloat(projects.count) * Self.tileWidth
             + CGFloat(max(projects.count - 1, 0)) * Self.tileSpacing
         let visibleWidth = Self.visibleWidth(row: rowWidth, room: maxWidth - 2 * Self.padding)
-        VStack(spacing: 8) {
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal) {
-                    HStack(spacing: Self.tileSpacing) {
-                        ForEach(projects, id: \.self) { path in
-                            tile(path, selected: path == model.projectSwitcherKeySelection, hostLine: anyRemote)
-                                .id(path)
-                        }
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                HStack(spacing: Self.tileSpacing) {
+                    ForEach(projects, id: \.self) { path in
+                        tile(path, selected: path == model.projectSwitcherKeySelection, hostLine: anyRemote)
+                            .id(path)
                     }
                 }
-                .frame(width: visibleWidth)
-                .scrollDisabled(rowWidth <= visibleWidth)
-                .scrollIndicators(.never)
-                // Again whenever what is on screen changes, not only the
-                // selection: a narrower window or a project closing under the
-                // panel otherwise left the selection off the edge.
-                .onAppear { reveal(proxy, projects: projects, width: visibleWidth, fits: rowWidth <= visibleWidth) }
-                .onChange(of: model.projectSwitcherKeySelection) {
-                    reveal(proxy, projects: projects, width: visibleWidth, fits: rowWidth <= visibleWidth)
-                }
-                .onChange(of: visibleWidth) {
-                    reveal(proxy, projects: projects, width: visibleWidth, fits: rowWidth <= visibleWidth)
-                }
-                .onChange(of: projects) {
-                    reveal(proxy, projects: projects, width: visibleWidth, fits: rowWidth <= visibleWidth)
-                }
             }
-            PanelFooterHint(text: model.switcherArmedByCommand ? "Release ⌘ to switch" : "Press Return to switch")
+            .frame(width: visibleWidth)
+            .scrollDisabled(rowWidth <= visibleWidth)
+            .scrollClipDisabled(rowWidth <= visibleWidth)
+            .scrollIndicators(.never)
+            // Again whenever what is on screen changes, not only the
+            // selection: a narrower window or a project closing under the
+            // panel otherwise left the selection off the edge.
+            .onAppear { reveal(proxy, projects: projects, width: visibleWidth, fits: rowWidth <= visibleWidth) }
+            .onChange(of: model.projectSwitcherKeySelection) {
+                reveal(proxy, projects: projects, width: visibleWidth, fits: rowWidth <= visibleWidth)
+            }
+            .onChange(of: visibleWidth) {
+                reveal(proxy, projects: projects, width: visibleWidth, fits: rowWidth <= visibleWidth)
+            }
+            .onChange(of: projects) {
+                reveal(proxy, projects: projects, width: visibleWidth, fits: rowWidth <= visibleWidth)
+            }
         }
         .padding(.horizontal, Self.padding)
-        .padding(.top, Self.padding)
-        .padding(.bottom, 8)
-        .hudGlassChrome()
+        .padding(.vertical, Self.verticalPadding)
+        // Keep the tile row symmetrically centred inside the HUD pill (like
+        // macOS ⌘⇥) and tuck the hint quietly into the existing bottom margin.
+        .overlay(alignment: .bottom) {
+            Text(model.switcherArmedByCommand ? "Release ⌘ to switch" : "Press Return to switch")
+                .font(.system(size: 10.5))
+                .foregroundStyle(Palette.quietText)
+                .lineLimit(1)
+                .padding(.bottom, 5)
+        }
+        .hudGlassChrome(cornerRadius: 36)
         .fixedSize()
     }
 
@@ -158,14 +165,39 @@ struct ProjectSwitcherHUD: View {
         let tabs = model.openSessions.tabs.filter { $0.kind == .session && $0.projectKey == path }
         let isCurrent = path == current
 
+        let iconColor: AnyShapeStyle = if selected {
+            AnyShapeStyle(.primary)
+        } else if isCurrent {
+            // Keep the current project's filled folder quiet when another tile
+            // is selected so a solid dark silhouette never steals focus from
+            // the destination tile.
+            AnyShapeStyle(Color(light: NSColor(white: 0, alpha: 0.34),
+                                dark: NSColor(white: 1, alpha: 0.38)))
+        } else {
+            AnyShapeStyle(.secondary)
+        }
+        let tileShape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+
+        // Over macOS Liquid Glass (which renders bright white in light mode
+        // and deep charcoal in dark mode), a subtle translucent contrast plate
+        // with a crisp hairline edge gives immediate focus clarity in both.
+        let selectedFill = Color(
+            light: NSColor(white: 0.0, alpha: 0.085),
+            dark: NSColor(white: 1.0, alpha: 0.14)
+        )
+        let selectedBorder = Color(
+            light: NSColor(white: 0.0, alpha: 0.11),
+            dark: NSColor(white: 1.0, alpha: 0.18)
+        )
+
         return VStack(spacing: 6) {
             ZStack(alignment: .topTrailing) {
                 Image(systemName: isCurrent ? "folder.fill" : "folder")
-                    .font(.system(size: 40, weight: .light))
-                    .foregroundStyle(selected || isCurrent ? .primary : .secondary)
+                    .font(.system(size: 38, weight: selected ? .regular : .light))
+                    .foregroundStyle(iconColor)
                     // Close to the glyph's own height: a taller frame left a
                     // gap under the icon over twice the text's line gaps.
-                    .frame(width: 72, height: 44)
+                    .frame(width: 64, height: 42)
                 // An agent working (or waiting on you) in a project you are NOT
                 // looking at is the whole reason to glance at this list.
                 ProjectActivityDot(tabs: tabs, size: 9)
@@ -177,13 +209,13 @@ struct ProjectSwitcherHUD: View {
             // read as a missing line.
             VStack(spacing: 0) {
                 Text(path.name)
-                    .font(.system(size: 14, weight: selected ? .semibold : .regular))
+                    .font(.system(size: 13.5, weight: selected ? .semibold : .regular))
                     .foregroundStyle(selected ? .primary : .secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 if hostLine {
                     Text(ProjectNameLabel.hostTag(path) ?? "This Mac")
-                        .font(.system(size: 12))
+                        .font(.system(size: 11.5))
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -195,7 +227,7 @@ struct ProjectSwitcherHUD: View {
                 // "1 session" starts on lowercase's, so equal spacing
                 // measured equal (18 px each) and still looked a line apart.
                 Text(Self.caption(tabs: tabs.count))
-                    .font(.system(size: 12))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
                     .padding(.top, hostLine ? Self.lineGap - Self.capToXHeight : Self.lineGap)
@@ -203,12 +235,12 @@ struct ProjectSwitcherHUD: View {
             .padding(.horizontal, 8)
         }
         .frame(width: Self.tileWidth)
-        .padding(.vertical, 14)
+        .padding(.vertical, 12)
         // The project you are leaving is its filled folder alone: the
         // outline it also had is how a Mac marks keyboard focus, so it read
         // as a second selection beside the real one (UX audit, 2026-12).
-        .background(selected ? Palette.selectionFill : Color.clear,
-                    in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+        .background(selected ? selectedFill : Color.clear, in: tileShape)
+        .overlay(tileShape.strokeBorder(selected ? selectedBorder : .clear, lineWidth: 1))
         .contentShape(Rectangle())
         .onTapGesture {
             model.projectSwitcherKeySelection = path

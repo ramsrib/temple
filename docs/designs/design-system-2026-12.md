@@ -1,0 +1,165 @@
+# Temple Design System, Taste & Rationale (Dec 2026)
+
+This document captures the visual grammar, tokens, and design taste established
+across Temple's v0.20 UX/UI polish pass (`Theme.swift`, `TabBarView.swift`,
+`ProjectSwitcherHUD.swift`, `MainContentView.swift`, `LauncherView.swift`).
+Build new surfaces on top of these choices instead of re-deriving them.
+
+## Core Principles
+
+1. **Monochrome chrome; colour carries meaning.**
+   The app chrome is neutral near-black, white, and graphite (`Palette.accent`,
+   zero system blue). Colour appears only for semantic signals (agent marks,
+   activity dots, warnings/blockers, and user-chosen session colour marks).
+2. **Correct figure-ground polarity in both light and dark.**
+   Active surfaces lift *forward* toward the content plane; inactive chrome
+   recedes into a slightly quieter trough. Never darken an active light-mode
+   surface below its inactive neighbours (that reads as recessed/disabled and
+   lowers contrast behind dark text).
+3. **Calm hierarchy: one focal winner per surface.**
+   Never let a secondary indicator (a filled "current" folder, a heavy border,
+   a bottom bar, or a bright pastel stroke) shout louder than the active text
+   or selected destination.
+4. **Native macOS 26/27 craftsmanship.**
+   Use Apple `.continuous` squircle corners everywhere, concentric nested radii
+   (`R_inner = R_outer - inset`), native Liquid Glass (`.glassEffect`) for
+   system-style HUDs on macOS 26+, and zero artificial backdrop dimming on
+   keyboard overlays.
+5. **Measure before assuming.**
+   Check every visual change in **both** light and dark appearances via
+   `TEMPLE_SNAPSHOT_DIR` + `TEMPLE_SNAPSHOT_APPEARANCE=light|dark`, and respect
+   `AGENTS.md`'s detail-pane layout invariant (never add `.fixedSize`,
+   `.allowsHitTesting`, `layoutPriority`, `List`, or `Form` directly inside
+   detail-pane root views).
+
+---
+
+## Tokens (`Sources/TempleUI/Views/Theme.swift`)
+
+### Corner Radius Scale (`Radius`, all `.continuous`)
+
+| Token | Value | Used for |
+|---|---|---|
+| `Radius.panel` | `16 pt` | Floating panels (`⌘K`, `⌘N`, `⌃⇥`, `⌘/`) and popovers |
+| `Radius.card` | `12 pt` | Settings cards, Home banners, floating find/toast bars, active tab top corners |
+| `Radius.control` | `8 pt` | Buttons, inputs, segmented tracks, drag badges |
+| `Radius.row` | `7 pt` | Sidebar/list rows, hover pills, popover rows |
+| `⌘P` HUD pill | `36 pt` outer / `20 pt` inner | Native macOS `⌘⇥`-style Liquid Glass capsule (`36 - 18 ≈ 18–20 pt` concentric) |
+
+Rule: **Never** write bare `RoundedRectangle(cornerRadius: N)` without
+`style: .continuous`, and always reach for `Radius.*` before inventing a new
+number.
+
+### Surfaces & Polarity (`Palette`)
+
+| Token | Light | Dark | Role |
+|---|---|---|---|
+| `tabStripBackground` | `#F1F1F2` | `#101012` | Muted titlebar trough behind inactive tabs (only when tabs are open; Home stays clean) |
+| `activeTabSurface` | `#FFFFFF` | `#1C1C1F` | Active tab fill, matching Ghostty's Adwaita Light / Adwaita Dark terminal backgrounds |
+| `floatingSurface` | `.windowBackgroundColor` | `white 0.165` | Opaque floating panels (`⌘K`, `⌘N`, `⌃⇥`, `⌘/`) lifted one step above the dark page |
+| `selectionFill` | `black 8.5%` | `white 13%` | Selected rows in sidebar, `⌘K`, `⌘N`, `⌃⇥`, History |
+| `hoverFill` | `black 3%` | `white 4.5%` | Hover tint, clearly quieter than `selectionFill` |
+| `hairline` | `black 11%` | `white 13%` | 1 pt dividers, card edges, and active tab outline (colored or uncolored) |
+| `quietText` | `.secondary @ 80%` | `.secondary @ 80%` | Small metadata (10.5–12 pt ages, key hints, panel footers) where `.tertiary` fails contrast |
+
+### Curated Session Colour Marks (`TabColorMark`)
+
+Raw macOS `.system*` colours were replaced with curated adaptive light/dark sRGB
+swatches (persisted `rawValue`s unchanged: `red`, `orange`, `yellow`, `green`,
+`blue`, `purple`, `pink`):
+
+- **Why:** `.systemRed` and `.systemPink` looked nearly identical in the palette
+  picker and washes, `.systemYellow` vanished on white and turned neon in the
+  sidebar, and raw `.systemPurple` shouted in light mode.
+- **How they render:** `Palette.markWash` resolves each dynamic swatch in the
+  active drawing appearance before applying alpha (`selected: 14% / 22%`,
+  `hovering: 9% / 14%`, `resting: 5.5% / 9%`).
+- **Rule:** Coloured active tabs use the **same quiet neutral `Palette.hairline`**
+  as uncoloured tabs — never a saturated coloured stroke.
+
+---
+
+## Surface-by-Surface Decisions
+
+### 1. Titlebar Tab Strip (`TabBarView.swift`, `MainContentView.swift`)
+- **Full-height, zero-gap tabs** (no vertical gap above the tab, no horizontal
+  gap between tabs).
+- **Muted trough + bright active tab:** `MainContentView` paints
+  `Palette.tabStripBackground` and a `1 pt` `Palette.hairline` inside the top
+  titlebar safe area behind the titlebar accessory when tabs are open. Child
+  pages with their own background (e.g. `HistoryTabView`) must use
+  `ignoresSafeAreaEdges: []` so they never paint over the titlebar trough.
+- **Attached Chrome/Safari silhouette (`AttachedTabShape`):** `12 pt` rounded
+  top corners + `6 pt` smooth quadratic-Bézier concave bottom flares contained
+  entirely within the chip's frame (so the first and last tabs never clip),
+  with an open-bottom `1 pt` `Palette.hairline` that joins the titlebar divider
+  tangentially on both flanks. The active tab's opaque `activeTabSurface` covers
+  the `1 pt` divider under it and merges seamlessly into the terminal below.
+- **Dragged tab:** lifts into a 4-corner `Radius.card` card with shadow; all
+  state layers stay in the view tree toggled by `.opacity` (never `if`-branch
+  swaps, which caused ghost cross-fades on drop).
+
+### 2. Project Switcher (`⌘P`, `ProjectSwitcherHUD.swift`)
+- **Native macOS 26+ Liquid Glass:** `.hudGlassChrome(cornerRadius: 36)` uses
+  `.glassEffect(.regular, in: shape)` on macOS 26+ and falls back to an active
+  `NSVisualEffectView(.hudWindow, .withinWindow)` on macOS 14–15.
+- **Symmetrical pill geometry:** `22 pt` equal top and bottom padding, `18 pt`
+  horizontal padding, `132 pt` compact tiles. The `"Release ⌘ to switch"` hint
+  sits at `10.5 pt` (`Palette.quietText`) overlaid inside the existing bottom
+  margin so the tile row stays dead-centre vertically like macOS `⌘⇥`.
+- **Focus plate & folder hierarchy:** over bright light Liquid Glass, a white
+  card disappears (white-on-white); the focused tile uses a translucent contrast
+  plate (`black 8.5%` + `11%` border in light; `white 14%` + `18%` border in
+  dark) with `20 pt` concentric corners. The *current* project's filled folder
+  dims to `34–38%` when another tile is selected so it never steals focus from
+  the destination.
+
+### 3. Floating Panels (`⌘K`, `⌘N`, `⌃⇥`, `⌘/`, `RootView.swift`)
+- **Zero backdrop dimming:** no scrim over the window and no opacity fade on the
+  tab bar. Clicking outside any overlay dismisses it (and `TitlebarTabStrip`'s
+  `hitTest` routes tab-strip clicks to the backdrop while `panelPresented` is
+  true).
+- **Adaptive vertical placement (`PaneLayout.overlayTopInset`):** search/list
+  panels (`⌘K`, `⌘N`, `⌃⇥`) anchor their top edge so results never bounce while
+  filtering — Spotlight-high (`15%`) on laptop windows (`<= 960 pt`) and
+  smoothly centred on tall external displays (`>= 1260 pt`). `⌘P` and `⌘/` stay
+  vertically centred.
+- **Opacity-only transitions:** never apply `.scaleEffect` entrance animations
+  to overlays wrapping an `NSScrollView` inside `NSHostingView` (measured:
+  `0.98` scale shifted scroll origin by `+4 pt`, causing a visible first-step
+  jerk on `⌃⇥`).
+
+### 4. Home (`LauncherView.swift`, `TempleMark.swift`) & Manage Hosts
+- **`TempleMark`** fits its `336 × 330` gate tightly with zero dead margins so
+  the masthead sits flush with `START` and level with `"Temple"`.
+- **Home footer shortcuts** sit beneath a full-width `1 pt` hairline divider,
+  distributed edge-to-edge with subtle bordered keycaps (`surfaceFill` +
+  `hairline`).
+- **Home PATH warnings** deduplicate redundant per-agent `"isn't on PATH"` rows
+  when `LoginShellEnvironment.problem` already explains the root cause and the
+  fallback binaries work, abbreviating home prefixes via
+  `ToolchainResolution.displayPath`.
+- **Manage Hosts running-session rows** lock status pills and action buttons to
+  single lines (`.lineLimit(1).fixedSize()`) and render dividers only between
+  rows (`index > 0`).
+
+---
+
+## Rejected Patterns (Do Not Reintroduce)
+
+- **Darkening the active tab on a white titlebar** (`selectionFill` gray on
+  white): inverts figure-ground polarity and dims contrast behind the title.
+- **4-sided coloured stroke on active coloured tabs** (`mark.opacity(0.45)`):
+  reads as a neon focus ring and clashes with adjacent tabs.
+- **2 pt heavy bottom underline bar on tabs:** competes directly with the text
+  baseline and distracts while scanning titles.
+- **Top margin gap above attached tabs:** feels unanchored compared to zero-gap
+  full-height attached tabs with concave bottom flares.
+- **Window scrim + separate tab-strip opacity fade on `⌘K`/`⌘N`:** creates an
+  unsynchronized two-step flash that breaks Spotlight-like responsiveness.
+- **SwiftUI `.ultraThinMaterial` inside nested `NSHostingView` for HUD glass:**
+  defaults to behind-window blending and renders flat opaque gray over the
+  terminal.
+- **White focus card on light Liquid Glass:** vanishes into bright white glass.
+- **Solid full-strength black `folder.fill` on the non-selected current tile in
+  `⌘P`:** steals visual attention away from the selected destination tile.

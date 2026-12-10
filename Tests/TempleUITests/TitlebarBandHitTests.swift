@@ -74,11 +74,11 @@ final class TitlebarBandHitTests: XCTestCase {
         let chipHit = try XCTUnwrap(strip.hitTest(onChip), "a chip click must not fall through")
         XCTAssertTrue(chipHit === host || chipHit.isDescendant(of: host), "got \(chipHit)")
 
-        // While a dimmed modal panel is up (⌘K / ⌘N / ⌘/), clicking a chip
-        // hands off to the content beneath (the panel's DimmingBackdrop).
+        // While a modal panel is up (⌘K / ⌘N / ⌘/), clicking a chip hands off
+        // to the content beneath (the panel's OverlayBackdrop).
         model.commandPalettePresented = true
-        let dimmedHit = strip.hitTest(onChip)
-        XCTAssertTrue(dimmedHit === content, "dimmed strip must route clicks to backdrop, got \(String(describing: dimmedHit))")
+        let panelHit = strip.hitTest(onChip)
+        XCTAssertTrue(panelHit === content, "strip must route clicks to backdrop while a panel is open, got \(String(describing: panelHit))")
         model.commandPalettePresented = false
     }
 

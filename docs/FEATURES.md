@@ -957,19 +957,20 @@ join and archived ones come back
   archived session's files at all.
 - The palette and History fields include a `×` clear control. Esc dismisses
   any panel from anywhere.
-- The modal overlays (`⌘K`, `⌘N`, and the `⌘/` reference card) dim the window
-  under them, the tab strip included (clicks on the dimmed strip dismiss the
-  overlay). The search panels (`⌘K`, `⌘N`) say their keys in one line at their
-  foot ("↑↓ to move · ↩ to open · > for commands · esc to close"). The held
-  switchers (`⌃⇥`, `⌘P`) dim nothing, as the macOS app switcher doesn't:
-  they open on every quick tap. In dark mode every panel's and popover's
-  surface is a step lighter than the page, and floating panels arrive with a
-  short settle (none with Reduce Motion). A title in `⌘K`, `⌃⇥` and the home
-  page's Continue list runs up to its project name rather than stopping short
-  of a fixed column. `⌘/` sits over the detail pane when it fits there, else as
-  near it as the window's margins allow; its keys are drawn as a menu draws
-  them. `⌘K`, `⌘P`, and `⌘/` are mutually exclusive —
-  presenting one dismisses the others, and `⌘Y` and `⌘⇧Y` put them away too.
+- Floating overlays (`⌘K`, `⌘N`, `⌘/`, `⌃⇥`, `⌘P`) leave the window undimmed,
+  matching Spotlight and the macOS app switcher. Clicking outside any overlay
+  dismisses it (for `⌘K`, `⌘N`, and `⌘/`, clicks on the tab strip also dismiss
+  the panel instead of mutating tabs). The search panels (`⌘K`, `⌘N`) say their
+  keys in one line at their foot ("↑↓ to move · ↩ to open · > for commands · esc
+  to close"). In dark mode every opaque panel's and popover's surface is a step
+  lighter than the page, `⌘P` uses native macOS 26+ Liquid Glass (falling back
+  to `NSVisualEffectView` on macOS 14–15), and panels arrive with an opacity
+  fade only (no scale bounce). A title in `⌘K`, `⌃⇥` and the home page's
+  Continue list runs up to its project name rather than stopping short of a
+  fixed column. `⌘/` sits over the detail pane when it fits there, else as near
+  it as the window's margins allow; its keys are drawn as a menu draws them.
+  `⌘K`, `⌘P`, and `⌘/` are mutually exclusive — presenting one dismisses the
+  others, and `⌘Y` and `⌘⇧Y` put them away too.
 
 ## Notifications & activity
 

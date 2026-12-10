@@ -80,6 +80,21 @@ enum Palette {
     /// Selected sidebar row / palette result — a subtle lighter-gray wash.
     static let selectionFill = mono(light: 0.0, 0.085, dark: 1.0, 0.13)
 
+    /// Muted trough behind the titlebar tab strip when tabs are open, so the
+    /// active tab pops forward in `activeTabSurface` instead of looking shaded.
+    static let tabStripBackground = Color(
+        light: NSColor(srgbRed: 0.945, green: 0.945, blue: 0.950, alpha: 1),
+        dark: NSColor(srgbRed: 0.065, green: 0.065, blue: 0.072, alpha: 1)
+    )
+
+    /// Active tab surface in the titlebar: pure white (`#FFFFFF`, Adwaita Light)
+    /// in light mode and `#1C1C1F` (Adwaita Dark) in dark mode so active
+    /// session tabs merge seamlessly into the terminal pane below.
+    static let activeTabSurface = Color(
+        light: NSColor(white: 1.0, alpha: 1),
+        dark: NSColor(srgbRed: 0x1C / 255.0, green: 0x1C / 255.0, blue: 0x1F / 255.0, alpha: 1)
+    )
+
     /// Hover / pressed fill on interactive rows.
     /// Clearly fainter than the selection (design audit, 2026-11: at 0.05
     /// against 0.085 a row under the pointer read as a second selection).
@@ -139,10 +154,6 @@ enum Palette {
     static let floatingSurface = Color(light: .windowBackgroundColor,
                                        dark: NSColor(white: 0.165, alpha: 1))
 
-    /// The dim laid over the window while a floating panel is up, so the
-    /// page under it steps back instead of competing with it.
-    static let scrim = mono(light: 0, 0.10, dark: 0, 0.32)
-
     /// Small trailing text in a list (an age, a time, a key hint, a panel's
     /// footer): a step below `.secondary`. `.tertiary` was ~2.3:1 on the dark
     /// page, below what 11 pt text needs (UX audit, 2026-12; History's tags
@@ -153,15 +164,18 @@ enum Palette {
 /// Temple's corner radii, outermost first. A shape nested inside another is
 /// concentric with it: its radius is the outer one less the inset between
 /// them (a panel's 14 less the rows' 8 pt inset is the rows' 6).
+/// Concentric radius scale aligned with modern macOS 26/27: an inner item's
+/// radius is the outer one less the inset between them (e.g. a panel's 16 less
+/// an 8–9 pt inset is the row's 7).
 enum Radius {
-    /// Floating panels (⌘K, ⌘N, ⌃⇥, ⌘P, ⌘/).
-    static let panel: CGFloat = 14
+    /// Floating panels (⌘K, ⌘N, ⌃⇥, ⌘/) and popovers.
+    static let panel: CGFloat = 16
     /// Cards on a page: Settings' groups, the launcher's banner, notices.
-    static let card: CGFloat = 10
+    static let card: CGFloat = 12
     /// Buttons, fields, segmented tracks.
-    static let control: CGFloat = 7
-    /// List rows, tab chips, keycaps' and segments' insides.
-    static let row: CGFloat = 6
+    static let control: CGFloat = 8
+    /// List rows, hover fills, keycaps' and segments' insides.
+    static let row: CGFloat = 7
 }
 
 /// True while a floating panel (⌘K / ⌘P / ⌘/) covers the window. Views with
@@ -197,24 +211,34 @@ extension View {
     }
 
     /// Frosted-glass HUD chrome for ⌘P, modelled after macOS's ⌘⇥ app
-    /// switcher: an active `NSVisualEffectView` (`.hudWindow`, `.withinWindow`)
-    /// so it genuinely blurs the workspace/terminal directly beneath the HUD
-    /// rather than showing a flat behind-window tint, framed by continuous
-    /// corners, a specular hairline edge, and a soft elevation shadow.
-    func hudGlassChrome(cornerRadius: CGFloat = 18) -> some View {
-        background(
-            HUDVisualEffectSurface(material: .hudWindow, blendingMode: .withinWindow)
-                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        )
-        .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .strokeBorder(
-                Color(light: NSColor(white: 0, alpha: 0.14),
-                      dark: NSColor(white: 1, alpha: 0.20)),
-                lineWidth: 1
-            ))
-        .shadow(color: Color(light: NSColor(white: 0, alpha: 0.22),
-                             dark: NSColor(white: 0, alpha: 0.55)),
-                radius: 30, y: 12)
+    /// switcher: uses native Liquid Glass (`.glassEffect`) on macOS 26+ so it
+    /// matches the system switcher's refractive translucency, falling back to
+    /// an active `NSVisualEffectView` (`.hudWindow`, `.withinWindow`) on
+    /// macOS 14–15.
+    @ViewBuilder
+    func hudGlassChrome(cornerRadius: CGFloat = 34) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        if #available(macOS 26.0, *) {
+            self
+                .glassEffect(.regular, in: shape)
+                .shadow(color: Color(light: NSColor(white: 0, alpha: 0.14),
+                                     dark: NSColor(white: 0, alpha: 0.45)),
+                        radius: 26, y: 10)
+        } else {
+            self
+                .background(
+                    HUDVisualEffectSurface(material: .hudWindow, blendingMode: .withinWindow)
+                        .clipShape(shape)
+                )
+                .overlay(shape.strokeBorder(
+                    Color(light: NSColor(white: 0, alpha: 0.14),
+                          dark: NSColor(white: 1, alpha: 0.20)),
+                    lineWidth: 1
+                ))
+                .shadow(color: Color(light: NSColor(white: 0, alpha: 0.22),
+                                     dark: NSColor(white: 0, alpha: 0.55)),
+                        radius: 30, y: 12)
+        }
     }
 }
 
