@@ -106,18 +106,24 @@ swatches (persisted `rawValue`s unchanged: `red`, `orange`, `yellow`, `green`,
 
 ### 2. Project Switcher (`⌘P`, `ProjectSwitcherHUD.swift`)
 - **Native macOS 26+ Liquid Glass:** `.hudGlassChrome(cornerRadius: 36)` uses
-  `.glassEffect(.regular, in: shape)` on macOS 26+ and falls back to an active
-  `NSVisualEffectView(.hudWindow, .withinWindow)` on macOS 14–15.
+  `.glassEffect(.regular.tint(...), in: shape)` on macOS 26+ — light mode keeps
+  an airy white glass tint (`white 10%`), while dark mode applies a smoked
+  charcoal tint (`#1A1A1D @ 72%`) plus a `white 16%` specular rim so dense
+  bright terminal text behind the HUD never muddies project names or counts.
+  Falls back to an active `NSVisualEffectView(.hudWindow, .withinWindow)` on
+  macOS 14–15.
 - **Symmetrical pill geometry:** `22 pt` equal top and bottom padding, `18 pt`
   horizontal padding, `132 pt` compact tiles. The `"Release ⌘ to switch"` hint
   sits at `10.5 pt` (`Palette.quietText`) overlaid inside the existing bottom
   margin so the tile row stays dead-centre vertically like macOS `⌘⇥`.
 - **Focus plate & folder hierarchy:** over bright light Liquid Glass, a white
   card disappears (white-on-white); the focused tile uses a translucent contrast
-  plate (`black 8.5%` + `11%` border in light; `white 14%` + `18%` border in
-  dark) with `20 pt` concentric corners. The *current* project's filled folder
-  dims to `34–38%` when another tile is selected so it never steals focus from
-  the destination.
+  plate (`black 8.5%` + `11%` border in light; `white 17%` + `24%` border in
+  dark) with `20 pt` concentric corners. Unselected tile ink is lifted for
+  glass legibility (`white 80%` names, `white 58%` counts, `white 68%` outline
+  folders in dark mode), and the *current* project's filled folder dims to
+  `36%` light / `54%` dark when another tile is selected so it stays legible
+  without stealing focus from the destination.
 
 ### 3. Floating Panels (`⌘K`, `⌘N`, `⌃⇥`, `⌘/`, `RootView.swift`)
 - **Zero backdrop dimming:** no scrim over the window and no opacity fade on the

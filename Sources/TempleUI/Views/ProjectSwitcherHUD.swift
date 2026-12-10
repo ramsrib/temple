@@ -169,25 +169,34 @@ struct ProjectSwitcherHUD: View {
             AnyShapeStyle(.primary)
         } else if isCurrent {
             // Keep the current project's filled folder quiet when another tile
-            // is selected so a solid dark silhouette never steals focus from
-            // the destination tile.
-            AnyShapeStyle(Color(light: NSColor(white: 0, alpha: 0.34),
-                                dark: NSColor(white: 1, alpha: 0.38)))
+            // is selected so a solid silhouette never steals focus from the
+            // destination tile, while remaining clearly legible over dark glass.
+            AnyShapeStyle(Color(light: NSColor(white: 0, alpha: 0.36),
+                                dark: NSColor(white: 1, alpha: 0.54)))
         } else {
-            AnyShapeStyle(.secondary)
+            AnyShapeStyle(Color(light: NSColor(white: 0, alpha: 0.50),
+                                dark: NSColor(white: 1, alpha: 0.68)))
         }
+        let unselectedNameColor = Color(
+            light: NSColor(white: 0, alpha: 0.62),
+            dark: NSColor(white: 1, alpha: 0.80)
+        )
+        let captionColor = Color(
+            light: NSColor(white: 0, alpha: 0.46),
+            dark: NSColor(white: 1, alpha: 0.58)
+        )
         let tileShape = RoundedRectangle(cornerRadius: 20, style: .continuous)
 
-        // Over macOS Liquid Glass (which renders bright white in light mode
-        // and deep charcoal in dark mode), a subtle translucent contrast plate
-        // with a crisp hairline edge gives immediate focus clarity in both.
+        // Over macOS Liquid Glass (bright white in light mode, smoked charcoal
+        // in dark mode), a subtle translucent contrast plate with a crisp
+        // hairline edge gives immediate focus clarity in both appearances.
         let selectedFill = Color(
             light: NSColor(white: 0.0, alpha: 0.085),
-            dark: NSColor(white: 1.0, alpha: 0.14)
+            dark: NSColor(white: 1.0, alpha: 0.17)
         )
         let selectedBorder = Color(
             light: NSColor(white: 0.0, alpha: 0.11),
-            dark: NSColor(white: 1.0, alpha: 0.18)
+            dark: NSColor(white: 1.0, alpha: 0.24)
         )
 
         return VStack(spacing: 6) {
@@ -210,13 +219,13 @@ struct ProjectSwitcherHUD: View {
             VStack(spacing: 0) {
                 Text(path.name)
                     .font(.system(size: 13.5, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? .primary : .secondary)
+                    .foregroundStyle(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(unselectedNameColor))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 if hostLine {
                     Text(ProjectNameLabel.hostTag(path) ?? "This Mac")
                         .font(.system(size: 11.5))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(captionColor)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .padding(.top, Self.lineGap)
@@ -228,7 +237,7 @@ struct ProjectSwitcherHUD: View {
                 // measured equal (18 px each) and still looked a line apart.
                 Text(Self.caption(tabs: tabs.count))
                     .font(.system(size: 11.5))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(captionColor)
                     .lineLimit(1)
                     .padding(.top, hostLine ? Self.lineGap - Self.capToXHeight : Self.lineGap)
             }

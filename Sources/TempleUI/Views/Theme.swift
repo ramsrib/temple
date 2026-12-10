@@ -219,11 +219,22 @@ extension View {
     func hudGlassChrome(cornerRadius: CGFloat = 34) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         if #available(macOS 26.0, *) {
+            // Smoked dark tint keeps Liquid Glass legible over dense bright
+            // terminal text in dark mode while leaving light mode bright and airy.
+            let glassTint = Color(
+                light: NSColor(white: 1.0, alpha: 0.10),
+                dark: NSColor(srgbRed: 0.10, green: 0.10, blue: 0.115, alpha: 0.72)
+            )
             self
-                .glassEffect(.regular, in: shape)
+                .glassEffect(.regular.tint(glassTint), in: shape)
+                .overlay(shape.strokeBorder(
+                    Color(light: .clear,
+                          dark: NSColor(white: 1, alpha: 0.16)),
+                    lineWidth: 1
+                ))
                 .shadow(color: Color(light: NSColor(white: 0, alpha: 0.14),
-                                     dark: NSColor(white: 0, alpha: 0.45)),
-                        radius: 26, y: 10)
+                                     dark: NSColor(white: 0, alpha: 0.60)),
+                        radius: 28, y: 12)
         } else {
             self
                 .background(
