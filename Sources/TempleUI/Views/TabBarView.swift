@@ -880,7 +880,7 @@ private struct TabChip: View {
             ZStack {
                 activeFillShape.fill(Palette.activeTabSurface)
                 activeFillShape.fill(wash)
-                activeStrokeShape.stroke(Palette.hairline, lineWidth: 1)
+                activeStrokeShape.stroke(Palette.tabStripHairline, lineWidth: 1)
             }
             .opacity(isActive && !dragged ? 1 : 0)
 

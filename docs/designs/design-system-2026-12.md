@@ -59,7 +59,8 @@ number.
 | `floatingSurface` | `.windowBackgroundColor` | `white 0.165` | Opaque floating panels (`⌘K`, `⌘N`, `⌃⇥`, `⌘/`) lifted one step above the dark page |
 | `selectionFill` | `black 8.5%` | `white 13%` | Selected rows in sidebar, `⌘K`, `⌘N`, `⌃⇥`, History |
 | `hoverFill` | `black 3%` | `white 4.5%` | Hover tint, clearly quieter than `selectionFill` |
-| `hairline` | `black 11%` | `white 13%` | 1 pt dividers, card edges, and active tab outline (colored or uncolored) |
+| `hairline` | `black 11%` | `white 13%` | 1 pt dividers and card edges |
+| `tabStripHairline` | `#DBDBDE` (opaque) | `#333336` (opaque) | 1 pt titlebar bottom divider and `AttachedTabShape` outline (opaque so overlapping concave flares never double-brighten) |
 | `quietText` | `.secondary @ 80%` | `.secondary @ 80%` | Small metadata (10.5–12 pt ages, key hints, panel footers) where `.tertiary` fails contrast |
 
 ### Curated Session Colour Marks (`TabColorMark`)

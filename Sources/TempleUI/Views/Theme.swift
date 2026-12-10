@@ -87,6 +87,15 @@ enum Palette {
         dark: NSColor(srgbRed: 0.065, green: 0.065, blue: 0.072, alpha: 1)
     )
 
+    /// Opaque hairline shared by the titlebar tab strip's bottom divider and
+    /// `AttachedTabShape`'s open-bottom outline. Using an opaque pre-blended
+    /// colour prevents translucent alpha stacking (a bright hotspot) where the
+    /// concave bottom flares meet the 1 pt horizontal divider.
+    static let tabStripHairline = Color(
+        light: NSColor(srgbRed: 0.86, green: 0.86, blue: 0.87, alpha: 1),
+        dark: NSColor(srgbRed: 0.20, green: 0.20, blue: 0.21, alpha: 1)
+    )
+
     /// Active tab surface in the titlebar: pure white (`#FFFFFF`, Adwaita Light)
     /// in light mode and `#1C1C1F` (Adwaita Dark) in dark mode so active
     /// session tabs merge seamlessly into the terminal pane below.

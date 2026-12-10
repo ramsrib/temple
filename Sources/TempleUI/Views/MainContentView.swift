@@ -32,7 +32,7 @@ struct MainContentView: View {
                         .background(
                             VStack(spacing: 0) {
                                 Palette.tabStripBackground
-                                Palette.hairline.frame(height: 1)
+                                Palette.tabStripHairline.frame(height: 1)
                             }
                             .ignoresSafeArea(edges: .top)
                         )
