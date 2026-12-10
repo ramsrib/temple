@@ -214,6 +214,47 @@ final class SettingsEditingTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: "temple.settings.theme"), "dark")
     }
 
+    /// Returning from an explicit Light/Dark override back to System must clear
+    /// any stale NSWindow/NSApp appearance immediately and resolve the real
+    /// macOS system scheme even before `applyAppearance()` runs.
+    func testSwitchingBackToSystemClearsWindowAppearanceAndResolvesSystemScheme() throws {
+        let savedAppAppearance = NSApplication.shared.appearance
+        defer { NSApplication.shared.appearance = savedAppAppearance }
+
+        let app = AppModel(surfaceFactory: FakeTerminalSurfaceFactory(),
+                           engines: [FakeEngine()],
+                           database: try TempleDB.inMemory(),
+                           settings: SettingsStore(defaults: Fixture.uniqueDefaults()))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        // Start on System to measure this Mac's actual system scheme.
+        app.settings.theme = .system
+        app.applyAppearance()
+        let systemScheme = app.resolvedScheme()
+        let opposite: ThemePreference = systemScheme == .dark ? .light : .dark
+
+        // Override to the opposite theme (e.g. Light on a dark Mac).
+        app.settings.theme = opposite
+        app.applyAppearance()
+        XCTAssertEqual(NSApplication.shared.appearance?.name, opposite.nsAppearance?.name)
+        XCTAssertEqual(window.appearance?.name, opposite.nsAppearance?.name)
+        XCTAssertEqual(app.resolvedColorScheme, opposite == .dark ? ColorScheme.dark : ColorScheme.light)
+
+        // Flip settings.theme back to .system: even BEFORE applyAppearance()
+        // clears NSApp.appearance, resolvedScheme() reads the true system theme.
+        app.settings.theme = .system
+        XCTAssertEqual(app.resolvedScheme(), systemScheme)
+        XCTAssertEqual(app.resolvedColorScheme, systemScheme == .dark ? ColorScheme.dark : ColorScheme.light)
+
+        // applyAppearance() clears both NSApp.appearance and window.appearance.
+        app.applyAppearance()
+        XCTAssertNil(NSApplication.shared.appearance)
+        XCTAssertNil(window.appearance)
+    }
+
     // MARK: Reset to default
 
     func testResetForgetsTheOverrideRatherThanWritingTheDefault() {

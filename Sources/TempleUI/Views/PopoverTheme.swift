@@ -17,18 +17,14 @@ struct PopoverTheme: ViewModifier {
 
     func body(content: Content) -> some View {
         let appearance = model.effectiveTheme.nsAppearance
-        let bordered = content
+        content
             .overlay(
                 RoundedRectangle(cornerRadius: Radius.panel, style: .continuous)
                     .strokeBorder(Palette.hairline, lineWidth: 1)
             )
             .presentationBackground(Palette.floatingSurface)
-        if let appearance {
-            bordered
-                .background(WindowAppearance(appearance: appearance))
-        } else {
-            bordered
-        }
+            .preferredColorScheme(model.resolvedColorScheme)
+            .background(WindowAppearance(appearance: appearance))
     }
 }
 

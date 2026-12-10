@@ -1563,7 +1563,11 @@ public final class AppModel: ObservableObject {
         themeObserver = DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name("AppleInterfaceThemeChangedNotification"),
             object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.applyAppearance() }
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.applyAppearance()
+                    self.objectWillChange.send()
+                }
             }
     }
 
@@ -1649,9 +1653,25 @@ public final class AppModel: ObservableObject {
         case .light: return .light
         case .dark: return .dark
         case .system:
+            // When `NSApp.appearance` still holds a previous Light/Dark
+            // override (e.g. a view re-rendering before `applyAppearance()`
+            // clears it), `NSApp.effectiveAppearance` reflects that stale
+            // override rather than macOS's actual theme — check the system
+            // default directly in that case.
+            if NSApplication.shared.appearance != nil {
+                return UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark" ? .dark : .light
+            }
             let name = NSApplication.shared.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua])
             return name == .darkAqua ? .dark : .light
         }
+    }
+
+    /// Concrete SwiftUI color scheme (`.light` or `.dark`, never `nil`).
+    /// Passing `nil` to `.preferredColorScheme` on macOS does not clear a
+    /// prior `.light`/`.dark` override on the hosting window, leaving views
+    /// stuck in the old theme until the window loses and regains focus.
+    public var resolvedColorScheme: ColorScheme {
+        resolvedScheme() == .dark ? .dark : .light
     }
 
     public func currentAppearance() -> TerminalAppearance {
@@ -1677,7 +1697,16 @@ public final class AppModel: ObservableObject {
 
     /// Push the theme to AppKit chrome + every open terminal surface.
     public func applyAppearance() {
-        NSApplication.shared.appearance = effectiveTheme.nsAppearance
+        let target = effectiveTheme.nsAppearance
+        NSApplication.shared.appearance = target
+        // Clear or update every window's explicit NSAppearance so SwiftUI's
+        // prior `.preferredColorScheme` stamp cannot stick when returning to
+        // `.system`, and trigger an immediate redraw of titlebar + split chrome.
+        for window in NSApplication.shared.windows {
+            window.appearance = target
+            window.contentView?.superview?.needsDisplay = true
+            window.viewsNeedDisplay = true
+        }
         let appearance = currentAppearance()
         for surface in openSessions.allSurfaces {
             surface.apply(appearance)

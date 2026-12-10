@@ -179,6 +179,7 @@ private struct StripOverlayBridge<Content: View>: View {
         content
             .environmentObject(model)
             .environment(\.overlayActive, model.overlayPresented)
+            .preferredColorScheme(model.resolvedColorScheme)
     }
 }
 

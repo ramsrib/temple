@@ -26,7 +26,6 @@ public struct RootView: View {
             // The project control belongs at the FAR end of the title bar, not
             // among the tabs: the tabs are the sessions inside this project, so a
             // project control sitting among them reads as one of them.
-            .preferredColorScheme(model.effectiveTheme.colorScheme)
 
             if model.commandPalettePresented {
                 paletteOverlay
@@ -45,6 +44,10 @@ public struct RootView: View {
             }
         }
         .tint(Palette.accent)              // neutral accent everywhere (no blue)
+        // Concrete resolved scheme (never `nil`): on macOS SwiftUI, passing
+        // `.preferredColorScheme(nil)` after `.light`/`.dark` leaves the window
+        // stuck on the prior override until focus leaves and returns.
+        .preferredColorScheme(model.resolvedColorScheme)
         // Dev-only: `kill -USR2 <pid>` toggles the sidebar exactly as ⌘B does
         // (WindowSnapshot installs the hook; inert without TEMPLE_SNAPSHOT_DIR).
         .onReceive(WindowSnapshot.debugPublisher(for: .templeDebugToggleSidebar)) { _ in
