@@ -455,4 +455,40 @@ final class AppLifecycleTests: XCTestCase {
 
         wait(for: [done], timeout: 2.0)
     }
+
+    /// Calling `NSApp.terminate` from inside a Swift `@MainActor` `Task`
+    /// deadlocks `.terminateLater` because AppKit spins a nested RunLoop on
+    /// the main thread while that Task holds the MainActor executor, starving
+    /// `drainAll`'s own `@MainActor` Task. Verify the DispatchWorkItem-based
+    /// Hold ⌘Q path completes even when `triggerQuit` blocks in a nested
+    /// RunLoop waiting for `replyToTermination` (mirroring `-[NSApplication _shouldTerminate]`).
+    func testHoldToQuitDoesNotDeadlockNestedRunLoopDuringDrain() {
+        let delegate = TempleAppDelegate()
+        let model = makeModel()
+        delegate.model = model
+        delegate.hasCancellableWindow = { true }
+        model.openSessions.openSession(Fixture.session("a1", project: "/p/a"))
+        model.openSessions.tabs.first?.activity = .idle
+        model.quitHoldDuration = 0.05
+
+        var replied = false
+        delegate.replyToTermination = { _ in replied = true }
+        model.triggerQuit = {
+            let reply = delegate.applicationShouldTerminate(NSApplication.shared)
+            XCTAssertEqual(reply, .terminateLater)
+            // Mirror `-[NSApplication _shouldTerminate]`: spin a nested
+            // RunLoop synchronously on the main thread until reply arrives.
+            let deadline = Date().addingTimeInterval(2.0)
+            while !replied && Date() < deadline {
+                RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+            }
+        }
+
+        model.beginHoldToQuit()
+        let deadline = Date().addingTimeInterval(2.0)
+        while !replied && Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertTrue(replied, "drainForQuit must complete while triggerQuit spins a nested RunLoop")
+    }
 }

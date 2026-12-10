@@ -1647,10 +1647,16 @@ public final class AppModel: ObservableObject {
     /// How long the "Hold ⌘Q to Quit" reminder lingers after an early tap-release.
     var quitHintDuration: TimeInterval = 0.75
     /// Quit action invoked once the ⌘Q hold completes (overridden in tests).
+    /// Must NEVER run inside a Swift `MainActor` `Task` OR a `DispatchQueue.main`
+    /// block: `NSApp.terminate` blocks synchronously in a nested CFRunLoop
+    /// waiting for `reply(toApplicationShouldTerminate:)`, which starves both
+    /// `DispatchQueue.main` and `MainActor` Tasks (including `drainAll`) and
+    /// deadlocks quit. Firing directly from a `RunLoop.main` `Timer` keeps
+    /// both executors completely free during the nested RunLoop.
     var triggerQuit: () -> Void = { NSApplication.shared.terminate(nil) }
 
-    private var quitHoldTask: Task<Void, Never>?
-    private var quitHintTask: Task<Void, Never>?
+    private var quitHoldTimer: Timer?
+    private var quitHintTimer: Timer?
 
     public var isHoldingToQuit: Bool {
         if case .holding = quitHUD { return true }
@@ -1665,46 +1671,51 @@ public final class AppModel: ObservableObject {
     /// Start the Chrome-style Hold ⌘Q countdown on initial keyDown.
     public func beginHoldToQuit() {
         guard !isQuittingHUD, !isHoldingToQuit else { return }
-        quitHintTask?.cancel()
-        quitHintTask = nil
-        quitHoldTask?.cancel()
-        let duration = quitHoldDuration
+        quitHintTimer?.invalidate()
+        quitHintTimer = nil
+        quitHoldTimer?.invalidate()
+        let duration = max(0, quitHoldDuration)
         quitHUD = .holding(startedAt: Date(), duration: duration)
-        quitHoldTask = Task { @MainActor [weak self] in
-            if duration > 0 {
-                try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
+        // Scheduled as a RunLoop.main Timer (NOT a MainActor Task or
+        // DispatchQueue.main block) so neither serial executor is occupied
+        // when `NSApp.terminate` spins its nested RunLoop waiting for drain.
+        let timer = Timer(timeInterval: duration, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.completeHoldToQuit()
             }
-            guard !Task.isCancelled else { return }
-            self?.completeHoldToQuit()
         }
+        RunLoop.main.add(timer, forMode: .common)
+        quitHoldTimer = timer
     }
 
     /// User released Q or ⌘ before the hold finished: cancel termination and
     /// leave the "Hold ⌘Q to Quit" hint briefly so an accidental tap explains itself.
     public func releaseHoldToQuit() {
         guard isHoldingToQuit else { return }
-        quitHoldTask?.cancel()
-        quitHoldTask = nil
+        quitHoldTimer?.invalidate()
+        quitHoldTimer = nil
         quitHUD = .hint
-        let hintDuration = quitHintDuration
-        quitHintTask?.cancel()
-        quitHintTask = Task { @MainActor [weak self] in
-            if hintDuration > 0 {
-                try? await Task.sleep(nanoseconds: UInt64(hintDuration * 1_000_000_000))
+        let hintDuration = max(0, quitHintDuration)
+        quitHintTimer?.invalidate()
+        let timer = Timer(timeInterval: hintDuration, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.quitHUD == .hint else { return }
+                self.quitHUD = nil
+                self.quitHintTimer = nil
             }
-            guard !Task.isCancelled, let self, self.quitHUD == .hint else { return }
-            self.quitHUD = nil
         }
+        RunLoop.main.add(timer, forMode: .common)
+        quitHintTimer = timer
     }
 
     /// Dismiss the hold/hint HUD immediately (Esc, app resignation, or before
     /// showing a modal "agent is still working" confirmation alert). Never
     /// clears an active `.quitting` drain indicator.
     public func cancelQuitHUD() {
-        quitHoldTask?.cancel()
-        quitHoldTask = nil
-        quitHintTask?.cancel()
-        quitHintTask = nil
+        quitHoldTimer?.invalidate()
+        quitHoldTimer = nil
+        quitHintTimer?.invalidate()
+        quitHintTimer = nil
         if !isQuittingHUD {
             quitHUD = nil
         }
@@ -1712,13 +1723,16 @@ public final class AppModel: ObservableObject {
 
     /// Dev-only snapshot helper (`TEMPLE_SNAPSHOT_PRESENT=quit-hold|quit-draining`).
     func setQuitHUDForSnapshot(_ state: QuitHUDState) {
-        quitHoldTask?.cancel()
-        quitHintTask?.cancel()
+        quitHoldTimer?.invalidate()
+        quitHoldTimer = nil
+        quitHintTimer?.invalidate()
+        quitHintTimer = nil
         quitHUD = state
     }
 
     private func completeHoldToQuit() {
-        quitHoldTask = nil
+        quitHoldTimer?.invalidate()
+        quitHoldTimer = nil
         guard isHoldingToQuit else { return }
         triggerQuit()
         // If termination was cancelled (e.g. alert dismissed) without entering
@@ -1733,10 +1747,10 @@ public final class AppModel: ObservableObject {
     /// the engines and their sources have stopped (or the timeout passed),
     /// so nothing of theirs is running into `exit()`.
     public func drainForQuit(completion: @escaping () -> Void) {
-        quitHoldTask?.cancel()
-        quitHoldTask = nil
-        quitHintTask?.cancel()
-        quitHintTask = nil
+        quitHoldTimer?.invalidate()
+        quitHoldTimer = nil
+        quitHintTimer?.invalidate()
+        quitHintTimer = nil
         // The command line is answered no more: what it could change is
         // being frozen for the next launch.
         controlServer?.stop()

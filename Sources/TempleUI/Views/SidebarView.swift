@@ -845,91 +845,84 @@ private struct UsageBar: View {
     }
 }
 
-/// Tactile hover pill around the AppKit footer gear button so both footer
-/// controls match in affordance.
+/// Footer settings button opening a themed popover cleanly above the gear,
+/// matching the adjacent usage card and titlebar project menu.
 private struct FooterGearButton: View {
     let model: AppModel
+    @State private var presented = false
     @State private var rawHovering = false
     @Environment(\.overlayActive) private var overlayActive
-    private var hovering: Bool { rawHovering && !overlayActive }
+    private var hovering: Bool { (rawHovering || presented) && !overlayActive }
 
     var body: some View {
-        FooterGearMenu(model: model, onMenuClosed: { rawHovering = false })
-            .frame(width: 22, height: 22)
-            .background(hovering ? Palette.hoverFill : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-            .onHover { rawHovering = $0 }
-            .help("Settings and more")
+        Button { presented.toggle() } label: {
+            Image(systemName: "gearshape")
+                .font(.system(size: 12.5))
+                .foregroundStyle(hovering ? .primary : .secondary)
+                .frame(width: 22, height: 22)
+                .background(hovering ? Palette.hoverFill : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { rawHovering = $0 }
+        .help("Settings and more")
+        .accessibilityLabel("Settings")
+        .popover(isPresented: $presented, arrowEdge: .top) {
+            VStack(alignment: .leading, spacing: 1) {
+                FooterMenuRow(title: "Settings…", symbol: "gearshape", shortcut: "⌘,") {
+                    presented = false
+                    model.openSessions.openSettings()
+                }
+                FooterMenuRow(title: "Keyboard Shortcuts", symbol: "keyboard", shortcut: "⌘/") {
+                    presented = false
+                    model.toggleShortcuts()
+                }
+                Divider().padding(.vertical, 4)
+                FooterMenuRow(title: "About Temple", symbol: "info.circle", shortcut: nil) {
+                    presented = false
+                    WorkingAppIcon.showAbout()
+                }
+            }
+            .padding(6)
+            .frame(width: 214)
+            .popoverTheme()
+        }
     }
 }
 
-/// The footer gear: an AppKit button so its menu can pop UP-and-left from the
-/// window's bottom corner (SwiftUI's Menu always drops down and happily
-/// escapes the window). Anchoring the popup on its LAST item makes NSMenu
-/// grow upward; the x offset right-aligns the menu with the gear.
-private struct FooterGearMenu: NSViewRepresentable {
-    let model: AppModel
-    let onMenuClosed: () -> Void
+private struct FooterMenuRow: View {
+    let title: String
+    let symbol: String
+    let shortcut: String?
+    let action: () -> Void
+    @State private var hovering = false
 
-    func makeNSView(context: Context) -> NSButton {
-        let button = NSButton()
-        button.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Settings")
-        button.isBordered = false
-        button.imagePosition = .imageOnly
-        button.contentTintColor = .secondaryLabelColor
-        button.target = context.coordinator
-        button.action = #selector(Coordinator.popUp(_:))
-        return button
-    }
-
-    func updateNSView(_ view: NSButton, context: Context) {
-        context.coordinator.model = model
-        context.coordinator.onMenuClosed = onMenuClosed
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator(model: model, onMenuClosed: onMenuClosed) }
-
-    @MainActor
-    final class Coordinator: NSObject, NSMenuDelegate {
-        var model: AppModel
-        var onMenuClosed: () -> Void
-
-        init(model: AppModel, onMenuClosed: @escaping () -> Void) {
-            self.model = model
-            self.onMenuClosed = onMenuClosed
-        }
-
-        @objc func popUp(_ sender: NSButton) {
-            let menu = NSMenu()
-            menu.addItem(item("Settings…", symbol: "gearshape", key: ",",
-                              #selector(openSettings)))
-            menu.addItem(item("Keyboard Shortcuts", symbol: "keyboard", key: "/",
-                              #selector(openShortcuts)))
-            menu.addItem(.separator())
-            menu.addItem(item("About Temple", symbol: "info.circle", key: "",
-                              #selector(openAbout)))
-            // Anchor the LAST item just above the gear so the menu grows
-            // upward, and shift left so its right edge meets the gear's.
-            let anchor = NSPoint(x: sender.bounds.maxX - menu.size.width,
-                                 y: sender.bounds.minY - 6)
-            menu.popUp(positioning: menu.items.last, at: anchor, in: sender)
-            // NSMenu tracking swallows mouse-exit, so reset hover on close.
-            onMenuClosed()
-        }
-
-        private func item(_ title: String, symbol: String?, key: String,
-                          _ action: Selector) -> NSMenuItem {
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
-            item.target = self
-            if let symbol {
-                item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: symbol)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 15)
+                Text(title)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 8)
+                if let shortcut {
+                    Text(shortcut)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Palette.quietText)
+                }
             }
-            return item
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(hovering ? Palette.hoverFill : Color.clear,
+                        in: RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
+            .contentShape(Rectangle())
         }
-
-        @objc private func openSettings() { model.openSessions.openSettings() }
-        @objc private func openShortcuts() { model.toggleShortcuts() }
-        @objc private func openAbout() { WorkingAppIcon.showAbout() }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
     }
 }
 

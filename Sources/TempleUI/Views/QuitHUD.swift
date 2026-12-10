@@ -6,7 +6,7 @@ struct QuitHUD: View {
     let state: AppModel.QuitHUDState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    static let width: CGFloat = 236
+    static let width: CGFloat = 216
 
     var body: some View {
         Group {
@@ -28,24 +28,25 @@ struct QuitHUD: View {
             }
         }
         .frame(width: Self.width)
-        .padding(.horizontal, 20)
-        .padding(.vertical, 16)
-        .hudGlassChrome(cornerRadius: 20)
+        .frame(minHeight: 58)
+        .padding(.horizontal, 22)
+        .padding(.vertical, 22)
+        .hudGlassChrome(cornerRadius: 24)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilityLabel)
     }
 
     private func holdContent(progress: Double, active: Bool) -> some View {
-        VStack(spacing: 11) {
+        VStack(spacing: 14) {
             HStack(spacing: 6) {
                 Text("Hold")
-                    .font(.system(size: 13.5, weight: active ? .semibold : .medium))
+                    .font(.system(size: 14.5, weight: active ? .semibold : .medium))
                     .foregroundStyle(.primary)
                 Text("⌘Q")
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
                     .foregroundStyle(.primary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2.5)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
                     .background(
                         Color.primary.opacity(0.12),
                         in: RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -55,7 +56,7 @@ struct QuitHUD: View {
                             .strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.75)
                     )
                 Text("to Quit")
-                    .font(.system(size: 13.5, weight: active ? .semibold : .medium))
+                    .font(.system(size: 14.5, weight: active ? .semibold : .medium))
                     .foregroundStyle(.primary)
             }
             GeometryReader { geo in
@@ -67,21 +68,21 @@ struct QuitHUD: View {
                         .frame(width: max(0, geo.size.width * progress))
                 }
             }
-            .frame(height: 3.5)
+            .frame(height: 4)
         }
     }
 
     private func quittingContent(detail: String) -> some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 8) {
+        VStack(spacing: 10) {
+            HStack(spacing: 9) {
                 ProgressView()
                     .controlSize(.small)
                 Text("Quitting…")
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.primary)
             }
             Text(detail)
-                .font(.system(size: 11.5).monospacedDigit())
+                .font(.system(size: 12).monospacedDigit())
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
