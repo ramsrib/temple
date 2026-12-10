@@ -404,4 +404,55 @@ final class AppLifecycleTests: XCTestCase {
         XCTAssertEqual(delegate.applicationShouldTerminate(NSApplication.shared), .terminateLater)
         XCTAssertFalse(asked)
     }
+
+    func testHoldToQuitRequiresSustainedHoldAndShowsHintOnEarlyRelease() async throws {
+        let model = makeModel()
+        model.quitHoldDuration = 0.08
+        model.quitHintDuration = 0.08
+        var quitCalls = 0
+        model.triggerQuit = { quitCalls += 1 }
+
+        // Quick tap-and-release: cancels quit, shows reminder hint, then fades out.
+        model.beginHoldToQuit()
+        XCTAssertTrue(model.isHoldingToQuit)
+        model.releaseHoldToQuit()
+        XCTAssertEqual(model.quitHUD, .hint)
+        XCTAssertEqual(quitCalls, 0)
+
+        try await Task.sleep(nanoseconds: 140_000_000)
+        XCTAssertEqual(quitCalls, 0, "an early release must never trigger quit")
+        XCTAssertNil(model.quitHUD, "the hint must clear after its dwell")
+
+        // Sustained hold: completes and triggers quit exactly once.
+        model.beginHoldToQuit()
+        XCTAssertTrue(model.isHoldingToQuit)
+        try await Task.sleep(nanoseconds: 140_000_000)
+        XCTAssertEqual(quitCalls, 1)
+        XCTAssertNil(model.quitHUD, "if termination did not start draining, hold state clears")
+    }
+
+    func testDrainForQuitPublishesQuittingHUDProgress() {
+        let delegate = TempleAppDelegate()
+        let model = makeModel()
+        delegate.model = model
+        delegate.hasCancellableWindow = { true }
+        model.openSessions.openSession(Fixture.session("a1", project: "/p/a"))
+        model.openSessions.tabs.first?.activity = .idle
+
+        let done = expectation(description: "quit drained")
+        delegate.replyToTermination = { _ in done.fulfill() }
+
+        XCTAssertEqual(delegate.applicationShouldTerminate(NSApplication.shared), .terminateLater)
+        XCTAssertTrue(model.isQuittingHUD)
+        if case .quitting(let detail) = model.quitHUD {
+            XCTAssertFalse(detail.isEmpty)
+        } else {
+            XCTFail("expected quitting HUD state during drain")
+        }
+        // Cancelling the HUD (e.g. resign active) must never drop an active drain indicator.
+        model.cancelQuitHUD()
+        XCTAssertTrue(model.isQuittingHUD)
+
+        wait(for: [done], timeout: 2.0)
+    }
 }

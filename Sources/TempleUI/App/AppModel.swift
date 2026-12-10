@@ -1630,11 +1630,113 @@ public final class AppModel: ObservableObject {
     /// Told once a quit starts draining (the working icon, ADR-057).
     var quitStarted: (() -> Void)?
 
+    /// Chrome-style "Hold ⌘Q to Quit" confirmation and live drain progress HUD.
+    public enum QuitHUDState: Equatable {
+        /// Brief reminder shown when the user taps and releases ⌘Q early.
+        case hint
+        /// User is actively holding ⌘Q; the bar fills over `duration`.
+        case holding(startedAt: Date, duration: TimeInterval)
+        /// Quit is underway and Temple is stopping agents / saving sessions.
+        case quitting(detail: String)
+    }
+
+    @Published public private(set) var quitHUD: QuitHUDState?
+
+    /// How long ⌘Q must be held before triggering termination (overridden in tests).
+    var quitHoldDuration: TimeInterval = 0.85
+    /// How long the "Hold ⌘Q to Quit" reminder lingers after an early tap-release.
+    var quitHintDuration: TimeInterval = 0.75
+    /// Quit action invoked once the ⌘Q hold completes (overridden in tests).
+    var triggerQuit: () -> Void = { NSApplication.shared.terminate(nil) }
+
+    private var quitHoldTask: Task<Void, Never>?
+    private var quitHintTask: Task<Void, Never>?
+
+    public var isHoldingToQuit: Bool {
+        if case .holding = quitHUD { return true }
+        return false
+    }
+
+    public var isQuittingHUD: Bool {
+        if case .quitting = quitHUD { return true }
+        return false
+    }
+
+    /// Start the Chrome-style Hold ⌘Q countdown on initial keyDown.
+    public func beginHoldToQuit() {
+        guard !isQuittingHUD, !isHoldingToQuit else { return }
+        quitHintTask?.cancel()
+        quitHintTask = nil
+        quitHoldTask?.cancel()
+        let duration = quitHoldDuration
+        quitHUD = .holding(startedAt: Date(), duration: duration)
+        quitHoldTask = Task { @MainActor [weak self] in
+            if duration > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
+            }
+            guard !Task.isCancelled else { return }
+            self?.completeHoldToQuit()
+        }
+    }
+
+    /// User released Q or ⌘ before the hold finished: cancel termination and
+    /// leave the "Hold ⌘Q to Quit" hint briefly so an accidental tap explains itself.
+    public func releaseHoldToQuit() {
+        guard isHoldingToQuit else { return }
+        quitHoldTask?.cancel()
+        quitHoldTask = nil
+        quitHUD = .hint
+        let hintDuration = quitHintDuration
+        quitHintTask?.cancel()
+        quitHintTask = Task { @MainActor [weak self] in
+            if hintDuration > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(hintDuration * 1_000_000_000))
+            }
+            guard !Task.isCancelled, let self, self.quitHUD == .hint else { return }
+            self.quitHUD = nil
+        }
+    }
+
+    /// Dismiss the hold/hint HUD immediately (Esc, app resignation, or before
+    /// showing a modal "agent is still working" confirmation alert). Never
+    /// clears an active `.quitting` drain indicator.
+    public func cancelQuitHUD() {
+        quitHoldTask?.cancel()
+        quitHoldTask = nil
+        quitHintTask?.cancel()
+        quitHintTask = nil
+        if !isQuittingHUD {
+            quitHUD = nil
+        }
+    }
+
+    /// Dev-only snapshot helper (`TEMPLE_SNAPSHOT_PRESENT=quit-hold|quit-draining`).
+    func setQuitHUDForSnapshot(_ state: QuitHUDState) {
+        quitHoldTask?.cancel()
+        quitHintTask?.cancel()
+        quitHUD = state
+    }
+
+    private func completeHoldToQuit() {
+        quitHoldTask = nil
+        guard isHoldingToQuit else { return }
+        triggerQuit()
+        // If termination was cancelled (e.g. alert dismissed) without entering
+        // drainForQuit, drop any lingering hold state.
+        if isHoldingToQuit {
+            quitHUD = nil
+        }
+    }
+
     /// App-quit drain (ADR-010) → returns true once all surfaces are down.
     /// `completion` (the reply to AppKit) always comes asynchronously, after
     /// the engines and their sources have stopped (or the timeout passed),
     /// so nothing of theirs is running into `exit()`.
     public func drainForQuit(completion: @escaping () -> Void) {
+        quitHoldTask?.cancel()
+        quitHoldTask = nil
+        quitHintTask?.cancel()
+        quitHintTask = nil
         // The command line is answered no more: what it could change is
         // being frozen for the next launch.
         controlServer?.stop()
@@ -1655,8 +1757,23 @@ public final class AppModel: ObservableObject {
         // section 5). The engine barrier below is unchanged; the remote
         // store's writes happen as each stop completes, so none waits on it.
         let plan = openSessions.quitDrainPlan()
+        let runningLocal = plan.graceful.filter {
+            if case .running = $0.processState { return true }
+            return false
+        }.count
+        let remoteStops = openSessions.remoteTabs.operations.stopsOutstanding
+        let initialDetail: String
+        if runningLocal > 0 {
+            initialDetail = runningLocal == 1 ? "Stopping 1 agent…" : "Stopping \(runningLocal) agents…"
+        } else if remoteStops > 0 {
+            initialDetail = "Stopping remote sessions…"
+        } else {
+            initialDetail = "Saving sessions…"
+        }
+        quitHUD = .quitting(detail: initialDetail)
         SessionRuntimeController().drainAll(graceful: plan.graceful, detach: plan.detach,
                                             remote: openSessions.remoteTabs.operations) { [self] in
+            quitHUD = .quitting(detail: "Saving sessions…")
             // Final barrier for writes queued while the processes drained.
             overlay.flushPendingTitles()
             overlay.flushPendingTouches()

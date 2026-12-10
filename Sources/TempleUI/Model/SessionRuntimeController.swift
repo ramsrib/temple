@@ -76,16 +76,13 @@ public final class SessionRuntimeController {
         for surface in running { surface.requestGracefulExit() }
         let timeout = gracefulTimeout
         Task { @MainActor in
-            if running.isEmpty {
-                // Only stops on hosts to wait for: done when they are.
-                let deadline = Date().addingTimeInterval(timeout)
-                while Date() < deadline, (remote?.stopsOutstanding ?? 0) > 0 {
-                    try? await Task.sleep(nanoseconds: 50_000_000)
-                }
-            } else {
-                // This Mac's agents get the whole window, exactly as before
-                // remote; stops on hosts run inside it.
-                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+            // Poll for early exit so quitting finishes as soon as every local
+            // agent and remote stop settles, while still giving slow or hung
+            // agents the full gracefulTimeout window before force-killing.
+            let deadline = Date().addingTimeInterval(timeout)
+            while Date() < deadline,
+                  running.contains(where: Self.isRunning) || (remote?.stopsOutstanding ?? 0) > 0 {
+                try? await Task.sleep(nanoseconds: 50_000_000)
             }
             for surface in running where Self.isRunning(surface) { surface.terminate() }
             remote?.expireStops()

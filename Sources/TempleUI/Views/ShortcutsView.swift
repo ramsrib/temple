@@ -69,7 +69,7 @@ struct ShortcutsView: View {
         .init(keys: "⌘R", action: "Refresh History's list; on Settings, check for \(Agent.allCases.map(\.displayName).formatted(.list(type: .and))) again"),
         .init(keys: "⌘/", action: "This panel"),
         .init(keys: "Esc", action: "Dismiss palette / dialogs / find bar"),
-        .init(keys: "⌘Q", action: "Quit — closing the window does the same; asks if an agent is working"),
+        .init(keys: "⌘Q", action: "Hold to quit — closing the window quits too; asks if an agent is working"),
     ]
 
     /// The tallest the card may be: the window's height less a margin. The

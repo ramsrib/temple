@@ -67,4 +67,15 @@ final class RuntimeControllerTests: XCTestCase {
         XCTAssertFalse(calledBeforeReturning, "must not complete before the caller returns")
         wait(for: [done], timeout: 1.0)
     }
+
+    func testDrainAllCompletesEarlyWhenSurfacesExitBeforeTimeout() async throws {
+        let fast = try started(.graceful)
+        let startedAt = Date()
+        let done = expectation(description: "drained early")
+        SessionRuntimeController(gracefulTimeout: 3.0).drainAll([fast]) { done.fulfill() }
+        await fulfillment(of: [done], timeout: 1.0)
+        XCTAssertLessThan(Date().timeIntervalSince(startedAt), 0.5,
+                          "must not sleep the full 3s timeout once every surface has exited")
+        XCTAssertFalse(fast.didTerminate)
+    }
 }

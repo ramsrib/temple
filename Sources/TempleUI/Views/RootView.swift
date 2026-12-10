@@ -42,7 +42,22 @@ public struct RootView: View {
             if model.shortcutsPresented {
                 shortcutsOverlay
             }
+            if let quitHUD = model.quitHUD {
+                ZStack {
+                    if model.isQuittingHUD {
+                        // Quiet click shield while Temple is draining so new
+                        // actions cannot start mid-shutdown.
+                        Color.black.opacity(0.001)
+                            .ignoresSafeArea()
+                    }
+                    QuitHUD(state: quitHUD)
+                }
+                .allowsHitTesting(model.isQuittingHUD)
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                .zIndex(20)
+            }
         }
+        .animation(.easeOut(duration: 0.14), value: model.quitHUD == nil)
         .tint(Palette.accent)              // neutral accent everywhere (no blue)
         // Concrete resolved scheme (never `nil`): on macOS SwiftUI, passing
         // `.preferredColorScheme(nil)` after `.light`/`.dark` leaves the window
@@ -92,6 +107,10 @@ public struct RootView: View {
                 case "drag-session": SessionDragProbe.run(model: model)
                 case "archived": model.showArchived()
                 case "shortcuts": if !model.shortcutsPresented { model.toggleShortcuts() }
+                case "quit-hold":
+                    model.setQuitHUDForSnapshot(.holding(startedAt: Date().addingTimeInterval(-0.5), duration: 0.85))
+                case "quit-draining":
+                    model.setQuitHUDForSnapshot(.quitting(detail: "Stopping 3 agents…"))
                 // The hold-a-key switchers, held: no ⌃ or ⌘ release arrives,
                 // so they stay up for the shot (and nothing is committed).
                 case "tab-switcher": model.advanceTabSwitcher(by: 1)
@@ -666,6 +685,9 @@ struct KeyCatcher: NSViewRepresentable {
         /// release for a key Ghostty never saw pressed is a phantom event to
         /// any client that tracks key state (kitty keyboard protocol).
         private var pendingKeyUps = Set<UInt16>()
+        /// Keycode currently held for "Hold ⌘Q to Quit" (matched on layout
+        /// character at keyDown, tracked by physical keyCode for keyUp).
+        private var heldQuitKeyCode: UInt16?
 
         func install() {
             // The closure hands back a Bool, not the event: an NSEvent is not
@@ -675,6 +697,10 @@ struct KeyCatcher: NSViewRepresentable {
                 let passThrough: Bool = MainActor.assumeIsolated {
                     guard let self, let model = self.model else { return true }
                     if event.type == .keyUp {
+                        if self.heldQuitKeyCode == event.keyCode {
+                            self.heldQuitKeyCode = nil
+                            model.releaseHoldToQuit()
+                        }
                         return self.pendingKeyUps.remove(event.keyCode) == nil
                     }
                     if self.handle(event, model) {
@@ -688,6 +714,10 @@ struct KeyCatcher: NSViewRepresentable {
             flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
                 MainActor.assumeIsolated {
                     guard let self, let model = self.model else { return }
+                    if model.isHoldingToQuit, !event.modifierFlags.contains(.command) {
+                        self.heldQuitKeyCode = nil
+                        model.releaseHoldToQuit()
+                    }
                     // Commit AFTER this release event reaches the focused
                     // surface: committing here would move focus synchronously,
                     // and the surface that saw the modifier press would never
@@ -716,6 +746,8 @@ struct KeyCatcher: NSViewRepresentable {
                 MainActor.assumeIsolated {
                     self?.model?.cancelProjectSwitcher()
                     self?.model?.cancelTabSwitcher()
+                    self?.heldQuitKeyCode = nil
+                    self?.model?.cancelQuitHUD()
                     // A parked landing's modifier release will never reach the
                     // monitor now — but the user did choose a destination.
                     self?.model?.performDeferredLandingNow()
@@ -740,6 +772,10 @@ struct KeyCatcher: NSViewRepresentable {
         /// private: tests send real key events through it.
         @MainActor
         func handle(_ event: NSEvent, _ model: AppModel) -> Bool {
+            // Once Temple is actively draining to quit, swallow keys so no new
+            // tabs, shortcuts, or duplicate ⌘Q presses race with shutdown.
+            if model.isQuittingHUD { return true }
+
             // A confirmation dialog owns the keyboard — pass everything through
             // so Return/Esc reach the alert instead of our shortcuts.
             if model.openSessions.pendingCloseTabID != nil { return false }
@@ -771,6 +807,13 @@ struct KeyCatcher: NSViewRepresentable {
             // is the plain key.
             let rawChars = event.charactersIgnoringModifiers ?? ""
             let chars = shift ? rawChars : rawChars.lowercased()
+
+            // Esc cancels an in-progress Hold ⌘Q countdown immediately.
+            if model.isHoldingToQuit, event.keyCode == 53 {
+                heldQuitKeyCode = nil
+                model.cancelQuitHUD()
+                return true
+            }
 
             // While the switcher is up it OWNS the keyboard, exactly like ⌘⇥:
             // ⌘P walks it, arrows walk it, Return lands, Esc leaves you where you
@@ -895,6 +938,15 @@ struct KeyCatcher: NSViewRepresentable {
             }
 
             switch chars {
+            case "q":
+                // Chrome-style "Hold ⌘Q to Quit": swallow both initial press
+                // and key-repeats so AppKit's menu bar Quit doesn't fire on an
+                // accidental tap.
+                if !event.isARepeat {
+                    heldQuitKeyCode = event.keyCode
+                    model.beginHoldToQuit()
+                }
+                return true
             case "T":
                 model.openSessions.reopenLastClosedTab(); return true
             case "t":

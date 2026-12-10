@@ -188,9 +188,11 @@ public final class TempleAppDelegate: NSObject, NSApplicationDelegate {
         // return to perfectly well — and killed the agent without a word.
         let working = model.openSessions.localWorkingTabs.count
         let asked = consumeCloseApproval()
-        if working > 0, !asked, hasCancellableWindow(),
-           !confirmQuit(workingCount: working, remoteHosts: model.openSessions.remoteConnectedHosts) {
-            return .terminateCancel
+        if working > 0, !asked, hasCancellableWindow() {
+            model.cancelQuitHUD()
+            if !confirmQuit(workingCount: working, remoteHosts: model.openSessions.remoteConnectedHosts) {
+                return .terminateCancel
+            }
         }
         model.drainForQuit { [self] in
             replyToTermination(true)
