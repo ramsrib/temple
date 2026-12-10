@@ -226,7 +226,11 @@ extension View {
     /// macOS 14–15.
     @ViewBuilder
     func hudGlassChrome(cornerRadius: CGFloat = 34) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        hudGlassChrome(in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
+
+    @ViewBuilder
+    func hudGlassChrome<S: InsettableShape>(in shape: S) -> some View {
         if #available(macOS 26.0, *) {
             // Smoked dark tint keeps Liquid Glass legible over dense bright
             // terminal text in dark mode while leaving light mode bright and airy.

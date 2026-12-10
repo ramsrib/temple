@@ -470,6 +470,7 @@ final class AppLifecycleTests: XCTestCase {
         model.openSessions.openSession(Fixture.session("a1", project: "/p/a"))
         model.openSessions.tabs.first?.activity = .idle
         model.quitHoldDuration = 0.05
+        model.quitKeyReleaseTimeout = 0.05
 
         var replied = false
         delegate.replyToTermination = { _ in replied = true }
@@ -490,5 +491,31 @@ final class AppLifecycleTests: XCTestCase {
             RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
         }
         XCTAssertTrue(replied, "drainForQuit must complete while triggerQuit spins a nested RunLoop")
+    }
+
+    /// Exiting while ⌘Q is still physically held leaks ⌘Q key-repeats into the
+    /// app behind Temple; `drainForQuit` waits for release (bounded by timeout).
+    func testDrainForQuitWaitsForHeldQuitKeyReleaseBeforeReplying() async throws {
+        let model = makeModel()
+        model.quitHoldDuration = 10
+        model.quitKeyReleaseTimeout = 2.0
+        model.beginHoldToQuit()
+        XCTAssertTrue(model.quitKeyPhysicallyHeld)
+
+        var completed = false
+        model.drainForQuit { completed = true }
+
+        // Drain settles, then pauses showing "Release ⌘Q" while key is held.
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertFalse(completed, "must wait while ⌘Q is still physically held")
+        XCTAssertEqual(model.quitHUD, .quitting(detail: "Release ⌘Q"))
+
+        // Releasing ⌘Q unblocks termination immediately.
+        model.releaseHoldToQuit()
+        let deadline = Date().addingTimeInterval(1.0)
+        while !completed && Date() < deadline {
+            try await Task.sleep(nanoseconds: 15_000_000)
+        }
+        XCTAssertTrue(completed, "releasing ⌘Q must complete quit promptly")
     }
 }

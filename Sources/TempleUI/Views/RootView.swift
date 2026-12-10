@@ -714,7 +714,8 @@ struct KeyCatcher: NSViewRepresentable {
             flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
                 MainActor.assumeIsolated {
                     guard let self, let model = self.model else { return }
-                    if model.isHoldingToQuit, !event.modifierFlags.contains(.command) {
+                    if (model.isHoldingToQuit || model.quitKeyPhysicallyHeld),
+                       !event.modifierFlags.contains(.command) {
                         self.heldQuitKeyCode = nil
                         model.releaseHoldToQuit()
                     }

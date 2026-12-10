@@ -1646,6 +1646,13 @@ public final class AppModel: ObservableObject {
     var quitHoldDuration: TimeInterval = 0.85
     /// How long the "Hold ⌘Q to Quit" reminder lingers after an early tap-release.
     var quitHintDuration: TimeInterval = 0.75
+    /// Upper bound on waiting for a still-held ⌘Q key to be released after
+    /// drain finishes (prevents stray ⌘Q repeats from quitting the app behind
+    /// Temple while ensuring a missed key-up can never stall quit).
+    var quitKeyReleaseTimeout: TimeInterval = 1.5
+    /// True while the user is still physically holding ⌘Q from a Hold-to-Quit
+    /// gesture, including across the transition into `.quitting`.
+    public private(set) var quitKeyPhysicallyHeld = false
     /// Quit action invoked once the ⌘Q hold completes (overridden in tests).
     /// Must NEVER run inside a Swift `MainActor` `Task` OR a `DispatchQueue.main`
     /// block: `NSApp.terminate` blocks synchronously in a nested CFRunLoop
@@ -1671,6 +1678,7 @@ public final class AppModel: ObservableObject {
     /// Start the Chrome-style Hold ⌘Q countdown on initial keyDown.
     public func beginHoldToQuit() {
         guard !isQuittingHUD, !isHoldingToQuit else { return }
+        quitKeyPhysicallyHeld = true
         quitHintTimer?.invalidate()
         quitHintTimer = nil
         quitHoldTimer?.invalidate()
@@ -1688,9 +1696,11 @@ public final class AppModel: ObservableObject {
         quitHoldTimer = timer
     }
 
-    /// User released Q or ⌘ before the hold finished: cancel termination and
-    /// leave the "Hold ⌘Q to Quit" hint briefly so an accidental tap explains itself.
+    /// User released Q or ⌘: clear the physical-hold flag (unblocking exit if
+    /// drain already finished), and if still in the countdown, cancel
+    /// termination and leave the "Hold ⌘Q to Quit" hint briefly.
     public func releaseHoldToQuit() {
+        quitKeyPhysicallyHeld = false
         guard isHoldingToQuit else { return }
         quitHoldTimer?.invalidate()
         quitHoldTimer = nil
@@ -1712,6 +1722,7 @@ public final class AppModel: ObservableObject {
     /// showing a modal "agent is still working" confirmation alert). Never
     /// clears an active `.quitting` drain indicator.
     public func cancelQuitHUD() {
+        quitKeyPhysicallyHeld = false
         quitHoldTimer?.invalidate()
         quitHoldTimer = nil
         quitHintTimer?.invalidate()
@@ -1809,6 +1820,16 @@ public final class AppModel: ObservableObject {
                 }
                 // Nothing from the stopped engines is written after this.
                 self.overlay.applyFacts([:])
+                // If the user is still physically holding ⌘Q from Hold-to-Quit,
+                // wait briefly for them to lift ⌘ or Q before exiting so macOS
+                // does not deliver ⌘Q key-repeats to the app behind Temple.
+                if self.quitKeyPhysicallyHeld {
+                    self.quitHUD = .quitting(detail: "Release ⌘Q")
+                    let releaseDeadline = Date().addingTimeInterval(self.quitKeyReleaseTimeout)
+                    while self.quitKeyPhysicallyHeld && Date() < releaseDeadline {
+                        try? await Task.sleep(nanoseconds: 25_000_000)
+                    }
+                }
                 completion()
             }
         }
