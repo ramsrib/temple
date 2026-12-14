@@ -118,6 +118,13 @@ final class FakeTerminalSurface: TerminalSurface {
     func simulateSearchTotal(_ total: Int?) { delegate?.surface(self, didUpdateSearchTotal: total) }
     func simulateSearchSelected(_ selected: Int?) { delegate?.surface(self, didUpdateSearchSelected: selected) }
 
+    var visibleLines: [String] = []
+
+    func readVisibleText(maxLines: Int) -> [String] {
+        guard maxLines > 0 else { return [] }
+        return Array(visibleLines.suffix(maxLines))
+    }
+
     private func exitNow(status: Int32) {
         guard case .running = processState else { return }
         processState = .exited(status: status)

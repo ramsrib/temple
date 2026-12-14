@@ -45,6 +45,7 @@ public struct ControlRequest: Codable, Equatable, Sendable {
         case sessionsNew = "sessions.new"
         case sessionsOpen = "sessions.open"
         case sessionsClose = "sessions.close"
+        case sessionsContext = "sessions.context"
     }
 
     public var version: Int
@@ -59,9 +60,11 @@ public struct ControlRequest: Codable, Equatable, Sendable {
     public var cli: Agent?
     public var term: String?
     public var force: Bool?
+    /// Maximum viewport lines to return (`sessions.context`).
+    public var maxLines: Int?
 
     public init(_ command: Command, id: String? = nil, host: String? = nil, directory: String? = nil, cli: Agent? = nil,
-                term: String? = nil, force: Bool? = nil) {
+                term: String? = nil, force: Bool? = nil, maxLines: Int? = nil) {
         self.version = ControlProtocol.version
         self.command = command
         self.id = id
@@ -70,6 +73,12 @@ public struct ControlRequest: Codable, Equatable, Sendable {
         self.cli = cli
         self.term = term
         self.force = force
+        self.maxLines = maxLines
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case version, command, id, host, directory, cli, term, force
+        case maxLines = "max_lines"
     }
 }
 
@@ -208,6 +217,48 @@ public struct ControlError: Codable, Equatable, Sendable, Error {
     }
 }
 
+/// Focused tab snapshot returned by `sessions.context` for external helpers
+/// (such as local dictation repair) — works on both local and remote SSH tabs.
+/// Uses a dedicated snake_case session payload so every wire key is snake_case.
+public struct ControlSessionContext: Codable, Equatable, Sendable {
+    public struct Session: Codable, Equatable, Sendable {
+        public var id: String?
+        public var host: String
+        public var cli: Agent
+        public var project: String
+        public var title: String
+        public var state: ControlSession.State
+        public var focused: Bool
+
+        public init(id: String?, host: String = "", cli: Agent, project: String, title: String,
+                    state: ControlSession.State, focused: Bool) {
+            self.id = id; self.host = host; self.cli = cli; self.project = project
+            self.title = title; self.state = state; self.focused = focused
+        }
+
+        public init(_ session: ControlSession) {
+            self.init(id: session.id, host: session.host, cli: session.cli, project: session.project,
+                      title: session.title, state: session.state, focused: session.focused)
+        }
+    }
+
+    public var session: Session
+    public var screenLines: [String]
+    public var transcript: String?
+
+    public init(session: Session, screenLines: [String], transcript: String? = nil) {
+        self.session = session
+        self.screenLines = screenLines
+        self.transcript = transcript
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case session
+        case screenLines = "screen_lines"
+        case transcript
+    }
+}
+
 public struct ControlResponse: Codable, Equatable, Sendable {
     /// The protocol the answer is in; a client checks it before reading on.
     public var version: Int
@@ -216,12 +267,14 @@ public struct ControlResponse: Codable, Equatable, Sendable {
     public var projects: [ControlProject]?
     public var session: ControlSession?
     public var project: ControlProject?
+    public var context: ControlSessionContext?
 
     public init(error: ControlError? = nil, sessions: [ControlSession]? = nil, projects: [ControlProject]? = nil,
-                session: ControlSession? = nil, project: ControlProject? = nil) {
+                session: ControlSession? = nil, project: ControlProject? = nil,
+                context: ControlSessionContext? = nil) {
         self.version = ControlProtocol.version
         self.error = error; self.sessions = sessions; self.projects = projects
-        self.session = session; self.project = project
+        self.session = session; self.project = project; self.context = context
     }
 
     public static func failure(_ code: ControlError.Code, _ message: String) -> ControlResponse {

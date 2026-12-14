@@ -108,6 +108,8 @@ public protocol TerminalSurface: AnyObject {
     func navigateSearch(_ direction: TerminalSearchDirection)
     /// Tear the search down (highlights and count go with it).
     func endSearch()
+    /// Read up to `maxLines` recent non-empty lines from the visible viewport.
+    func readVisibleText(maxLines: Int) -> [String]
 }
 
 /// What a drop or a paste hands over.
@@ -130,6 +132,7 @@ public extension TerminalSurface {
     func search(_ needle: String) {}
     func navigateSearch(_ direction: TerminalSearchDirection) {}
     func endSearch() {}
+    func readVisibleText(maxLines: Int) -> [String] { [] }
 }
 
 @MainActor

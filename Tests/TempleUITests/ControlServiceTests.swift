@@ -542,6 +542,48 @@ final class ControlServiceTests: XCTestCase {
         XCTAssertNil(app.controlServer, "a model on an in-memory database opens no socket")
     }
 
+    func testSessionsContextReturnsFocusedViewportLines() async throws {
+        let app = model(try TempleDB.inMemory())
+        let empty = await ask(app, ControlRequest(.sessionsContext))
+        XCTAssertEqual(empty.error?.code, .notFound)
+
+        let tab = app.openSessions.newSession(agent: .claude, project: Fixture.key("/p/abra"))
+        let surface = try XCTUnwrap(tab.surface as? FakeTerminalSurface)
+        surface.visibleLines = ["line 1", "line 2", "running oxlint on core.py", "prompt> "]
+
+        let req = ControlRequest(.sessionsContext, maxLines: 2)
+        let reqObj = try JSONSerialization.jsonObject(with: JSONEncoder().encode(req)) as? [String: Any]
+        XCTAssertEqual(reqObj?["max_lines"] as? Int, 2)
+        XCTAssertNil(reqObj?["maxLines"])
+
+        let answer = await ask(app, req)
+        let ctx = try XCTUnwrap(answer.context)
+        XCTAssertEqual(ctx.session.id, tab.sessionID)
+        XCTAssertEqual(ctx.session.project, "/p/abra")
+        XCTAssertEqual(ctx.screenLines, ["running oxlint on core.py", "prompt> "])
+        XCTAssertNil(ctx.transcript)
+
+        // Exact snake_case keys on wire response
+        let respObj = try JSONSerialization.jsonObject(with: JSONEncoder().encode(answer)) as? [String: Any]
+        let ctxObj = try XCTUnwrap(respObj?["context"] as? [String: Any])
+        XCTAssertEqual(Set(ctxObj.keys), ["session", "screen_lines"])
+        let sessObj = try XCTUnwrap(ctxObj["session"] as? [String: Any])
+        XCTAssertEqual(Set(sessObj.keys), ["id", "host", "cli", "project", "title", "state", "focused"])
+
+        // max_lines == 0 honors zero lines; negative fails with .invalid
+        let zero = await ask(app, ControlRequest(.sessionsContext, maxLines: 0))
+        XCTAssertEqual(zero.context?.screenLines, [])
+        let neg = await ask(app, ControlRequest(.sessionsContext, maxLines: -5))
+        XCTAssertEqual(neg.error?.code, .invalid)
+
+        // Oversized viewport stays well under the 1 MiB socket limit
+        surface.visibleLines = (0..<50).map { "line-\($0)-" + String(repeating: "あ", count: 2000) }
+        let bounded = await ask(app, ControlRequest(.sessionsContext, maxLines: 50))
+        let encodedSize = try JSONEncoder().encode(bounded).count
+        XCTAssertLessThan(encodedSize, 128 * 1024)
+        XCTAssertFalse(try XCTUnwrap(bounded.context?.screenLines).isEmpty)
+    }
+
     private func settle(_ condition: () throws -> Bool) async rethrows {
         let deadline = Date().addingTimeInterval(3)
         while try !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }

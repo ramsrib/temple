@@ -172,6 +172,28 @@ public final class GhosttyTerminalSurface: TerminalSurface {
         ghosttyView.performBindingAction("end_search")
     }
 
+    public func readVisibleText(maxLines: Int) -> [String] {
+        guard maxLines > 0, let surface = ghosttyView.surface else { return [] }
+        let selection = ghostty_selection_s(
+            top_left: ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_TOP_LEFT, x: 0, y: 0),
+            bottom_right: ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_BOTTOM_RIGHT, x: 0, y: 0),
+            rectangle: true
+        )
+        var out = ghostty_text_s()
+        guard ghostty_surface_read_text(surface, selection, &out) else { return [] }
+        defer { ghostty_surface_free_text(surface, &out) }
+        guard let ptr = out.text, out.text_len > 0 else { return [] }
+        let bytes = UnsafeBufferPointer(
+            start: UnsafeRawPointer(ptr).assumingMemoryBound(to: UInt8.self),
+            count: Int(out.text_len)
+        )
+        let raw = String(decoding: bytes, as: UTF8.self)
+        let nonEmpty = raw.split(whereSeparator: \.isNewline)
+            .map(String.init)
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return Array(nonEmpty.suffix(maxLines))
+    }
+
     /// Build a shell command line from argv, quoting each element so paths with
     /// spaces and other metacharacters survive libghostty's shell parsing.
     nonisolated static func shellCommand(from argv: [String]) -> String? {

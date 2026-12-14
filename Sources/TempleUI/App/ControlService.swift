@@ -121,6 +121,12 @@ extension AppModel {
             // An idle agent on a host is stopped now, as ⌘W stops it.
             openSessions.closeTab(tab.id)
             return ControlResponse(session: closed)
+        case .sessionsContext:
+            if let requested = request.maxLines, requested < 0 {
+                return .failure(.invalid, "max_lines must be non-negative.")
+            }
+            let limit = min(request.maxLines ?? 25, 100)
+            return await controlFocusedContext(maxLines: limit)
         }
     }
 
@@ -149,6 +155,70 @@ extension AppModel {
     private func openProjectKey(for directory: String) -> ProjectKey? {
         openSessions.openProjectKeys.first { $0.path == directory }
             ?? openSessions.openProjectKeys.first { ControlPaths.sameFolder($0.path, directory) }
+    }
+
+    /// Maximum encoded UTF-8 payload budget for `screen_lines` in `sessions.context`
+    /// so dense Unicode viewports stay well under `ControlProtocol.maxMessageBytes` (1 MiB).
+    nonisolated private static let maxContextScreenBytes = 64 * 1024
+
+    private static func boundScreenLines(_ lines: [String], budget: Int = maxContextScreenBytes) -> [String] {
+        guard budget > 0, !lines.isEmpty else { return [] }
+        var kept: [String] = []
+        var used = 0
+        for line in lines.reversed() {
+            // Measure JSON-encoded length (includes quotes + escaping overhead).
+            let encoded = (try? JSONEncoder().encode(line).count) ?? (line.utf8.count * 6 + 2)
+            if used + encoded + 1 <= budget {
+                kept.append(line)
+                used += encoded + 1
+            } else if kept.isEmpty {
+                // Keep a truncated prefix of the newest line if even one line exceeds budget.
+                let sliceBudget = max(budget / 6, 1)
+                let trimmed = String(decoding: line.utf8.prefix(sliceBudget), as: UTF8.self)
+                if !trimmed.isEmpty { kept.append(trimmed) }
+                break
+            } else {
+                break
+            }
+        }
+        return kept.reversed()
+    }
+
+    private func controlFocusedContext(maxLines: Int) async -> ControlResponse {
+        guard let tab = openSessions.activeTab, tab.kind == .session else {
+            return .failure(.notFound, "No active session tab.")
+        }
+        let session = ControlSessionContext.Session(controlSession(tab))
+        let rawLines = maxLines > 0 ? (tab.surface?.readVisibleText(maxLines: maxLines) ?? []) : []
+        let lines = Self.boundScreenLines(rawLines)
+
+        var transcriptPath: String?
+        if let key = tab.sessionKey, key.host.isLocal,
+           let source = hostRegistry.entry(for: key.host)?.source {
+            let row = controlRow(key)
+            let storedHint = row?.state.transcriptPath.map { TranscriptLocator(host: key.host, path: $0) }
+            if let candidate = row?.transcript ?? tab.transcriptHint ?? storedHint,
+               candidate.host.isLocal {
+                let agent = tab.agent
+                var verified: String?
+                var reading = true
+                let read = Task {
+                    defer { reading = false }
+                    guard let check = try? await source.read(candidate, agent: agent, expecting: key.id, facts: false),
+                          check.identity == .verified, !Task.isCancelled else { return }
+                    verified = candidate.path
+                }
+                defer { read.cancel() }
+                let deadline = ContinuousClock.now + .milliseconds(150)
+                while reading && ContinuousClock.now < deadline {
+                    do { try await Task.sleep(for: .milliseconds(10)) } catch { break }
+                }
+                transcriptPath = verified
+            }
+        }
+        return ControlResponse(context: ControlSessionContext(
+            session: session, screenLines: lines, transcript: transcriptPath
+        ))
     }
 
     /// Process facts only: whether the tab's process was launched, runs or
