@@ -235,4 +235,13 @@ final class KeyBindingTests: XCTestCase {
         model.flagsChangedForDeferredLanding([])
         XCTAssertEqual(model.openSessions.activeProjectKey, here)
     }
+
+    /// An Arabic layout's number row: ٤ moves the highlight as 4 does.
+    func testArabicIndicDigitMovesTheSwitcherHighlight() {
+        for name in ["a", "b", "c", "d", "e", "f"] { openTabs([name + "1"], in: "/p/" + name) }
+        model.heldModifiers = { .command }
+        XCTAssertTrue(catcher.handle(key("p", .command, keyCode: 35), model))
+        XCTAssertTrue(catcher.handle(key("\u{0664}", .command, keyCode: 21), model))
+        XCTAssertEqual(model.projectSwitcherKeySelection, model.switchableProjectKeys[4])
+    }
 }

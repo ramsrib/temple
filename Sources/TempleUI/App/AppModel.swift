@@ -2943,7 +2943,7 @@ public final class AppModel: ObservableObject {
     /// more besides the one you are in: the switcher opens on tile 1, and
     /// tile 2 is one more tap of P, so in a shorter row a digit is never
     /// quicker than P and is only noise (owner, 2026-12-14). The digits
-    /// work either way.
+    /// work either way, and when drawn they are there from the first frame.
     public var projectSwitcherShowsDigits: Bool { switchableProjectKeys.count >= 4 }
 
     /// A digit pressed while the switcher is up moves the highlight to the

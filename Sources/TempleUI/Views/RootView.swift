@@ -687,8 +687,8 @@ struct KeyCatcher: NSViewRepresentable {
         /// Keycode currently held for "Hold ⌘Q to Quit" (matched on layout
         /// character at keyDown, tracked by physical keyCode for keyUp).
         private var heldQuitKeyCode: UInt16?
-        /// The key whose press closed the ⌘P switcher, until its keyUp.
-        private var switcherClosingKeyCode: UInt16?
+        /// The last key the ⌘P switcher took, until its keyUp.
+        private var switcherKeyCode: UInt16?
 
         func install() {
             // The closure hands back a Bool, not the event: an NSEvent is not
@@ -702,19 +702,24 @@ struct KeyCatcher: NSViewRepresentable {
                             self.heldQuitKeyCode = nil
                             model.releaseHoldToQuit()
                         }
-                        if self.switcherClosingKeyCode == event.keyCode { self.switcherClosingKeyCode = nil }
+                        if self.switcherKeyCode == event.keyCode { self.switcherKeyCode = nil }
                         return self.pendingKeyUps.remove(event.keyCode) == nil
                     }
-                    // The key that closed the ⌘P switcher keeps its repeats
-                    // until it comes up: a digit that landed a menu-opened
-                    // switcher would otherwise type itself into the terminal
-                    // it landed on. Only that key: Temple's own held keys
-                    // (↓ in the sidebar, P in the switcher) repeat on purpose.
-                    if event.isARepeat, event.keyCode == self.switcherClosingKeyCode { return false }
+                    // A key the ⌘P switcher took keeps its repeats until it
+                    // comes up, however the switcher then closed (a digit
+                    // that landed it, or ⌘ let go while P or a digit is
+                    // still down): they would otherwise type into the
+                    // terminal it landed on. While the switcher is up its
+                    // repeats still reach it (held P walks). A fresh press of
+                    // that key forgets it, in case its keyUp never came.
+                    if event.keyCode == self.switcherKeyCode, !model.projectSwitcherPresented {
+                        if event.isARepeat { return false }
+                        self.switcherKeyCode = nil
+                    }
                     let switcherWasUp = model.projectSwitcherPresented
                     if self.handle(event, model) {
                         self.pendingKeyUps.insert(event.keyCode)
-                        if switcherWasUp, !model.projectSwitcherPresented { self.switcherClosingKeyCode = event.keyCode }
+                        if switcherWasUp { self.switcherKeyCode = event.keyCode }
                         return false
                     }
                     return true
@@ -758,7 +763,7 @@ struct KeyCatcher: NSViewRepresentable {
                     self?.model?.cancelProjectSwitcher()
                     self?.model?.cancelTabSwitcher()
                     self?.heldQuitKeyCode = nil
-                    self?.switcherClosingKeyCode = nil
+                    self?.switcherKeyCode = nil
                     self?.model?.cancelQuitHUD()
                     // A parked landing's modifier release will never reach the
                     // monitor now — but the user did choose a destination.
@@ -836,7 +841,9 @@ struct KeyCatcher: NSViewRepresentable {
             // from the menu, ⌘ up); ⌥ and ⌃ are refused, since ⌥ makes a digit
             // into another character on some layouts.
             if model.projectSwitcherPresented {
-                if !option, !ctrl, chars.count == 1, let n = Int(chars), (0...9).contains(n) {
+                // `wholeNumberValue`, not `Int(_:)`: an Arabic or Persian
+                // layout's number row types ٤ or ۴.
+                if !option, !ctrl, chars.count == 1, let n = chars.first?.wholeNumberValue, (0...9).contains(n) {
                     model.selectProjectSwitcher(number: n)
                     return true
                 }

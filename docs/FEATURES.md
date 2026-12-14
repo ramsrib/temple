@@ -286,9 +286,8 @@ The sidebar and tab bar form a two-part navigation model:
   the tiles it shows and moves one tile a tap past them (ADR-053).
   With ⌘ still held, a digit moves the highlight straight to a tile:
   1–9 are the nine tiles after the project you are in, drawn on each
-  folder's face once the switcher has been open half a second (a quick
-  bounce never shows them, nor a row of fewer than four tiles, where `P`
-  is as quick); releasing `⌘` lands, as after `P`. A tenth tile on has
+  folder's face, except in a row of fewer than four tiles, where `P` is
+  as quick; releasing `⌘` lands, as after `P`. A tenth tile on has
   no digit. `Esc` or a click outside cancels. **Known limit (2026-12-14):**
   on the owner's Mac `Esc` pressed with `⌘` still held never reaches
   Temple (logged: the key handler sees plain `Esc`, never `⌘Esc`), most

@@ -52,16 +52,13 @@ struct ProjectSwitcherHUD: View {
     /// with each opening, since the panel is built anew.
     @State private var firstVisible = 0
 
-    /// Whether the digits are showing. A quick ⌘P bounce never shows them;
-    /// holding the switcher open past `digitDelay` (looking for a project)
-    /// fades them in. A digit works either way.
-    @State private var digitsShown = false
-    static let digitDelay: Duration = .milliseconds(500)
-
     var body: some View {
         let anyRemote = self.anyRemote
         let projects = self.projects
-        let numbered = model.projectSwitcherNumbered
+        // Drawn from the first frame: fading them in after a pause changed
+        // the panel just as you read it, and hid them only on a quick
+        // bounce, when you are not looking (owner, 2026-12-14).
+        let numbered = model.projectSwitcherShowsDigits ? model.projectSwitcherNumbered : []
         let rowWidth = CGFloat(projects.count) * Self.tileWidth
             + CGFloat(max(projects.count - 1, 0)) * Self.tileSpacing
         let visibleWidth = Self.visibleWidth(row: rowWidth, room: maxWidth - 2 * Self.padding)
@@ -70,8 +67,7 @@ struct ProjectSwitcherHUD: View {
                 HStack(spacing: Self.tileSpacing) {
                     ForEach(projects, id: \.self) { path in
                         tile(path, selected: path == model.projectSwitcherKeySelection, hostLine: anyRemote,
-                             number: numbered.firstIndex(of: path).flatMap { $0 == 0 ? nil : $0 },
-                             digitsShown: digitsShown && model.projectSwitcherShowsDigits)
+                             number: numbered.firstIndex(of: path).flatMap { $0 == 0 ? nil : $0 })
                             .id(path)
                     }
                 }
@@ -107,10 +103,6 @@ struct ProjectSwitcherHUD: View {
         }
         .hudGlassChrome(cornerRadius: 36)
         .fixedSize()
-        .task {
-            try? await Task.sleep(for: Self.digitDelay)
-            withAnimation(.easeOut(duration: 0.18)) { digitsShown = true }
-        }
     }
 
     /// The whole row when it fits. When it doesn't, a width that cuts the
@@ -174,7 +166,7 @@ struct ProjectSwitcherHUD: View {
         "\(tabs) tab\(tabs == 1 ? "" : "s") open"
     }
 
-    private func tile(_ path: ProjectKey, selected: Bool, hostLine: Bool, number: Int?, digitsShown: Bool) -> some View {
+    private func tile(_ path: ProjectKey, selected: Bool, hostLine: Bool, number: Int?) -> some View {
         let tabs = model.openSessions.tabs.filter { $0.kind == .session && $0.projectKey == path }
         let isCurrent = path == current
 
@@ -232,7 +224,6 @@ struct ProjectSwitcherHUD: View {
                                 .foregroundStyle(iconColor)
                                 // The folder's face sits below its tab.
                                 .offset(y: 3)
-                                .opacity(digitsShown ? 1 : 0)
                                 .accessibilityHidden(true)
                         }
                     }
