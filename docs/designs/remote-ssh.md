@@ -683,8 +683,8 @@ natural:
   `set -g mode-keys emacs` keeps that binding live: tmux takes the vi table
   when the host's `VISUAL` or `EDITOR` names a vi, and a typed key then
   moved the cursor instead.
-  Said in the Shortcuts card: "In a session on a host, scrolling up shows
-  history; the first key you type returns to the prompt."
+  Not explained anywhere in the app: the Shortcuts card lists shortcuts
+  only, no notes (owner, 2026-12-13).
 - Drag-select is tmux's: the release copies to tmux's buffer and, with
   `set-clipboard on` and libghostty's `clipboard-write = allow` for remote
   tabs, to the Mac clipboard through OSC 52. ⇧-drag selects in Temple's own
@@ -1455,7 +1455,7 @@ Deleting the feature, should the experiment end:
   the registry has one entry, the exec seam ran nothing, no ssh config is
   read until the Hosts card is shown, no remote store file is created or
   attached, and no remote UI input exists (no ⌘N or launcher host rows, no
-  shortcuts note, no sidebar notice); local close, quit and title behaviour
+  sidebar notice); local close, quit and title behaviour
   equal v0.5.2's (`RemoteHostsTests`, `NotificationStateTests`,
   `ControlServiceTests`). `Scripts/check-remote-code.sh` runs `strings` on
   the `.app` binary for a remote-only marker (the host list's key) and

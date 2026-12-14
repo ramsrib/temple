@@ -52,9 +52,16 @@ struct ProjectSwitcherHUD: View {
     /// with each opening, since the panel is built anew.
     @State private var firstVisible = 0
 
+    /// Whether the digits are showing. A quick ⌘P bounce never shows them;
+    /// holding the switcher open past `digitDelay` (looking for a project)
+    /// fades them in. A digit works either way.
+    @State private var digitsShown = false
+    static let digitDelay: Duration = .milliseconds(500)
+
     var body: some View {
         let anyRemote = self.anyRemote
         let projects = self.projects
+        let numbered = model.projectSwitcherNumbered
         let rowWidth = CGFloat(projects.count) * Self.tileWidth
             + CGFloat(max(projects.count - 1, 0)) * Self.tileSpacing
         let visibleWidth = Self.visibleWidth(row: rowWidth, room: maxWidth - 2 * Self.padding)
@@ -62,7 +69,9 @@ struct ProjectSwitcherHUD: View {
             ScrollView(.horizontal) {
                 HStack(spacing: Self.tileSpacing) {
                     ForEach(projects, id: \.self) { path in
-                        tile(path, selected: path == model.projectSwitcherKeySelection, hostLine: anyRemote)
+                        tile(path, selected: path == model.projectSwitcherKeySelection, hostLine: anyRemote,
+                             number: numbered.firstIndex(of: path).flatMap { $0 == 0 ? nil : $0 },
+                             digitsShown: digitsShown && model.projectSwitcherShowsDigits)
                             .id(path)
                     }
                 }
@@ -98,6 +107,10 @@ struct ProjectSwitcherHUD: View {
         }
         .hudGlassChrome(cornerRadius: 36)
         .fixedSize()
+        .task {
+            try? await Task.sleep(for: Self.digitDelay)
+            withAnimation(.easeOut(duration: 0.18)) { digitsShown = true }
+        }
     }
 
     /// The whole row when it fits. When it doesn't, a width that cuts the
@@ -161,7 +174,7 @@ struct ProjectSwitcherHUD: View {
         "\(tabs) tab\(tabs == 1 ? "" : "s") open"
     }
 
-    private func tile(_ path: ProjectKey, selected: Bool, hostLine: Bool) -> some View {
+    private func tile(_ path: ProjectKey, selected: Bool, hostLine: Bool, number: Int?, digitsShown: Bool) -> some View {
         let tabs = model.openSessions.tabs.filter { $0.kind == .session && $0.projectKey == path }
         let isCurrent = path == current
 
@@ -207,6 +220,22 @@ struct ProjectSwitcherHUD: View {
                     // Close to the glyph's own height: a taller frame left a
                     // gap under the icon over twice the text's line gaps.
                     .frame(width: 64, height: 42)
+                    // The digit that moves the highlight here (⌘P, then the
+                    // number, ⌘ still held), on the folder's face in the
+                    // folder's own colour: part of the icon, not a label
+                    // added to the tile. A corner digit read as noise on
+                    // every switch (owner, 2026-12-13).
+                    .overlay {
+                        if let number {
+                            Text(verbatim: "\(number)")
+                                .font(.system(size: 14, weight: selected ? .semibold : .medium, design: .rounded))
+                                .foregroundStyle(iconColor)
+                                // The folder's face sits below its tab.
+                                .offset(y: 3)
+                                .opacity(digitsShown ? 1 : 0)
+                                .accessibilityHidden(true)
+                        }
+                    }
                 // An agent working (or waiting on you) in a project you are NOT
                 // looking at is the whole reason to glance at this list.
                 ProjectActivityDot(tabs: tabs, size: 9)

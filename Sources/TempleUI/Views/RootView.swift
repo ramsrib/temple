@@ -356,8 +356,7 @@ public struct RootView: View {
                         ShortcutsView(defaultAgent: model.settings.defaultAgent,
                                       otherAgent: model.alternateAgent,
                                       projectAgents: model.commandAgents,
-                                      maxHeight: max(200, geo.size.height - 2 * ShortcutsView.windowMargin),
-                                      remoteNote: model.remoteHosts.hasHosts)
+                                      maxHeight: max(200, geo.size.height - 2 * ShortcutsView.windowMargin))
                     }
                     .fixedSize()
                     .padding(.leading, PaneLayout.cardLeading(windowWidth: geo.size.width,
@@ -688,6 +687,8 @@ struct KeyCatcher: NSViewRepresentable {
         /// Keycode currently held for "Hold ⌘Q to Quit" (matched on layout
         /// character at keyDown, tracked by physical keyCode for keyUp).
         private var heldQuitKeyCode: UInt16?
+        /// The key whose press closed the ⌘P switcher, until its keyUp.
+        private var switcherClosingKeyCode: UInt16?
 
         func install() {
             // The closure hands back a Bool, not the event: an NSEvent is not
@@ -701,10 +702,19 @@ struct KeyCatcher: NSViewRepresentable {
                             self.heldQuitKeyCode = nil
                             model.releaseHoldToQuit()
                         }
+                        if self.switcherClosingKeyCode == event.keyCode { self.switcherClosingKeyCode = nil }
                         return self.pendingKeyUps.remove(event.keyCode) == nil
                     }
+                    // The key that closed the ⌘P switcher keeps its repeats
+                    // until it comes up: a digit that landed a menu-opened
+                    // switcher would otherwise type itself into the terminal
+                    // it landed on. Only that key: Temple's own held keys
+                    // (↓ in the sidebar, P in the switcher) repeat on purpose.
+                    if event.isARepeat, event.keyCode == self.switcherClosingKeyCode { return false }
+                    let switcherWasUp = model.projectSwitcherPresented
                     if self.handle(event, model) {
                         self.pendingKeyUps.insert(event.keyCode)
+                        if switcherWasUp, !model.projectSwitcherPresented { self.switcherClosingKeyCode = event.keyCode }
                         return false
                     }
                     return true
@@ -748,6 +758,7 @@ struct KeyCatcher: NSViewRepresentable {
                     self?.model?.cancelProjectSwitcher()
                     self?.model?.cancelTabSwitcher()
                     self?.heldQuitKeyCode = nil
+                    self?.switcherClosingKeyCode = nil
                     self?.model?.cancelQuitHUD()
                     // A parked landing's modifier release will never reach the
                     // monitor now — but the user did choose a destination.
@@ -818,9 +829,17 @@ struct KeyCatcher: NSViewRepresentable {
 
             // While the switcher is up it OWNS the keyboard, exactly like ⌘⇥:
             // ⌘P walks it, arrows walk it, Return lands, Esc leaves you where you
-            // were — and nothing else fires. Without this, ⌘W would close a tab and
-            // ⌘K would open a palette behind the HUD.
+            // were, a digit moves the highlight to the tile with that badge — and nothing else
+            // fires. Without this, ⌘W would close a tab and ⌘K would open a
+            // palette behind the HUD. The digit is matched by character, as
+            // ⌘1–9 is, with or without ⌘ (the switcher may have been opened
+            // from the menu, ⌘ up); ⌥ and ⌃ are refused, since ⌥ makes a digit
+            // into another character on some layouts.
             if model.projectSwitcherPresented {
+                if !option, !ctrl, chars.count == 1, let n = Int(chars), (0...9).contains(n) {
+                    model.selectProjectSwitcher(number: n)
+                    return true
+                }
                 switch event.keyCode {
                 case 35:  // p
                     if cmd { model.advanceProjectSwitcher(by: shift ? -1 : 1) }

@@ -264,6 +264,144 @@ final class TabSwitcherTests: XCTestCase {
         XCTAssertEqual(model.openSessions.activeProjectKey?.path, "/p/api")
     }
 
+    /// Four projects, opened in order, so most-recent-first reads
+    /// d, c, b, a with d the project you are in.
+    private func modelWithFourProjects() -> AppModel {
+        let sessions = ["a", "b", "c", "d"].map { Fixture.row($0, project: "/p/\($0)", title: "t") }
+        let model = makeModel(sessions)
+        for session in sessions { model.openSessions.openSession(session) }
+        model.heldModifiers = { [] }
+        return model
+    }
+
+    /// The badge is the tile's position: 0 on the project you are in, then
+    /// 1, 2, 3 down the most-recent-first row.
+    func testSwitcherNumbersTilesByPositionFromZero() {
+        let model = modelWithFourProjects()
+        XCTAssertEqual(model.openSessions.activeProjectKey?.path, "/p/d")
+        XCTAssertEqual(model.projectSwitcherNumbered.map(\.path), ["/p/d", "/p/c", "/p/b", "/p/a"])
+    }
+
+    /// A digit moves the highlight, as P does; letting go of ⌘ lands.
+    func testDigitMovesTheHighlightAndReleaseLands() {
+        let model = modelWithFourProjects()
+        model.advanceProjectSwitcher(by: 1)
+        model.selectProjectSwitcher(number: 3)
+        XCTAssertTrue(model.projectSwitcherPresented, "the switcher stays up until ⌘ comes up")
+        XCTAssertEqual(model.projectSwitcherKeySelection?.path, "/p/a")
+        XCTAssertEqual(model.openSessions.activeProjectKey?.path, "/p/d")
+        model.commandReleasedForSwitcher()
+        XCTAssertFalse(model.projectSwitcherPresented)
+        XCTAssertEqual(model.openSessions.activeProjectKey?.path, "/p/a")
+    }
+
+    /// A second digit before the release changes the choice.
+    func testAnotherDigitChangesTheChoice() {
+        let model = modelWithFourProjects()
+        model.advanceProjectSwitcher(by: 1)
+        model.selectProjectSwitcher(number: 3)
+        model.selectProjectSwitcher(number: 2)
+        model.commandReleasedForSwitcher()
+        XCTAssertEqual(model.openSessions.activeProjectKey?.path, "/p/b")
+    }
+
+    /// Opened without ⌘ held (from the menu), there is no release to wait
+    /// for: the digit lands.
+    func testDigitLandsAtOnceWhenTheSwitcherWasNotOpenedByCommand() {
+        let model = modelWithFourProjects()
+        model.advanceProjectSwitcher(by: 1, heldCommand: false)
+        model.selectProjectSwitcher(number: 3)
+        XCTAssertFalse(model.projectSwitcherPresented)
+        XCTAssertEqual(model.openSessions.activeProjectKey?.path, "/p/a")
+    }
+
+    /// 0 is where you are: releasing on it goes nowhere.
+    func testZeroStaysInTheCurrentProject() {
+        let model = modelWithFourProjects()
+        model.advanceProjectSwitcher(by: 1)
+        model.selectProjectSwitcher(number: 0)
+        model.commandReleasedForSwitcher()
+        XCTAssertFalse(model.projectSwitcherPresented)
+        XCTAssertEqual(model.openSessions.activeProjectKey?.path, "/p/d")
+    }
+
+    /// Digits are drawn only from four tiles up: with fewer, P reaches
+    /// every tile as quickly. They still work in a short row.
+    func testDigitsShowFromFourTilesUp() {
+        let model = modelWithFourProjects()
+        XCTAssertTrue(model.projectSwitcherShowsDigits)
+        model.openSessions.closeTab(model.openSessions.tabs.first { $0.sessionID == "a" }!.id)
+        XCTAssertEqual(model.switchableProjectKeys.count, 3)
+        XCTAssertFalse(model.projectSwitcherShowsDigits)
+        model.advanceProjectSwitcher(by: 1)
+        model.selectProjectSwitcher(number: 2)
+        XCTAssertEqual(model.projectSwitcherKeySelection?.path, "/p/b", "hidden digits still work")
+    }
+
+    /// Esc with ⌘ still down cancels; the release then goes nowhere.
+    func testEscapeCancelsAndTheReleaseStaysPut() {
+        let model = modelWithFourProjects()
+        model.advanceProjectSwitcher(by: 1)
+        model.selectProjectSwitcher(number: 3)
+        model.cancelProjectSwitcher()
+        model.commandReleasedForSwitcher()
+        XCTAssertFalse(model.projectSwitcherPresented)
+        XCTAssertEqual(model.openSessions.activeProjectKey?.path, "/p/d")
+    }
+
+    /// A digit no tile carries is a stray key: the switcher stays up, on
+    /// the tile it was on.
+    func testDigitWithNoBadgeLeavesTheSwitcherAsItWas() {
+        let model = modelWithFourProjects()
+        model.advanceProjectSwitcher(by: 1)
+        let before = model.projectSwitcherKeySelection
+        model.selectProjectSwitcher(number: 4)
+        XCTAssertTrue(model.projectSwitcherPresented)
+        XCTAssertEqual(model.projectSwitcherKeySelection, before)
+        XCTAssertEqual(model.openSessions.activeProjectKey?.path, "/p/d")
+    }
+
+    /// Ten badges, 0–9, however many projects: the eleventh on is reached
+    /// by scrolling the row and clicking, or by walking with ⌘P.
+    func testOnlyTheFirstTenTilesAreNumbered() {
+        let sessions = (0..<12).map { Fixture.row("s\($0)", project: "/p/\($0)", title: "t") }
+        let model = makeModel(sessions)
+        for session in sessions { model.openSessions.openSession(session) }
+        XCTAssertEqual(model.projectSwitcherNumbered, Array(model.switchableProjectKeys.prefix(10)))
+        XCTAssertEqual(model.projectSwitcherNumbered.first, model.openSessions.activeProjectKey)
+    }
+
+    /// One project open: ⌘P still opens, on that project, and releasing
+    /// stays there. A shortcut that did nothing read as broken.
+    func testProjectSwitcherOpensWithASingleProject() {
+        let sessions = [Fixture.row("1", project: "/p/only", title: "t"), Fixture.row("2", project: "/p/only", title: "t")]
+        let model = makeModel(sessions)
+        for session in sessions { model.openSessions.openSession(session) }
+        model.heldModifiers = { [] }
+        let tab = model.openSessions.activeTab?.id
+
+        model.advanceProjectSwitcher(by: 1)
+        XCTAssertTrue(model.projectSwitcherPresented)
+        XCTAssertEqual(model.projectSwitcherKeySelection?.path, "/p/only")
+        model.advanceProjectSwitcher(by: 1)
+        XCTAssertEqual(model.projectSwitcherKeySelection?.path, "/p/only", "P walks a row of one to itself")
+        XCTAssertTrue(model.projectSwitcherNumbered.dropFirst().isEmpty, "no other tile, so no digit is drawn")
+
+        let focusBefore = (model.openSessions.activeTab?.surface as? FakeTerminalSurface)?.focusCount
+        model.commandReleasedForSwitcher()
+        XCTAssertFalse(model.projectSwitcherPresented)
+        XCTAssertEqual(model.openSessions.activeTab?.id, tab, "the tab you were on")
+        XCTAssertEqual((model.openSessions.activeTab?.surface as? FakeTerminalSurface)?.focusCount, focusBefore,
+                       "landing where you are leaves the keyboard alone (a Find field keeps it)")
+    }
+
+    /// No project open: there is nothing to show a tile for.
+    func testProjectSwitcherStaysClosedWithNoProjects() {
+        let model = makeModel([])
+        model.advanceProjectSwitcher(by: 1)
+        XCTAssertFalse(model.projectSwitcherPresented)
+    }
+
     func testTabSwitcherIsMutuallyExclusiveWithTheOtherPanels() {
         let model = modelWithThreeTabs()
 

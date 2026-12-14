@@ -1667,7 +1667,7 @@ final class RemoteCodexIdentityTests: XCTestCase {
                     RemoteCopy.endedQuestion("box", agent: .codex, suggestion: suggestion()),
                     RemoteCopy.endedScreenNotKept("box", agent: .codex), RemoteCopy.sessionsOn("box"),
                     RemoteCopy.stillWorking("box", agent: .codex), RemoteCopy.stillWorkingMessage("box"),
-                    RemoteCopy.resumeAnyway("box"), RemoteCopy.scrollingNote, RemoteCopy.notSetUp("box"),
+                    RemoteCopy.resumeAnyway("box"), RemoteCopy.notSetUp("box"),
                     RemoteCopy.startNewPending("box", agent: .codex), RemoteCopy.stopHint("box"), RemoteCopy.discardHelp(archives: true),
                     RemoteCopy.discardHelp(archives: false), RemoteCopy.goneFromConfig, RemoteCopy.hostFormNameNote,
                     RemoteCopy.hostFormEditHint, RemoteCopy.cancelConnectingHelp, RemoteCopy.startWithoutCheckingHelp,

@@ -202,4 +202,37 @@ final class KeyBindingTests: XCTestCase {
         XCTAssertTrue(homeModel.openSessions.tabs.isEmpty, "⌥⌘T must not mint a failed remote tab")
         XCTAssertTrue(homeModel.newSessionPickerPresented, "⌥⌘T falls back to the picker instead")
     }
+
+    /// ⌘P, then ⌘4 with ⌘ still down: the highlight moves to the tile with
+    /// badge 4 and the switcher stays up; ⌘ up lands there. Through the
+    /// same handler AppKit's events reach.
+    func testCommandDigitInTheProjectSwitcherLandsOnThatTile() {
+        for name in ["a", "b", "c", "d", "e", "f"] { openTabs([name + "1"], in: "/p/" + name) }
+        model.heldModifiers = { .command }
+        let target = model.switchableProjectKeys[4]
+        XCTAssertTrue(catcher.handle(key("p", .command, keyCode: 35), model))
+        XCTAssertTrue(model.projectSwitcherPresented)
+        XCTAssertTrue(catcher.handle(key("4", .command, keyCode: 21), model))
+        XCTAssertTrue(model.projectSwitcherPresented)
+        XCTAssertEqual(model.projectSwitcherKeySelection, target)
+        model.heldModifiers = { [] }
+        model.commandReleasedForSwitcher()
+        XCTAssertEqual(model.openSessions.activeProjectKey, target)
+    }
+
+    /// Esc with ⌘ still held cancels the switcher; letting go of ⌘ then
+    /// stays where you were.
+    func testCommandEscapeCancelsTheProjectSwitcher() {
+        for name in ["a", "b", "c", "d"] { openTabs([name + "1"], in: "/p/" + name) }
+        model.heldModifiers = { .command }
+        let here = model.openSessions.activeProjectKey
+        XCTAssertTrue(catcher.handle(key("p", .command, keyCode: 35), model))
+        XCTAssertTrue(catcher.handle(key("3", .command, keyCode: 20), model))
+        XCTAssertTrue(catcher.handle(key("\u{1b}", .command, keyCode: 53), model))
+        XCTAssertFalse(model.projectSwitcherPresented)
+        model.heldModifiers = { [] }
+        model.commandReleasedForSwitcher()
+        model.flagsChangedForDeferredLanding([])
+        XCTAssertEqual(model.openSessions.activeProjectKey, here)
+    }
 }

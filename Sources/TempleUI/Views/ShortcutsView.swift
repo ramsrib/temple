@@ -79,11 +79,6 @@ struct ShortcutsView: View {
     /// traffic lights. Bounded, it keeps its natural height when that fits
     /// and scrolls its sections when it does not.
     var maxHeight: CGFloat = .infinity
-    /// A host is enabled: one line on how scrolling works in sessions
-    /// there (tmux owns their scrollback). Absent otherwise.
-    var remoteNote = false
-
-    static let remoteScrollingNote = RemoteCopy.scrollingNote
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -108,12 +103,6 @@ struct ShortcutsView: View {
                             section("On the History tab", Self.history)
                         }
                         .frame(width: Self.columnWidth)
-                    }
-                    if remoteNote {
-                        Text(Self.remoteScrollingNote)
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
                 .padding(.horizontal, 28)

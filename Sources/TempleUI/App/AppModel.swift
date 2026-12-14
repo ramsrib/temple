@@ -2900,10 +2900,13 @@ public final class AppModel: ObservableObject {
 
     /// ⌘P pressed. First press opens the switcher already on the PREVIOUS project,
     /// so a tap-and-release bounces between two projects the way ⌘⇥ does; further
-    /// presses walk the list while ⌘ stays down.
+    /// presses walk the list while ⌘ stays down. With one project open it
+    /// still opens, on that project, as ⌘⇥ does with one app: a shortcut
+    /// that did nothing read as broken (owner, 2026-12-14). Releasing there
+    /// stays put.
     public func advanceProjectSwitcher(by delta: Int, heldCommand: Bool = true) {
         let projects = switchableProjectKeys
-        guard projects.count > 1 else { return }
+        guard !projects.isEmpty else { return }
 
         if projectSwitcherPresented {
             let current = projectSwitcherKeySelection.flatMap { projects.firstIndex(of: $0) } ?? 0
@@ -2918,8 +2921,45 @@ public final class AppModel: ObservableObject {
             deferredLanding = nil
             projectSwitcherPresented = true
             switcherArmedByCommand = heldCommand
-            projectSwitcherKeySelection = projects[delta > 0 ? 1 : projects.count - 1]
+            projectSwitcherKeySelection = projects.count == 1
+                ? projects[0]
+                : projects[delta > 0 ? 1 : projects.count - 1]
         }
+    }
+
+    /// The projects the switcher's digits name, in order: the digit is the
+    /// tile's position, 0 to 9. Most-recent-first puts the project you are
+    /// in on the first tile, so from a session tab 0 is "stay here" (it
+    /// works but is not drawn: a digit on where you already are says
+    /// nothing) and 1–9 reach the nine projects after it. From Home or a
+    /// utility tab the first tile is the last project used, and 0 goes
+    /// there, as releasing on that tile does. An eleventh tile on has no digit and is
+    /// reached by scrolling and clicking, or by ⌘P (owner, 2026-12-13).
+    public var projectSwitcherNumbered: [ProjectKey] {
+        Array(switchableProjectKeys.prefix(10))
+    }
+
+    /// Whether the switcher draws its digits. Only with three projects or
+    /// more besides the one you are in: the switcher opens on tile 1, and
+    /// tile 2 is one more tap of P, so in a shorter row a digit is never
+    /// quicker than P and is only noise (owner, 2026-12-14). The digits
+    /// work either way.
+    public var projectSwitcherShowsDigits: Bool { switchableProjectKeys.count >= 4 }
+
+    /// A digit pressed while the switcher is up moves the highlight to the
+    /// tile with that badge, as P and the arrows move it: letting go of ⌘
+    /// lands, so another digit can still change the choice. Landing on the
+    /// key itself meant switching while ⌘ was down, which either waited
+    /// for the release behind a closed switcher (felt broken, owner
+    /// 2026-12-13) or moved focus under a held ⌘. A switcher opened without
+    /// ⌘ held has no release to wait for, so there the digit lands. A digit
+    /// no tile carries does nothing.
+    public func selectProjectSwitcher(number: Int) {
+        guard projectSwitcherPresented else { return }
+        let numbered = projectSwitcherNumbered
+        guard numbered.indices.contains(number) else { return }
+        projectSwitcherKeySelection = numbered[number]
+        if !switcherArmedByCommand { commitProjectSwitcher() }
     }
 
     /// ⌘ came back up. Only lands the switcher if ⌘ is what opened it.
@@ -2933,6 +2973,11 @@ public final class AppModel: ObservableObject {
         guard projectSwitcherPresented else { return }
         let selection = projectSwitcherKeySelection
         cancelProjectSwitcher()
+        // Landing where you already are only closes the switcher: activating
+        // the tab again would focus its terminal and take the keyboard from
+        // a Find field you were typing in. Every quick ⌘P with one project
+        // open lands here.
+        if let active = openSessions.activeTab, active.kind == .session, active.projectKey == selection { return }
         // The project may have closed its last tab while the switcher was up.
         guard let selection, openSessions.openProjectKeys.contains(selection) else { return }
         land(releasing: .command) { [openSessions] in

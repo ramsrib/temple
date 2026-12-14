@@ -284,6 +284,17 @@ The sidebar and tab bar form a two-part navigation model:
   More projects than fit the window scroll sideways, the edge cutting a
   tile in half to say there are more; the row stands still while you walk
   the tiles it shows and moves one tile a tap past them (ADR-053).
+  With ⌘ still held, a digit moves the highlight straight to a tile:
+  1–9 are the nine tiles after the project you are in, drawn on each
+  folder's face once the switcher has been open half a second (a quick
+  bounce never shows them, nor a row of fewer than four tiles, where `P`
+  is as quick); releasing `⌘` lands, as after `P`. A tenth tile on has
+  no digit. `Esc` or a click outside cancels. **Known limit (2026-12-14):**
+  on the owner's Mac `Esc` pressed with `⌘` still held never reaches
+  Temple (logged: the key handler sees plain `Esc`, never `⌘Esc`), most
+  likely a global hotkey; not macOS's own shortcut table, owner not
+  found. Left as is: release on your own tile, or click outside. If it
+  matters later, a second cancel chord (`⌘.`) is the candidate. Opened without `⌘` held, a digit lands at once.
   `⌥⌘[` / `⌥⌘]` cycle without showing the switcher. A project on another
   machine shows the machine's name on a line of its own under the name,
   so neither is cut to fit the other. Sessions get a search palette
@@ -498,7 +509,7 @@ tab that works like a local one
 Hosts are set up in the hosts manager (**Manage Hosts…**, in the Temple menu
 and in Settings ▸ Hosts). Until one is, nothing here appears
 anywhere else in Temple: no host rows in `⌘N`, no Group by Host, no
-shortcuts note, no sidebar notices; local tabs behave exactly as they would without
+sidebar notices; local tabs behave exactly as they would without
 it. What follows appears for an enabled host only.
 
 - **Starting one.** `⌘N` lists **Choose Folder on <host>…** under **Choose
@@ -1312,10 +1323,6 @@ of truth.
 | **⌘B** | Toggle the sidebar. |
 | **⌘,** | Open Settings as a tab. |
 | **Esc** | Dismiss the palette or shortcuts overlay from anywhere; close the find bar from its field; cancel busy-close confirmation. On the History tab: clear the search, then the "Archived just now" chip, then the selection, then go back. |
-
-Once a host is enabled, the shortcuts card adds: "In a session on a
-host, scrolling up shows history; the first key you type returns to the
-prompt."
 
 ## Command line
 

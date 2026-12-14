@@ -1026,12 +1026,6 @@ public enum RemoteCopy {
         "\(agent.displayName) exited immediately on \(host)."
     }
 
-    /// O1, the shortcuts panel's note when a host is added.
-    public static let scrollingNote =
-        "In a session on a host, scrolling up shows the terminal's scrollback; the first key you type returns to the prompt. "
-            + "A host agent is working while it is busy with a task and waiting otherwise; "
-            + "closing its tab while it waits stops it, and Detach in the tab's menu leaves it running."
-
     /// What the pane printed, for a header: escape sequences and carriage
     /// returns removed, the last few lines that say something.
     public static func diagnosticLines(_ raw: String, limit: Int = 8) -> [String] {

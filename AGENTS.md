@@ -461,7 +461,7 @@ deletable without touching core rows; keep it that way
   is no flag. With no host enabled the registry holds this Mac only, no ssh
   config is read until Settings' Hosts card is shown, nothing is spawned,
   no remote store file is created, and no remote UI appears (no ⌘N or
-  launcher host rows, no shortcuts note, no sidebar notices): the Hosts
+  launcher host rows, no sidebar notices): the Hosts
   card is the one exception, since it is how a host is added
   (`RemoteHostsTests`). Remote UI appears for an enabled host only. A
   remote change must not alter a local tab's behaviour or looks: scope it
