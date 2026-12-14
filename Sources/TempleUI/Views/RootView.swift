@@ -687,8 +687,9 @@ struct KeyCatcher: NSViewRepresentable {
         /// Keycode currently held for "Hold ⌘Q to Quit" (matched on layout
         /// character at keyDown, tracked by physical keyCode for keyUp).
         private var heldQuitKeyCode: UInt16?
-        /// The last key the ⌘P switcher took, until its keyUp.
-        private var switcherKeyCode: UInt16?
+        /// Keys the ⌘P switcher took (the P that opened it included), each
+        /// until its own keyUp.
+        private var switcherKeyCodes = Set<UInt16>()
 
         func install() {
             // The closure hands back a Bool, not the event: an NSEvent is not
@@ -697,32 +698,7 @@ struct KeyCatcher: NSViewRepresentable {
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
                 let passThrough: Bool = MainActor.assumeIsolated {
                     guard let self, let model = self.model else { return true }
-                    if event.type == .keyUp {
-                        if self.heldQuitKeyCode == event.keyCode {
-                            self.heldQuitKeyCode = nil
-                            model.releaseHoldToQuit()
-                        }
-                        if self.switcherKeyCode == event.keyCode { self.switcherKeyCode = nil }
-                        return self.pendingKeyUps.remove(event.keyCode) == nil
-                    }
-                    // A key the ⌘P switcher took keeps its repeats until it
-                    // comes up, however the switcher then closed (a digit
-                    // that landed it, or ⌘ let go while P or a digit is
-                    // still down): they would otherwise type into the
-                    // terminal it landed on. While the switcher is up its
-                    // repeats still reach it (held P walks). A fresh press of
-                    // that key forgets it, in case its keyUp never came.
-                    if event.keyCode == self.switcherKeyCode, !model.projectSwitcherPresented {
-                        if event.isARepeat { return false }
-                        self.switcherKeyCode = nil
-                    }
-                    let switcherWasUp = model.projectSwitcherPresented
-                    if self.handle(event, model) {
-                        self.pendingKeyUps.insert(event.keyCode)
-                        if switcherWasUp { self.switcherKeyCode = event.keyCode }
-                        return false
-                    }
-                    return true
+                    return self.passesThrough(event, model)
                 }
                 return passThrough ? event : nil
             }
@@ -763,7 +739,7 @@ struct KeyCatcher: NSViewRepresentable {
                     self?.model?.cancelProjectSwitcher()
                     self?.model?.cancelTabSwitcher()
                     self?.heldQuitKeyCode = nil
-                    self?.switcherKeyCode = nil
+                    self?.switcherKeyCodes.removeAll()
                     self?.model?.cancelQuitHUD()
                     // A parked landing's modifier release will never reach the
                     // monitor now — but the user did choose a destination.
@@ -783,6 +759,39 @@ struct KeyCatcher: NSViewRepresentable {
             monitor = nil
             flagsMonitor = nil
             resignObserver = nil
+        }
+
+        /// The key monitor's verdict on a keyDown or keyUp: true sends it on
+        /// to the responder chain (the terminal), false swallows it. Not
+        /// private: tests send real key events through it.
+        @MainActor
+        func passesThrough(_ event: NSEvent, _ model: AppModel) -> Bool {
+            if event.type == .keyUp {
+                if heldQuitKeyCode == event.keyCode {
+                    heldQuitKeyCode = nil
+                    model.releaseHoldToQuit()
+                }
+                switcherKeyCodes.remove(event.keyCode)
+                return pendingKeyUps.remove(event.keyCode) == nil
+            }
+            // A key the ⌘P switcher took keeps its repeats until it comes
+            // up, however the switcher then closed (a digit that landed it,
+            // or ⌘ let go while P or a digit is still down): they would
+            // otherwise type into the terminal it landed on. While the
+            // switcher is up its repeats still reach it (held P walks). A
+            // fresh press of such a key forgets it, in case its keyUp never
+            // came.
+            if switcherKeyCodes.contains(event.keyCode), !model.projectSwitcherPresented {
+                if event.isARepeat { return false }
+                switcherKeyCodes.remove(event.keyCode)
+            }
+            let switcherWasUp = model.projectSwitcherPresented
+            if handle(event, model) {
+                pendingKeyUps.insert(event.keyCode)
+                if switcherWasUp || model.projectSwitcherPresented { switcherKeyCodes.insert(event.keyCode) }
+                return false
+            }
+            return true
         }
 
         /// Whether Temple used the key (the monitor then swallows it). Not
@@ -841,9 +850,12 @@ struct KeyCatcher: NSViewRepresentable {
             // from the menu, ⌘ up); ⌥ and ⌃ are refused, since ⌥ makes a digit
             // into another character on some layouts.
             if model.projectSwitcherPresented {
-                // `wholeNumberValue`, not `Int(_:)`: an Arabic or Persian
-                // layout's number row types ٤ or ۴.
-                if !option, !ctrl, chars.count == 1, let n = chars.first?.wholeNumberValue, (0...9).contains(n) {
+                // A decimal digit of any script, not `Int(_:)`: an Arabic or
+                // Persian number row types ٤ or ۴. Not `wholeNumberValue`
+                // alone, which also reads French-PC's unshifted ² as 2.
+                if !option, !ctrl, chars.unicodeScalars.count == 1,
+                   let scalar = chars.unicodeScalars.first, scalar.properties.numericType == .decimal,
+                   let n = chars.first?.wholeNumberValue, (0...9).contains(n) {
                     model.selectProjectSwitcher(number: n)
                     return true
                 }

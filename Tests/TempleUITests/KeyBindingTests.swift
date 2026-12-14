@@ -244,4 +244,43 @@ final class KeyBindingTests: XCTestCase {
         XCTAssertTrue(catcher.handle(key("\u{0664}", .command, keyCode: 21), model))
         XCTAssertEqual(model.projectSwitcherKeySelection, model.switchableProjectKeys[4])
     }
+
+    /// French-PC's unshifted ² is not a digit: the highlight stays.
+    func testSuperscriptTwoIsNotADigitInTheSwitcher() {
+        for name in ["a", "b", "c", "d", "e", "f"] { openTabs([name + "1"], in: "/p/" + name) }
+        model.heldModifiers = { .command }
+        XCTAssertTrue(catcher.handle(key("p", .command, keyCode: 35), model))
+        let before = model.projectSwitcherKeySelection
+        _ = catcher.handle(key("\u{00B2}", .command, keyCode: 10), model)
+        XCTAssertEqual(model.projectSwitcherKeySelection, before)
+    }
+
+    private func event(_ type: NSEvent.EventType, _ chars: String, _ flags: NSEvent.ModifierFlags,
+                       keyCode: UInt16, repeat isARepeat: Bool = false) -> NSEvent {
+        NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
+                         context: nil, characters: chars, charactersIgnoringModifiers: chars,
+                         isARepeat: isARepeat, keyCode: keyCode)!
+    }
+
+    /// Through the monitor's own verdict: ⌘P opens the switcher, ⌘ comes up
+    /// with P still held, and P's repeats stay out of the terminal until P
+    /// comes up. The same for a digit pressed while the switcher was up.
+    func testSwitcherKeysRepeatsStayOutOfTheTerminalAfterItCloses() {
+        for name in ["a", "b", "c", "d", "e", "f"] { openTabs([name + "1"], in: "/p/" + name) }
+        model.heldModifiers = { [] }
+        XCTAssertFalse(catcher.passesThrough(event(.keyDown, "p", .command, keyCode: 35), model))
+        XCTAssertFalse(catcher.passesThrough(event(.keyDown, "4", .command, keyCode: 21), model))
+        model.commandReleasedForSwitcher()
+        XCTAssertFalse(model.projectSwitcherPresented)
+
+        XCTAssertFalse(catcher.passesThrough(event(.keyDown, "p", [], keyCode: 35, repeat: true), model),
+                       "the opener's repeat is not typed into the terminal")
+        XCTAssertFalse(catcher.passesThrough(event(.keyDown, "4", [], keyCode: 21, repeat: true), model),
+                       "nor the digit's")
+        XCTAssertFalse(catcher.passesThrough(event(.keyUp, "p", [], keyCode: 35), model), "its keyUp too")
+        XCTAssertTrue(catcher.passesThrough(event(.keyDown, "p", [], keyCode: 35), model),
+                      "once P is up, a fresh p reaches the terminal")
+        XCTAssertTrue(catcher.passesThrough(event(.keyDown, "p", [], keyCode: 35, repeat: true), model),
+                      "and so do its repeats")
+    }
 }
