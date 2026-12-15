@@ -869,6 +869,16 @@ public final class AppModel: ObservableObject {
         panelPresented || projectSwitcherPresented || tabSwitcherPresented || isQuittingHUD
     }
 
+    /// Whether a tab's terminal has the keyboard: Temple is the active app
+    /// and the terminal is its key window's first responder, not ⌘K's
+    /// field, the find bar, a sheet or a sidebar field (`sessions.focused`).
+    /// Tests replace it.
+    var terminalHasKeyboard: (SessionTab) -> Bool = { tab in
+        guard NSApp.isActive, let view = tab.surface?.view, let window = view.window,
+              window.isKeyWindow else { return false }
+        return window.firstResponder === view
+    }
+
     /// The History tab is on screen: ⌘F, ⌘R, ⌘A, arrows and Esc are its.
     public var historyActive: Bool {
         openSessions.activeTab?.kind == .history

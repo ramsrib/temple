@@ -202,18 +202,51 @@ final class ControlSocketTests: XCTestCase {
         }
     }
 
-    /// Protocol 4: the state values changed, so a command that speaks 3 is
-    /// refused, not handed a reply it fails on.
-    func testProtocolFourRefusesAVersionThreeCommand() throws {
-        XCTAssertEqual(ControlProtocol.version, 4)
-        let server = try serve { _ in XCTFail("a version-3 request must not reach the handler"); return ControlResponse() }
+    /// Protocol 5: the wire's names changed to snake_case, so a command that
+    /// speaks 4 is refused, not handed a reply it fails on.
+    func testProtocolFiveRefusesAVersionFourCommand() throws {
+        XCTAssertEqual(ControlProtocol.version, 5)
+        let server = try serve { _ in XCTFail("a version-4 request must not reach the handler"); return ControlResponse() }
         defer { server.stop() }
         var request = ControlRequest(.sessionsList)
-        request.version = 3
+        request.version = 4
         let response = try ControlClient.send(request, socket: socket, timeout: 5)
         XCTAssertEqual(response.error?.code, .invalid)
-        XCTAssertTrue(response.error?.message.contains("speaks protocol 3 and Temple speaks 4") == true,
+        XCTAssertTrue(response.error?.message.contains("speaks protocol 4 and Temple speaks 5") == true,
                       response.error?.message ?? "")
+    }
+
+    /// Every key and value on the socket is snake_case, and dates are ISO
+    /// 8601, as `--json` prints them: abra reads the socket directly.
+    func testTheWireIsSnakeCase() throws {
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        let session = ControlSession(id: "s1", host: "", cli: .claude, project: "/p", title: "t", state: .exited,
+                                     focused: true, resumeCommand: ["claude", "--resume", "s1"], transcript: "/t.jsonl",
+                                     exitStatus: 0, lastMessageAt: "2027-01-15T08:00:00Z",
+                                     lastNotification: .init(title: "n", body: "b", at: at),
+                                     programStatus: .init(state: "idle", at: at))
+        let response = ControlResponse(session: session, screenLines: ["a"])
+        let data = try ControlProtocol.encoder().encode(response)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(Set(object.keys), ["version", "session", "screen_lines"])
+        let fields = try XCTUnwrap(object["session"] as? [String: Any])
+        XCTAssertEqual(Set(fields.keys), ["id", "host", "cli", "project", "title", "state", "focused", "resume_command",
+                                          "transcript", "exit_status", "last_message_at", "last_notification",
+                                          "program_status"])
+        XCTAssertEqual((fields["last_notification"] as? [String: Any])?["at"] as? String, "2027-01-15T08:00:00Z")
+        XCTAssertEqual(try ControlProtocol.decoder().decode(ControlResponse.self, from: data), response)
+
+        let failure = try ControlProtocol.encoder().encode(ControlResponse.failure(.notFound, "none"))
+        let error = try XCTUnwrap((JSONSerialization.jsonObject(with: failure) as? [String: Any])?["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, "not_found")
+
+        let request = ControlRequest(.sessionsFocused, screen: true)
+        let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: ControlProtocol.encoder().encode(request)) as? [String: Any])
+        XCTAssertEqual(sent["command"] as? String, "sessions.focused")
+        XCTAssertEqual(sent["screen"] as? Bool, true)
+        let read = try ControlProtocol.decoder().decode(
+            ControlRequest.self, from: Data(#"{"version":5,"command":"sessions.focused","screen":true}"#.utf8))
+        XCTAssertEqual(read, request)
     }
 
     func testAnotherProtocolIsRefusedNotGuessedAt() throws {
@@ -231,9 +264,9 @@ final class ControlSocketTests: XCTestCase {
     func testAPendingSessionEncodesANullID() throws {
         let pending = ControlSession(id: nil, cli: .codex, project: "/p", title: "New Codex session", state: .running,
                                      focused: false)
-        let json = String(decoding: try JSONEncoder().encode(pending), as: UTF8.self)
+        let json = String(decoding: try ControlProtocol.encoder().encode(pending), as: UTF8.self)
         XCTAssertTrue(json.contains("\"id\":null"), json)
-        XCTAssertEqual(try JSONDecoder().decode(ControlSession.self, from: Data(json.utf8)), pending)
+        XCTAssertEqual(try ControlProtocol.decoder().decode(ControlSession.self, from: Data(json.utf8)), pending)
     }
 
     func testFoldersCompareResolved() throws {

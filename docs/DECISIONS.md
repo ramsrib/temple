@@ -1845,7 +1845,7 @@ inert responder.
 ---
 
 ## ADR-034 — A `temple` command line for the sessions you have open
-**Date:** 2026-10-13 · **Status:** Accepted; amended by ADR-036 (sessions close refuses a working session on a host, --force detaches; sessions new is this Mac only; amended 2026-12-14 (`sessions.context`, a socket-only read of the tab on screen))
+**Date:** 2026-10-13 · **Status:** Accepted; amended by ADR-036 (sessions close refuses a working session on a host, --force detaches; sessions new is this Mac only; amended 2026-12-14 (`sessions.focused` for a helper, protocol 5 speaks snake_case))
 
 Temple's job is managing many Claude and Codex sessions at once: projects
 scope them, each project holds its tabs, History keeps the rest, and nothing
@@ -2076,33 +2076,51 @@ CDP attach) separately from tab management, and so should this.
   renamed once with no shim, since nothing outside the repo read them;
   text tables keep their own words), dates ISO 8601, and a pending session's `id` is `null`. One
   encoder strategy at the command line's output names every key, from the
-  Swift names; the app–CLI socket keeps its own wire names. Exit
+  Swift names; the socket uses the same names since protocol 5 (amended
+  2026-12-14). Exit
   status: 0 done, 1 failed or refused (the message on stderr), 2 usage.
 - Requests and responses both carry the protocol version, read before
   anything else; any other version is refused in either direction, not
   guessed at. Old versions, when there are any, get adapters on purpose.
 
-**Amended 2026-12-14: `sessions.context`, the tab on screen for a helper.**
-abra's dictation repair needs to know what you are looking at when you
-speak: the session on screen, its last lines and its transcript. The
-socket's `sessions.context` returns exactly that, and nothing else.
+**Amended 2026-12-14: `sessions.focused`, and protocol 5.**
+abra, a dictation app on this Mac, cleans up what you dictate into a
+session, and to spell its words right it asks Temple which session you are
+typing in. It is the socket's first reader besides the command line.
 
-- **It reads the screen, which nothing else on the socket did.** Every other
-  command reports facts about a session; this one returns up to `max_lines`
-  (default 25, at most 100, 0 for none) of the newest non-blank lines the
-  tab shows, a host tab's included. Whatever the agent printed can be in
-  them. Accepted because the socket was already your user's only (mode
-  0600, peer uid checked), and a process running as you can read the
-  transcripts on disk anyway.
-- **The tab on screen, never a named one.** It takes no id and refuses one,
-  so a helper never gets the screen of a tab other than the one you see.
-  Lines are as the terminal holds them: a line it soft-wrapped counts once.
-- **Socket only, no `temple` verb.** It is for a helper running beside
-  Temple, not for a person at a prompt; `sessions get` already answers the
-  rest. The answer is the session's identity fields (`"id": null` while
-  pending), `screen_lines`, and `transcript` when the host verifies it
-  within 150 ms, as `get` reports it. Additive to protocol 4: a Temple
-  without it answers with an error, and abra falls back to `sessions.ls`.
+- **`sessions.focused` is the session whose terminal has the keyboard.**
+  Temple must be the active app and that terminal its key window's first
+  responder: with ⌘K, the find bar, a sheet or a sidebar field holding the
+  keyboard, or an overlay up, the answer is `not_found`, so a helper never
+  pairs your words with a terminal they are not going into. It takes no id
+  and no host, and refuses either: it can only read the terminal that has
+  your keyboard, while it has it.
+- **The answer is the session as `sessions ls` gives it**, plus the
+  transcript the engine has verified for it (a session on this Mac only),
+  not read again to answer: nothing here acts on the file, and a reply that waited on the
+  disk could arrive after a helper stopped listening.
+- **`screen: true` adds `screen_lines`**: the non-blank lines the terminal
+  shows, top to bottom, trailing spaces trimmed (the visible rows of a
+  soft-wrapped line come back joined). There is no line count or size to
+  ask for: a screen is a few kilobytes, a count means something different
+  in every window, and the budget a helper spends on it is its own. Temple
+  bounds it at 64 KiB for the socket's sake, keeping the newest lines.
+- **What it exposes.** Before, nothing on this Mac could read what a
+  terminal showed and never saved: a token printed in a host tab, a secret
+  an agent echoed. Now any process running as you can, for the terminal
+  that has your keyboard, while it has it, and only by asking for it. Accepted:
+  such a process can already read every local transcript, and reach your
+  hosts with your keys and read theirs.
+- **No `temple` verb.** It is for a helper beside Temple, not for a person
+  at a prompt.
+- **Protocol 5: the socket speaks snake_case.** With a reader besides the
+  command line, its names follow the rule for names clients see: every key
+  and value is snake_case (`exit_status`, `not_found`) and dates are ISO
+  8601, written and read in one place (`ControlProtocol.encoder` and
+  `decoder`), so `--json` and the socket agree. Nothing outside the repo
+  read the old names (abra had not been released), and the command line
+  ships inside the app, so the bump costs only the usual "quit and reopen
+  Temple" when an update replaces a running copy.
 
 ## ADR-035 — The usage meter keeps the token it read
 **Date:** 2026-10-15 · **Status:** Accepted (amends ADR-022)

@@ -172,8 +172,8 @@ public final class GhosttyTerminalSurface: TerminalSurface {
         ghosttyView.performBindingAction("end_search")
     }
 
-    public func readVisibleText(maxLines: Int) -> [String] {
-        guard maxLines > 0, let surface = ghosttyView.surface else { return [] }
+    public func visibleLines() -> [String] {
+        guard let surface = ghosttyView.surface else { return [] }
         let selection = ghostty_selection_s(
             top_left: ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_TOP_LEFT, x: 0, y: 0),
             bottom_right: ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_BOTTOM_RIGHT, x: 0, y: 0),
@@ -187,11 +187,19 @@ public final class GhosttyTerminalSurface: TerminalSurface {
             start: UnsafeRawPointer(ptr).assumingMemoryBound(to: UInt8.self),
             count: Int(out.text_len)
         )
-        let raw = String(decoding: bytes, as: UTF8.self)
-        let nonEmpty = raw.split(whereSeparator: \.isNewline)
-            .map(String.init)
-            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        return Array(nonEmpty.suffix(maxLines))
+        return Self.screenLines(String(decoding: bytes, as: UTF8.self))
+    }
+
+    /// The screen's text as lines: blank ones dropped, and the spaces a
+    /// terminal UI pads a row with trimmed from the end (indentation kept).
+    nonisolated static func screenLines(_ text: String) -> [String] {
+        text.split(whereSeparator: \.isNewline).compactMap { line in
+            var end = line.endIndex
+            while end > line.startIndex, line[line.index(before: end)].isWhitespace {
+                end = line.index(before: end)
+            }
+            return end == line.startIndex ? nil : String(line[..<end])
+        }
     }
 
     /// Build a shell command line from argv, quoting each element so paths with

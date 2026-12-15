@@ -12,8 +12,31 @@ public enum ControlProtocol {
     /// cannot decode. 4: a session's state is a process fact only
     /// (`restored`, `running`, `exited`), so `idle`, `attention` and
     /// `starting` are gone; sessions can carry `exitStatus`,
-    /// `lastMessageAt` and `lastNotification`.
-    public static let version = 4
+    /// `lastMessageAt` and `lastNotification`. 5: the socket has a reader
+    /// besides the command line (abra), so every key and value on the wire
+    /// is snake_case (`exit_status`, `not_found`) and dates are ISO 8601,
+    /// as `--json` prints them; `sessions.focused` (ADR-034, amended
+    /// 2026-12-14).
+    public static let version = 5
+    /// Every message on the socket, both ways, is written by this encoder
+    /// and read by this decoder: the Swift names are camelCase, the wire's
+    /// are snake_case, and this is the one place they are converted. No
+    /// message is a dictionary keyed by data (a path, a host), which it
+    /// would rewrite too.
+    public static func encoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }
+
+    public static func decoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
+
     /// The socket file's name in the state directory.
     public static let socketName = "control.sock"
     /// A request or a response larger than this is not one of ours.
@@ -45,7 +68,9 @@ public struct ControlRequest: Codable, Equatable, Sendable {
         case sessionsNew = "sessions.new"
         case sessionsOpen = "sessions.open"
         case sessionsClose = "sessions.close"
-        case sessionsContext = "sessions.context"
+        /// The session whose terminal has the keyboard, for a helper on
+        /// this Mac (abra); no `temple` verb.
+        case sessionsFocused = "sessions.focused"
     }
 
     public var version: Int
@@ -60,12 +85,11 @@ public struct ControlRequest: Codable, Equatable, Sendable {
     public var cli: Agent?
     public var term: String?
     public var force: Bool?
-    /// The most lines of the visible screen `sessions.context` returns, the
-    /// newest kept. A line the terminal soft-wrapped counts once.
-    public var maxLines: Int?
+    /// `sessions.focused` also returns the lines its terminal shows.
+    public var screen: Bool?
 
     public init(_ command: Command, id: String? = nil, host: String? = nil, directory: String? = nil, cli: Agent? = nil,
-                term: String? = nil, force: Bool? = nil, maxLines: Int? = nil) {
+                term: String? = nil, force: Bool? = nil, screen: Bool? = nil) {
         self.version = ControlProtocol.version
         self.command = command
         self.id = id
@@ -74,12 +98,7 @@ public struct ControlRequest: Codable, Equatable, Sendable {
         self.cli = cli
         self.term = term
         self.force = force
-        self.maxLines = maxLines
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case version, command, id, host, directory, cli, term, force
-        case maxLines = "max_lines"
+        self.screen = screen
     }
 }
 
@@ -156,8 +175,8 @@ public struct ControlSession: Codable, Equatable, Sendable {
         self.programStatus = programStatus
     }
 
-    /// The command line's `--json` derives its snake_case names from these
-    /// (`Output.json`).
+    /// The socket and the command line's `--json` derive their snake_case
+    /// names from these (`ControlProtocol.encoder`, `Output.json`).
     private enum CodingKeys: String, CodingKey {
         case id, host, cli, project, title, state, focused, resumeCommand, transcript, exitStatus, lastMessageAt
         case lastNotification, programStatus
@@ -199,7 +218,7 @@ public struct ControlProject: Codable, Equatable, Sendable {
 public struct ControlError: Codable, Equatable, Sendable, Error {
     public enum Code: String, Codable, Sendable {
         /// No session or project by that name.
-        case notFound
+        case notFound = "not_found"
         /// More than one session answers to that id.
         case ambiguous
         /// It exists, and the app's own guard says no (a running agent, a
@@ -218,65 +237,6 @@ public struct ControlError: Codable, Equatable, Sendable, Error {
     }
 }
 
-/// The active tab, as `sessions.context` returns it to a helper on this Mac
-/// (abra's dictation repair): what its terminal shows, and the transcript
-/// once it is verified. Local and host tabs alike (ADR-034, amended
-/// 2026-12-14).
-public struct ControlSessionContext: Codable, Equatable, Sendable {
-    public struct Session: Codable, Equatable, Sendable {
-        public var id: String?
-        public var host: String
-        public var cli: Agent
-        public var project: String
-        public var title: String
-        public var state: ControlSession.State
-        public var focused: Bool
-
-        public init(id: String?, host: String, cli: Agent, project: String, title: String,
-                    state: ControlSession.State, focused: Bool) {
-            self.id = id; self.host = host; self.cli = cli; self.project = project
-            self.title = title; self.state = state; self.focused = focused
-        }
-
-        public init(_ session: ControlSession) {
-            self.init(id: session.id, host: session.host, cli: session.cli, project: session.project,
-                      title: session.title, state: session.state, focused: session.focused)
-        }
-
-        private enum CodingKeys: String, CodingKey {
-            case id, host, cli, project, title, state, focused
-        }
-
-        /// A pending session says `"id": null`, as `sessions get` does.
-        public func encode(to encoder: any Encoder) throws {
-            var container = encoder.container(keyedBy: CodingKeys.self)
-            try container.encode(id, forKey: .id)
-            try container.encode(host, forKey: .host)
-            try container.encode(cli, forKey: .cli)
-            try container.encode(project, forKey: .project)
-            try container.encode(title, forKey: .title)
-            try container.encode(state, forKey: .state)
-            try container.encode(focused, forKey: .focused)
-        }
-    }
-
-    public var session: Session
-    public var screenLines: [String]
-    public var transcript: String?
-
-    public init(session: Session, screenLines: [String], transcript: String? = nil) {
-        self.session = session
-        self.screenLines = screenLines
-        self.transcript = transcript
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case session
-        case screenLines = "screen_lines"
-        case transcript
-    }
-}
-
 public struct ControlResponse: Codable, Equatable, Sendable {
     /// The protocol the answer is in; a client checks it before reading on.
     public var version: Int
@@ -285,14 +245,15 @@ public struct ControlResponse: Codable, Equatable, Sendable {
     public var projects: [ControlProject]?
     public var session: ControlSession?
     public var project: ControlProject?
-    public var context: ControlSessionContext?
+    /// The non-blank lines the session's terminal shows, top to bottom
+    /// (`sessions.focused` with `screen`).
+    public var screenLines: [String]?
 
     public init(error: ControlError? = nil, sessions: [ControlSession]? = nil, projects: [ControlProject]? = nil,
-                session: ControlSession? = nil, project: ControlProject? = nil,
-                context: ControlSessionContext? = nil) {
+                session: ControlSession? = nil, project: ControlProject? = nil, screenLines: [String]? = nil) {
         self.version = ControlProtocol.version
         self.error = error; self.sessions = sessions; self.projects = projects
-        self.session = session; self.project = project; self.context = context
+        self.session = session; self.project = project; self.screenLines = screenLines
     }
 
     public static func failure(_ code: ControlError.Code, _ message: String) -> ControlResponse {

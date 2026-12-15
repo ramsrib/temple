@@ -110,7 +110,7 @@ public enum ControlClient {
             throw ControlClientError.transport(String(cString: strerror(code)))
         }
         ControlSocket.setTimeouts(fd, seconds: timeout)
-        let body = try JSONEncoder().encode(request)
+        let body = try ControlProtocol.encoder().encode(request)
         guard ControlSocket.writeAll(fd, body) else {
             throw ControlClientError.transport("could not send the request: \(String(cString: strerror(errno)))")
         }
@@ -119,12 +119,12 @@ public enum ControlClient {
             throw ControlClientError.transport("Temple did not answer")
         }
         // The version first: an answer from another protocol may not decode.
-        if let envelope = try? JSONDecoder().decode(ControlEnvelope.self, from: reply),
+        if let envelope = try? ControlProtocol.decoder().decode(ControlEnvelope.self, from: reply),
            envelope.version != ControlProtocol.version {
             throw ControlClientError.transport(ControlProtocol.mismatch(command: ControlProtocol.version, temple: envelope.version).error!.message)
         }
         do {
-            return try JSONDecoder().decode(ControlResponse.self, from: reply)
+            return try ControlProtocol.decoder().decode(ControlResponse.self, from: reply)
         } catch {
             throw ControlClientError.transport("Temple's answer could not be read: \(error)")
         }
@@ -370,7 +370,7 @@ private final class Connection {
         state = .handling
         // The version first, before anything that depends on it: another
         // version's request may not decode as this one's.
-        guard let envelope = try? JSONDecoder().decode(ControlEnvelope.self, from: body) else {
+        guard let envelope = try? ControlProtocol.decoder().decode(ControlEnvelope.self, from: body) else {
             return reply(.failure(.invalid, "unreadable request"))
         }
         guard envelope.version == ControlProtocol.version else {
@@ -378,7 +378,7 @@ private final class Connection {
         }
         let request: ControlRequest
         do {
-            request = try JSONDecoder().decode(ControlRequest.self, from: body)
+            request = try ControlProtocol.decoder().decode(ControlRequest.self, from: body)
         } catch {
             return reply(.failure(.invalid, "unreadable request: \(error)"))
         }
@@ -407,7 +407,7 @@ private final class Connection {
         // A second answer (the handler's, after the deadline's) is dropped;
         // it never cuts the first one off.
         guard state == .handling else { return }
-        guard var data = try? JSONEncoder().encode(response) else { return close() }
+        guard var data = try? ControlProtocol.encoder().encode(response) else { return close() }
         state = .replying
         data.append(UInt8(ascii: "\n"))
         let payload = data.withUnsafeBytes { DispatchData(bytes: $0) }

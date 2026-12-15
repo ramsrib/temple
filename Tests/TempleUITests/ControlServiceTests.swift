@@ -542,88 +542,125 @@ final class ControlServiceTests: XCTestCase {
         XCTAssertNil(app.controlServer, "a model on an in-memory database opens no socket")
     }
 
-    func testSessionsContextReturnsFocusedViewportLines() async throws {
+    /// `sessions.focused` answers only while a session's terminal has the
+    /// keyboard: not with no tab, not while Temple is in the background or a
+    /// field has it, not under an overlay. It never names another tab.
+    func testSessionsFocusedAnswersOnlyWhileATerminalHasTheKeyboard() async throws {
         let app = model(try TempleDB.inMemory())
-        let empty = await ask(app, ControlRequest(.sessionsContext))
-        XCTAssertEqual(empty.error?.code, .notFound)
+        let none = await ask(app, ControlRequest(.sessionsFocused))
+        XCTAssertEqual(none.error?.code, .notFound)
 
+        let other = app.openSessions.newSession(agent: .claude, project: Fixture.key("/p/other"))
         let tab = app.openSessions.newSession(agent: .claude, project: Fixture.key("/p/abra"))
-        let surface = try XCTUnwrap(tab.surface as? FakeTerminalSurface)
-        surface.visibleLines = ["line 1", "line 2", "running oxlint on core.py", "prompt> "]
+        let unfocused = await ask(app, ControlRequest(.sessionsFocused))
+        XCTAssertEqual(unfocused.error?.code, .notFound, "no window has the keyboard in a test")
 
-        let req = ControlRequest(.sessionsContext, maxLines: 2)
-        let reqObj = try JSONSerialization.jsonObject(with: JSONEncoder().encode(req)) as? [String: Any]
-        XCTAssertEqual(reqObj?["max_lines"] as? Int, 2)
-        XCTAssertNil(reqObj?["maxLines"])
+        app.terminalHasKeyboard = { $0 === tab }
+        let answer = await ask(app, ControlRequest(.sessionsFocused))
+        XCTAssertEqual(answer.session?.id, tab.sessionID)
+        XCTAssertEqual(answer.session?.project, "/p/abra")
+        XCTAssertEqual(answer.session?.focused, true)
+        XCTAssertNil(answer.screenLines, "the screen only when asked")
 
-        let answer = await ask(app, req)
-        let ctx = try XCTUnwrap(answer.context)
-        XCTAssertEqual(ctx.session.id, tab.sessionID)
-        XCTAssertEqual(ctx.session.project, "/p/abra")
-        XCTAssertEqual(ctx.screenLines, ["running oxlint on core.py", "prompt> "])
-        XCTAssertNil(ctx.transcript)
+        app.tabSwitcherPresented = true
+        let underOverlay = await ask(app, ControlRequest(.sessionsFocused))
+        XCTAssertEqual(underOverlay.error?.code, .notFound)
+        app.tabSwitcherPresented = false
 
-        // Exact snake_case keys on wire response
-        let respObj = try JSONSerialization.jsonObject(with: JSONEncoder().encode(answer)) as? [String: Any]
-        let ctxObj = try XCTUnwrap(respObj?["context"] as? [String: Any])
-        XCTAssertEqual(Set(ctxObj.keys), ["session", "screen_lines"])
-        let sessObj = try XCTUnwrap(ctxObj["session"] as? [String: Any])
-        XCTAssertEqual(Set(sessObj.keys), ["id", "host", "cli", "project", "title", "state", "focused"])
+        app.openSessions.activate(other)
+        let moved = await ask(app, ControlRequest(.sessionsFocused))
+        XCTAssertEqual(moved.error?.code, .notFound, "the active tab's terminal does not have the keyboard")
 
-        // max_lines == 0 honors zero lines; negative fails with .invalid
-        let zero = await ask(app, ControlRequest(.sessionsContext, maxLines: 0))
-        XCTAssertEqual(zero.context?.screenLines, [])
-        let neg = await ask(app, ControlRequest(.sessionsContext, maxLines: -5))
-        XCTAssertEqual(neg.error?.code, .invalid)
-
-        // Oversized viewport stays well under the 1 MiB socket limit
-        surface.visibleLines = (0..<50).map { "line-\($0)-" + String(repeating: "あ", count: 2000) }
-        let bounded = await ask(app, ControlRequest(.sessionsContext, maxLines: 50))
-        let encodedSize = try JSONEncoder().encode(bounded).count
-        XCTAssertLessThan(encodedSize, 128 * 1024)
-        XCTAssertFalse(try XCTUnwrap(bounded.context?.screenLines).isEmpty)
+        for request in [ControlRequest(.sessionsFocused, id: other.sessionID),
+                        ControlRequest(.sessionsFocused, host: "box")] {
+            let named = await ask(app, request)
+            XCTAssertEqual(named.error?.code, .invalid)
+            XCTAssertNil(named.session)
+        }
     }
 
-    /// A pending Codex tab says `"id": null`, as `sessions get` does, and the
-    /// command reads the tab on screen only: naming one is refused.
-    func testSessionsContextKeepsAPendingIDAndTakesNoID() async throws {
+    /// With `screen`, every non-blank line the terminal shows, within the
+    /// socket's bound; the newest kept, and of one huge line, its end.
+    func testSessionsFocusedReturnsTheScreenWhenAsked() async throws {
+        let app = model(try TempleDB.inMemory())
+        let tab = app.openSessions.newSession(agent: .claude, project: Fixture.key("/p/abra"))
+        app.terminalHasKeyboard = { $0 === tab }
+        let surface = try XCTUnwrap(tab.surface as? FakeTerminalSurface)
+        surface.screen = ["line 1", "line 2", "running oxlint on core.py", "prompt>"]
+
+        let answer = await ask(app, ControlRequest(.sessionsFocused, screen: true))
+        XCTAssertEqual(answer.screenLines, surface.screen)
+        let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: ControlProtocol.encoder().encode(answer)) as? [String: Any])
+        XCTAssertEqual(Set(wire.keys), ["version", "session", "screen_lines"])
+        let quiet = await ask(app, ControlRequest(.sessionsFocused, screen: false))
+        let quietWire = try XCTUnwrap(JSONSerialization.jsonObject(with: ControlProtocol.encoder().encode(quiet)) as? [String: Any])
+        XCTAssertEqual(Set(quietWire.keys), ["version", "session"])
+
+        surface.screen = (0..<50).map { "line-\($0)-" + String(repeating: "あ", count: 2000) }
+        let dense = await ask(app, ControlRequest(.sessionsFocused, screen: true))
+        let lines = try XCTUnwrap(dense.screenLines)
+        XCTAssertLessThan(try ControlProtocol.encoder().encode(dense).count, 72 * 1024)
+        XCTAssertEqual(lines.last, surface.screen.last, "the newest line is kept")
+
+        let huge = String(repeating: "x", count: 200_000) + " the cursor"
+        surface.screen = ["older", huge]
+        let hugeAnswer = await ask(app, ControlRequest(.sessionsFocused, screen: true))
+        let one = try XCTUnwrap(hugeAnswer.screenLines)
+        XCTAssertEqual(one.count, 1)
+        XCTAssertTrue(one[0].hasSuffix(" the cursor"))
+        XCTAssertLessThanOrEqual(one[0].utf8.count, AppModel.maxScreenBytes)
+    }
+
+    /// A pending Codex session says `"id": null` on the wire, as `get` does.
+    func testSessionsFocusedKeepsAPendingID() async throws {
         let app = model(try TempleDB.inMemory())
         let pending = app.openSessions.newSession(agent: .codex, project: Fixture.key("/p/b"))
         XCTAssertNil(pending.sessionID)
-        let answer = await ask(app, ControlRequest(.sessionsContext, maxLines: 0))
-        let respObj = try JSONSerialization.jsonObject(with: JSONEncoder().encode(answer)) as? [String: Any]
-        let sessObj = try XCTUnwrap((respObj?["context"] as? [String: Any])?["session"] as? [String: Any])
-        XCTAssertTrue(sessObj["id"] is NSNull, "a pending session's id is null, not missing")
-
-        let named = await ask(app, ControlRequest(.sessionsContext, id: "anything"))
-        XCTAssertEqual(named.error?.code, .invalid)
-        XCTAssertNil(named.context)
+        app.terminalHasKeyboard = { $0 === pending }
+        let answer = await ask(app, ControlRequest(.sessionsFocused))
+        let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: ControlProtocol.encoder().encode(answer)) as? [String: Any])
+        let session = try XCTUnwrap(wire["session"] as? [String: Any])
+        XCTAssertTrue(session["id"] is NSNull, "a pending session's id is null, not missing")
     }
 
-    /// The transcript path comes back once the host verifies it, and a read
-    /// that hangs leaves it out without holding the reply.
-    func testSessionsContextReturnsTheTranscriptOnceItVerifies() async throws {
-        let source = FakeHostSource(host: .local)
-        let gate = FakeGate()
-        defer { gate.open() }
-        let path = "fixture-only/context.jsonl"
-        let hint = source.write(path, agent: .claude,
-                                data: Data(#"{"type":"assistant","sessionId":"ctx-1","message":{"content":"Proceed?"}}"#.utf8))
-        let hosts = HostRegistry(entries: [.init(source: source, launcher: LocalHostLauncher(folderEvidence: { _ in .unknown }))])
-        let app = model(try TempleDB.inMemory(), hosts: hosts)
-        XCTAssertTrue(app.openSessions.resume(ResumeRequest(host: .local, agent: .claude, id: "ctx-1", locator: hint,
-                                                            title: "Local session", launchDirectory: "/p")))
-        source.readGate = gate
+    /// The transcript is the one the engine verified, reported without
+    /// reading it again: a read that hangs does not hold the answer.
+    func testSessionsFocusedReportsTheEngineVerifiedTranscriptWithoutReading() async throws {
+        let id = "21111111-2222-4333-8444-555555555555"
+        let store = root.appendingPathComponent("claude")
+        let project = root.appendingPathComponent("project")
+        let folder = store.appendingPathComponent(project.path.replacingOccurrences(of: "/", with: "-"))
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("\(id).jsonl")
+        let turn = #"{"type":"user","sessionId":"\#(id)","cwd":"\#(project.path)","timestamp":"2026-12-01T10:00:00Z","message":{"content":"Check the deployment."}}"#
+        try Data(turn.utf8).write(to: file)
+        let db = try TempleDB.inMemory()
+        try db.join(sessionID: id, via: .imported, agent: .claude, locator: TranscriptLocator(localURL: file),
+                    core: SessionCore(directory: project.path, directorySource: .transcript, title: "first prompt"))
+        let source = LocalSessionSource(stores: [ClaudeSessionStore(root: store)], monitorChanges: false)
+        let hosts = HostRegistry(entries: [.init(source: source, launcher: LocalHostLauncher(folderEvidence: { _ in .exists }))])
+        let app = model(db, hosts: hosts)
+        let opened = await ask(app, ControlRequest(.sessionsOpen, id: id))
+        XCTAssertNil(opened.error, opened.error?.message ?? "")
+        let tab = try XCTUnwrap(app.openSessions.openTab(forSessionID: id))
+        app.terminalHasKeyboard = { $0 === tab }
+
+        var transcript: String?
+        let deadline = Date().addingTimeInterval(5)
+        while transcript == nil, Date() < deadline {
+            transcript = await ask(app, ControlRequest(.sessionsFocused)).session?.transcript
+            if transcript == nil { try? await Task.sleep(for: .milliseconds(20)) }
+        }
+        XCTAssertEqual(transcript, file.path, "the engine's verified transcript")
+
+        // Gone from disk now: the answer reports what the engine verified,
+        // without reading the file again to answer.
+        try FileManager.default.removeItem(at: file)
         let start = ContinuousClock.now
-        let waiting = await ask(app, ControlRequest(.sessionsContext))
-        XCTAssertLessThan(start.duration(to: .now), .seconds(1))
-        XCTAssertNotNil(waiting.context)
-        XCTAssertNil(waiting.context?.transcript, "not verified in time")
-        gate.open()
-        source.readGate = nil
-        let got = await ask(app, ControlRequest(.sessionsContext))
-        XCTAssertEqual(got.context?.session.id, "ctx-1")
-        XCTAssertEqual(got.context?.transcript, path)
+        let answer = await ask(app, ControlRequest(.sessionsFocused))
+        XCTAssertLessThan(start.duration(to: .now), .milliseconds(100))
+        XCTAssertEqual(answer.session?.transcript, file.path)
     }
 
     private func settle(_ condition: () throws -> Bool) async rethrows {

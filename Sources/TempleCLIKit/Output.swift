@@ -60,7 +60,8 @@ enum Output {
     /// The command line's JSON names are snake_case, every one of them: this
     /// strategy is the one place they are made, from the Swift names. No
     /// output is a dictionary keyed by data (a path, a host), which it would
-    /// rewrite too. The control socket between app and CLI keeps its own.
+    /// rewrite too. The socket's own encoder makes the same names
+    /// (`ControlProtocol.encoder`).
     static func json<T: Encodable>(_ value: T) -> String {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase

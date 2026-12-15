@@ -108,9 +108,10 @@ public protocol TerminalSurface: AnyObject {
     func navigateSearch(_ direction: TerminalSearchDirection)
     /// Tear the search down (highlights and count go with it).
     func endSearch()
-    /// The last `maxLines` non-blank lines on screen. A line the terminal
-    /// soft-wrapped comes back whole and counts once.
-    func readVisibleText(maxLines: Int) -> [String]
+    /// The non-blank lines on screen, top to bottom, trailing spaces
+    /// trimmed. The visible rows of a line the terminal soft-wrapped come
+    /// back joined; rows scrolled off screen are not read.
+    func visibleLines() -> [String]
 }
 
 /// What a drop or a paste hands over.
@@ -133,7 +134,7 @@ public extension TerminalSurface {
     func search(_ needle: String) {}
     func navigateSearch(_ direction: TerminalSearchDirection) {}
     func endSearch() {}
-    func readVisibleText(maxLines: Int) -> [String] { [] }
+    func visibleLines() -> [String] { [] }
 }
 
 @MainActor

@@ -121,17 +121,13 @@ extension AppModel {
             // An idle agent on a host is stopped now, as ⌘W stops it.
             openSessions.closeTab(tab.id)
             return ControlResponse(session: closed)
-        case .sessionsContext:
-            // The tab on screen, always: a helper that names one would get
-            // another tab's screen without knowing it.
-            if request.id != nil {
-                return .failure(.invalid, "sessions.context reads the tab on screen and takes no id.")
+        case .sessionsFocused:
+            // The terminal you are typing in, always: a request that named a
+            // session or a host could read a screen you are not looking at.
+            guard request.id == nil, request.host == nil else {
+                return .failure(.invalid, "sessions focused reads the terminal you are typing in, and takes no id or host.")
             }
-            if let requested = request.maxLines, requested < 0 {
-                return .failure(.invalid, "max_lines must be non-negative.")
-            }
-            let limit = min(request.maxLines ?? 25, 100)
-            return await controlFocusedContext(maxLines: limit)
+            return controlFocused(screen: request.screen ?? false)
         }
     }
 
@@ -162,68 +158,51 @@ extension AppModel {
             ?? openSessions.openProjectKeys.first { ControlPaths.sameFolder($0.path, directory) }
     }
 
-    /// Maximum encoded UTF-8 payload budget for `screen_lines` in `sessions.context`
-    /// so dense Unicode viewports stay well under `ControlProtocol.maxMessageBytes` (1 MiB).
-    nonisolated private static let maxContextScreenBytes = 64 * 1024
+    /// The most `screen_lines` may take on the wire: a screen is a few
+    /// kilobytes, and an answer must stay far under `maxMessageBytes`.
+    nonisolated static let maxScreenBytes = 64 * 1024
 
-    private static func boundScreenLines(_ lines: [String], budget: Int = maxContextScreenBytes) -> [String] {
-        guard budget > 0, !lines.isEmpty else { return [] }
+    /// The newest lines that fit `budget` as JSON. When even the newest does
+    /// not fit, its end is kept: the text nearest the cursor.
+    nonisolated static func boundScreenLines(_ lines: [String], budget: Int = maxScreenBytes) -> [String] {
+        let encoder = JSONEncoder()
         var kept: [String] = []
-        var used = 0
+        var used = 2
         for line in lines.reversed() {
-            // Measure JSON-encoded length (includes quotes + escaping overhead).
-            let encoded = (try? JSONEncoder().encode(line).count) ?? (line.utf8.count * 6 + 2)
-            if used + encoded + 1 <= budget {
+            let size = ((try? encoder.encode(line).count) ?? line.utf8.count * 6 + 2) + 1
+            if used + size <= budget {
                 kept.append(line)
-                used += encoded + 1
-            } else if kept.isEmpty {
-                // Keep a truncated prefix of the newest line if even one line exceeds budget.
-                let sliceBudget = max(budget / 6, 1)
-                let trimmed = String(decoding: line.utf8.prefix(sliceBudget), as: UTF8.self)
-                if !trimmed.isEmpty { kept.append(trimmed) }
-                break
-            } else {
-                break
+                used += size
+                continue
             }
+            if kept.isEmpty {
+                // As many scalars from the end as fit even escaped at six
+                // bytes each ("\u0001"), plus quotes and a comma.
+                let room = max((budget - used - 3) / 6, 0)
+                let tail = String(String.UnicodeScalarView(line.unicodeScalars.suffix(room)))
+                if !tail.isEmpty { kept.append(tail) }
+            }
+            break
         }
         return kept.reversed()
     }
 
-    private func controlFocusedContext(maxLines: Int) async -> ControlResponse {
-        guard let tab = openSessions.activeTab, tab.kind == .session else {
-            return .failure(.notFound, "No active session tab.")
+    /// `sessions.focused`: the session whose terminal has the keyboard, the
+    /// transcript the engine has verified for it (this Mac only; never read
+    /// again here, so the answer does not wait on the disk), and with
+    /// `screen` the lines its terminal shows.
+    private func controlFocused(screen: Bool) -> ControlResponse {
+        guard !overlayPresented, let tab = openSessions.activeTab, tab.kind == .session,
+              terminalHasKeyboard(tab) else {
+            return .failure(.notFound, "No session's terminal has the keyboard.")
         }
-        let session = ControlSessionContext.Session(controlSession(tab))
-        let rawLines = maxLines > 0 ? (tab.surface?.readVisibleText(maxLines: maxLines) ?? []) : []
-        let lines = Self.boundScreenLines(rawLines)
-
-        var transcriptPath: String?
+        var session = controlSession(tab)
         if let key = tab.sessionKey, key.host.isLocal,
-           let source = hostRegistry.entry(for: key.host)?.source {
-            let row = controlRow(key)
-            let storedHint = row?.state.transcriptPath.map { TranscriptLocator(host: key.host, path: $0) }
-            if let candidate = row?.transcript ?? tab.transcriptHint ?? storedHint,
-               candidate.host.isLocal {
-                let agent = tab.agent
-                var verified: String?
-                var reading = true
-                let read = Task {
-                    defer { reading = false }
-                    guard let check = try? await source.read(candidate, agent: agent, expecting: key.id, facts: false),
-                          check.identity == .verified, !Task.isCancelled else { return }
-                    verified = candidate.path
-                }
-                defer { read.cancel() }
-                let deadline = ContinuousClock.now + .milliseconds(150)
-                while reading && ContinuousClock.now < deadline {
-                    do { try await Task.sleep(for: .milliseconds(10)) } catch { break }
-                }
-                transcriptPath = verified
-            }
+           let transcript = controlRow(key)?.transcript, transcript.host.isLocal {
+            session.transcript = transcript.path
         }
-        return ControlResponse(context: ControlSessionContext(
-            session: session, screenLines: lines, transcript: transcriptPath
-        ))
+        let lines = screen ? Self.boundScreenLines(tab.surface?.visibleLines() ?? []) : nil
+        return ControlResponse(session: session, screenLines: lines)
     }
 
     /// Process facts only: whether the tab's process was launched, runs or
