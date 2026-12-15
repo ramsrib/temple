@@ -24,3 +24,7 @@ Vendor/
 # Local release credentials
 .env
 __pycache__/
+
+# The snapshot hook's output (TEMPLE_SNAPSHOT_DIR=<dir>, kill -USR1): review
+# captures, never committed. README images live in assets/ under their own names.
+snapshot-[0-9]*.png
