@@ -14,6 +14,11 @@ make demo-clean  # remove it
 Scripts/demo-app.sh  # the bundled equivalent's app: a renamed copy of dist/Temple.app
 ```
 
+The README screenshot and the GitHub social card come from `make readme-images`
+(`Scripts/readme-images.sh`): it resets the demo fixture, shoots Home dark at
+1440×900 and draws the card under GitHub's 1 MB upload limit. Uploading the card
+as the repo's social preview stays manual.
+
 Use `make demo` for anything visual: screenshots, UI verification, driving the app.
 
 Four traps, each hit for real:
