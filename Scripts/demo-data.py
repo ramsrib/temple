@@ -6,6 +6,7 @@ exposing real projects.
     ./Scripts/demo-data.py --prune  # deletes the sessions recorded in pruned.txt
     ./Scripts/demo-data.py --projects 16  # also seeds extra projects, up to 16 in all
     ./Scripts/demo-data.py --open-tabs    # after the import: a saved tab in each of them
+    ./Scripts/demo-data.py --readme       # the README's scene: see below
     make demo                       # seeds, imports, prunes, launches Temple
     make demo DEMO_PROJECTS=16      # the same, with 16 projects each holding a tab
 
@@ -14,6 +15,12 @@ wider than the window): the extra projects get one session each, and
 `--open-tabs`, run once the sessions are imported, saves a tab for every live
 project in the demo database. They restore as chips, so nothing is launched
 until one is opened.
+
+`--readme` seeds the same fixture plus one Antigravity conversation in
+acme-api, so that project has all three agents, and `--open-tabs` then saves
+a Claude Code, a Codex and an Antigravity tab there, none active: Temple
+opens on Home with the three tabs in its tab bar. `make readme-images` uses
+it. Plain seeds leave it out and are the same as before it existed.
 
 `--prune` plays Claude Code's retention cleanup: the PRUNED sessions are
 imported first (so they are Temple's), then their transcripts deleted, and
@@ -128,6 +135,11 @@ CODEX_SESSIONS = [
 
 # Antigravity CLI conversations (ADR-043): SQLite, shaped like `agy`'s own
 # (SESSION-FORMATS.md) — a summaries table and a database per conversation.
+# `--readme` only: acme-api's Antigravity conversation, so its tab bar can
+# hold one tab of each agent; and the file that tells `--open-tabs` to.
+README_ANTIGRAVITY = ("acme-api", "Webhook Retry Backoff", "add exponential backoff to the webhook retries", 25)
+README_TABS_LIST = f"{DEMO}/readme-tabs.txt"
+
 ANTIGRAVITY_SESSIONS = [
     ("pipeline", "Backfill Parallelization", "split the backfill by partition and run them in parallel", 150),
     ("notes-app", "", "profile the sync engine on a 10k note account", 2400),
@@ -159,7 +171,7 @@ def user_step_payload(text, when):
     return _varint_field(1, 14) + _field(5, _field(1, stamp)) + _field(19, _field(2, text.encode()))
 
 
-def write_antigravity_store():
+def write_antigravity_store(sessions):
     conversations = f"{ANTIGRAVITY_STORE}/conversations"
     os.makedirs(conversations, exist_ok=True)
     summaries = sqlite3.connect(f"{ANTIGRAVITY_STORE}/conversation_summaries.db")
@@ -167,7 +179,7 @@ def write_antigravity_store():
         title text NOT NULL DEFAULT '', preview text NOT NULL DEFAULT '', step_count integer NOT NULL DEFAULT 0,
         last_modified_time datetime NOT NULL, workspace_uris text NOT NULL,
         parent_conversation_id text NOT NULL DEFAULT '')""")
-    for name, title, prompt, minutes_ago in ANTIGRAVITY_SESSIONS:
+    for name, title, prompt, minutes_ago in sessions:
         cid = str(uuid.uuid4())
         seeded_ids.append(cid)
         when = now - timedelta(minutes=minutes_ago)
@@ -214,7 +226,7 @@ def write(path, lines, when):
     os.utime(path, (when.timestamp(), when.timestamp()))
 
 
-def main(projects=None):
+def main(projects=None, readme=False):
     # Checked before anything is removed: a count out of range leaves the
     # last seed as it was.
     fewest, most = len(CLAUDE_SESSIONS), len(CLAUDE_SESSIONS) + len(EXTRA_PROJECTS)
@@ -234,6 +246,12 @@ def main(projects=None):
             fh.write("".join(f"{PROJECTS}/{name}\n" for name in claude_sessions))
     elif os.path.exists(OPEN_TABS_LIST):
         os.remove(OPEN_TABS_LIST)
+    antigravity_sessions = ANTIGRAVITY_SESSIONS + ([README_ANTIGRAVITY] if readme else [])
+    if readme:
+        with open(README_TABS_LIST, "w") as fh:
+            fh.write(f"{PROJECTS}/{README_ANTIGRAVITY[0]}\n")
+    elif os.path.exists(README_TABS_LIST):
+        os.remove(README_TABS_LIST)
 
     for name, sessions in claude_sessions.items():
         cwd = f"{PROJECTS}/{name}"
@@ -297,12 +315,12 @@ def main(projects=None):
         for entry in sorted(history, key=lambda e: e["ts"]):
             fh.write(json.dumps(entry) + "\n")
 
-    write_antigravity_store()
+    write_antigravity_store(antigravity_sessions)
     with open(SEEDED_LIST, "w") as fh:
         fh.write("".join(f"{sid}\n" for sid in seeded_ids))
 
     total = (sum(len(v) for v in claude_sessions.values()) + len(PRUNED_SESSIONS) + len(CODEX_SESSIONS)
-             + len(ANTIGRAVITY_SESSIONS))
+             + len(antigravity_sessions))
     print(f"seeded {total} sessions across {len(claude_sessions) + 1} projects in {DEMO}")
 
 
@@ -348,6 +366,27 @@ def open_tabs():
             db.execute("""INSERT INTO open_tabs (project_path, host, session_id, position, agent, title, active)
                           VALUES (?, '', ?, 0, ?, '', 0)""", (directory, row[0], row[1]))
             added += 1
+        # `--readme`: one tab per agent in its project, newest of each,
+        # Claude Code first, none active.
+        readme_dirs = []
+        if os.path.exists(README_TABS_LIST):
+            with open(README_TABS_LIST) as fh:
+                readme_dirs = [line.strip() for line in fh if line.strip()]
+        for directory in readme_dirs:
+            if db.execute("SELECT 1 FROM open_tabs WHERE host = '' AND project_path = ?",
+                          (directory,)).fetchone():
+                sys.exit(f"--readme: {directory} already has saved tabs; reset the fixture "
+                         "(make readme-images does) so Home opens in front of exactly these three")
+            for position, agent in enumerate(("claude", "codex", "antigravity")):
+                row = next((r for r in db.execute(
+                    """SELECT id FROM session_state WHERE host = '' AND directory = ? AND archived = 0
+                       AND COALESCE(agent, 'claude') = ? ORDER BY last_active_at DESC""", (directory, agent))
+                    if r[0] in seeded), None)
+                if row is None:
+                    sys.exit(f"--readme: no seeded {agent} session in {directory}")
+                db.execute("""INSERT INTO open_tabs (project_path, host, session_id, position, agent, title, active)
+                              VALUES (?, '', ?, ?, ?, '', 0)""", (directory, row[0], position, agent))
+                added += 1
     db.close()
     if stale or added:
         print(f"demo database: {len(stale)} sessions from an earlier seed removed, {added} tabs saved")
@@ -375,6 +414,8 @@ if __name__ == "__main__":
         open_tabs()
     elif len(args) == 2 and args[0] == "--projects" and args[1].isdigit():
         main(projects=int(args[1]))
+    elif args == ["--readme"]:
+        main(readme=True)
     elif not args:
         main()
     else:

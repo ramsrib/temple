@@ -7,7 +7,8 @@
 #
 # Demo data only: a fresh fixture in /private/tmp/temple-demo and the SwiftPM
 # binary, whose window frame lands in its own `temple-app` defaults domain,
-# never the owner's. Home screen, dark, 1440×900 window. Run it with the
+# never the owner's. Home screen in front of a Claude Code, a Codex and an
+# Antigravity tab (demo-data.py --readme), dark, 1440×900 window. Run it with the
 # screen unlocked: a locked session skips usage reads, so the shot would
 # have no usage meter, and the script refuses.
 #
@@ -81,9 +82,10 @@ fi
 # demo would be in the shot), as demo-clean.py's own reset does.
 rm -rf "$DEMO"
 defaults delete com.sriramb.temple.demo.settings >/dev/null 2>&1 || true
-./Scripts/demo-data.py
+./Scripts/demo-data.py --readme            # acme-api gets one session of each agent
 .build/debug/templectl --import-all
 ./Scripts/demo-data.py --prune
+./Scripts/demo-data.py --open-tabs         # a tab of each, none active: Home in front
 pruned=$(wc -l <"$DEMO/pruned.txt" | tr -d ' ')
 
 # Place the window on the main screen away from the pointer; print the frame
