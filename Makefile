@@ -3,7 +3,7 @@ APP := dist/$(APP_NAME).app
 DEST := /Applications/$(APP_NAME).app
 BUNDLE_ID := com.sriramb.temple
 
-.PHONY: build test run demo demo-clean ghostty app open install stage release release-notes version clean
+.PHONY: build test run demo demo-clean readme-images ghostty app open install stage release release-notes version clean
 
 # The SDK the SwiftPM targets build and link against, resolved once and shared
 # with Scripts/check-sdk-linkage.sh: Package.swift hands SDKROOT to the link
@@ -40,6 +40,9 @@ demo: build ## Run against a fake session store (screenshots, demos — no real 
 	 TEMPLE_STATE_DIR=/private/tmp/temple-demo/state \
 	 TEMPLE_DEFAULTS_SUITE=com.sriramb.temple.demo.settings \
 	 .build/debug/temple-app
+
+readme-images: ## Retake assets/screenshot.png and redraw assets/social-card.png (demo data, dark, under GitHub's 1 MB limit)
+	@./Scripts/readme-images.sh
 
 demo-clean: ## Remove the demo store, demo state, and the sessions it started in the agents' real stores
 	@./Scripts/demo-clean.py
