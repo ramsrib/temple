@@ -1845,7 +1845,7 @@ inert responder.
 ---
 
 ## ADR-034 — A `temple` command line for the sessions you have open
-**Date:** 2026-10-13 · **Status:** Accepted; amended by ADR-036 (sessions close refuses a working session on a host, --force detaches; sessions new is this Mac only)
+**Date:** 2026-10-13 · **Status:** Accepted; amended by ADR-036 (sessions close refuses a working session on a host, --force detaches; sessions new is this Mac only; amended 2026-12-14 (`sessions.context`, a socket-only read of the tab on screen))
 
 Temple's job is managing many Claude and Codex sessions at once: projects
 scope them, each project holds its tabs, History keeps the rest, and nothing
@@ -2081,6 +2081,28 @@ CDP attach) separately from tab management, and so should this.
 - Requests and responses both carry the protocol version, read before
   anything else; any other version is refused in either direction, not
   guessed at. Old versions, when there are any, get adapters on purpose.
+
+**Amended 2026-12-14: `sessions.context`, the tab on screen for a helper.**
+abra's dictation repair needs to know what you are looking at when you
+speak: the session on screen, its last lines and its transcript. The
+socket's `sessions.context` returns exactly that, and nothing else.
+
+- **It reads the screen, which nothing else on the socket did.** Every other
+  command reports facts about a session; this one returns up to `max_lines`
+  (default 25, at most 100, 0 for none) of the newest non-blank lines the
+  tab shows, a host tab's included. Whatever the agent printed can be in
+  them. Accepted because the socket was already your user's only (mode
+  0600, peer uid checked), and a process running as you can read the
+  transcripts on disk anyway.
+- **The tab on screen, never a named one.** It takes no id and refuses one,
+  so a helper never gets the screen of a tab other than the one you see.
+  Lines are as the terminal holds them: a line it soft-wrapped counts once.
+- **Socket only, no `temple` verb.** It is for a helper running beside
+  Temple, not for a person at a prompt; `sessions get` already answers the
+  rest. The answer is the session's identity fields (`"id": null` while
+  pending), `screen_lines`, and `transcript` when the host verifies it
+  within 150 ms, as `get` reports it. Additive to protocol 4: a Temple
+  without it answers with an error, and abra falls back to `sessions.ls`.
 
 ## ADR-035 — The usage meter keeps the token it read
 **Date:** 2026-10-15 · **Status:** Accepted (amends ADR-022)

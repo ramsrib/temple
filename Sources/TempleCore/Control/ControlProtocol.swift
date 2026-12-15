@@ -60,7 +60,8 @@ public struct ControlRequest: Codable, Equatable, Sendable {
     public var cli: Agent?
     public var term: String?
     public var force: Bool?
-    /// Maximum viewport lines to return (`sessions.context`).
+    /// The most lines of the visible screen `sessions.context` returns, the
+    /// newest kept. A line the terminal soft-wrapped counts once.
     public var maxLines: Int?
 
     public init(_ command: Command, id: String? = nil, host: String? = nil, directory: String? = nil, cli: Agent? = nil,
@@ -217,9 +218,10 @@ public struct ControlError: Codable, Equatable, Sendable, Error {
     }
 }
 
-/// Focused tab snapshot returned by `sessions.context` for external helpers
-/// (such as local dictation repair) — works on both local and remote SSH tabs.
-/// Uses a dedicated snake_case session payload so every wire key is snake_case.
+/// The active tab, as `sessions.context` returns it to a helper on this Mac
+/// (abra's dictation repair): what its terminal shows, and the transcript
+/// once it is verified. Local and host tabs alike (ADR-034, amended
+/// 2026-12-14).
 public struct ControlSessionContext: Codable, Equatable, Sendable {
     public struct Session: Codable, Equatable, Sendable {
         public var id: String?
@@ -230,7 +232,7 @@ public struct ControlSessionContext: Codable, Equatable, Sendable {
         public var state: ControlSession.State
         public var focused: Bool
 
-        public init(id: String?, host: String = "", cli: Agent, project: String, title: String,
+        public init(id: String?, host: String, cli: Agent, project: String, title: String,
                     state: ControlSession.State, focused: Bool) {
             self.id = id; self.host = host; self.cli = cli; self.project = project
             self.title = title; self.state = state; self.focused = focused
@@ -239,6 +241,22 @@ public struct ControlSessionContext: Codable, Equatable, Sendable {
         public init(_ session: ControlSession) {
             self.init(id: session.id, host: session.host, cli: session.cli, project: session.project,
                       title: session.title, state: session.state, focused: session.focused)
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case id, host, cli, project, title, state, focused
+        }
+
+        /// A pending session says `"id": null`, as `sessions get` does.
+        public func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(id, forKey: .id)
+            try container.encode(host, forKey: .host)
+            try container.encode(cli, forKey: .cli)
+            try container.encode(project, forKey: .project)
+            try container.encode(title, forKey: .title)
+            try container.encode(state, forKey: .state)
+            try container.encode(focused, forKey: .focused)
         }
     }
 

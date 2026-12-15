@@ -1383,6 +1383,12 @@ it ships in, the same number About shows.
   `transcript` is the path of a transcript Temple has just verified as this
   session's, and is left out when that check fails or does not finish in
   time. Unavailable fields are omitted, including on remote hosts.
+- **The socket also answers `sessions.context`, with no `temple` verb**, for
+  a helper beside Temple (abra's dictation repair): the session on screen,
+  the newest `max_lines` non-blank lines its terminal shows (default 25, at
+  most 100; a soft-wrapped line counts once) and its transcript once
+  verified. It always reads the tab on screen and refuses an id
+  ([ADR-034](./DECISIONS.md#adr-034--a-temple-command-line-for-the-sessions-you-have-open), amended 2026-12-14).
 - **`sessions close` is `⌘W`**: it refuses while the agent is working unless
   given `--force`.
 - **An id names this Mac's session**: `get`, `open` and `close` act on this

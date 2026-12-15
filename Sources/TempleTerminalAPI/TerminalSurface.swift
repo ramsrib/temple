@@ -108,7 +108,8 @@ public protocol TerminalSurface: AnyObject {
     func navigateSearch(_ direction: TerminalSearchDirection)
     /// Tear the search down (highlights and count go with it).
     func endSearch()
-    /// Read up to `maxLines` recent non-empty lines from the visible viewport.
+    /// The last `maxLines` non-blank lines on screen. A line the terminal
+    /// soft-wrapped comes back whole and counts once.
     func readVisibleText(maxLines: Int) -> [String]
 }
 

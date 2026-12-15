@@ -122,6 +122,11 @@ extension AppModel {
             openSessions.closeTab(tab.id)
             return ControlResponse(session: closed)
         case .sessionsContext:
+            // The tab on screen, always: a helper that names one would get
+            // another tab's screen without knowing it.
+            if request.id != nil {
+                return .failure(.invalid, "sessions.context reads the tab on screen and takes no id.")
+            }
             if let requested = request.maxLines, requested < 0 {
                 return .failure(.invalid, "max_lines must be non-negative.")
             }

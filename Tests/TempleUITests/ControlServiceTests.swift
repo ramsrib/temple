@@ -584,6 +584,48 @@ final class ControlServiceTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(bounded.context?.screenLines).isEmpty)
     }
 
+    /// A pending Codex tab says `"id": null`, as `sessions get` does, and the
+    /// command reads the tab on screen only: naming one is refused.
+    func testSessionsContextKeepsAPendingIDAndTakesNoID() async throws {
+        let app = model(try TempleDB.inMemory())
+        let pending = app.openSessions.newSession(agent: .codex, project: Fixture.key("/p/b"))
+        XCTAssertNil(pending.sessionID)
+        let answer = await ask(app, ControlRequest(.sessionsContext, maxLines: 0))
+        let respObj = try JSONSerialization.jsonObject(with: JSONEncoder().encode(answer)) as? [String: Any]
+        let sessObj = try XCTUnwrap((respObj?["context"] as? [String: Any])?["session"] as? [String: Any])
+        XCTAssertTrue(sessObj["id"] is NSNull, "a pending session's id is null, not missing")
+
+        let named = await ask(app, ControlRequest(.sessionsContext, id: "anything"))
+        XCTAssertEqual(named.error?.code, .invalid)
+        XCTAssertNil(named.context)
+    }
+
+    /// The transcript path comes back once the host verifies it, and a read
+    /// that hangs leaves it out without holding the reply.
+    func testSessionsContextReturnsTheTranscriptOnceItVerifies() async throws {
+        let source = FakeHostSource(host: .local)
+        let gate = FakeGate()
+        defer { gate.open() }
+        let path = "fixture-only/context.jsonl"
+        let hint = source.write(path, agent: .claude,
+                                data: Data(#"{"type":"assistant","sessionId":"ctx-1","message":{"content":"Proceed?"}}"#.utf8))
+        let hosts = HostRegistry(entries: [.init(source: source, launcher: LocalHostLauncher(folderEvidence: { _ in .unknown }))])
+        let app = model(try TempleDB.inMemory(), hosts: hosts)
+        XCTAssertTrue(app.openSessions.resume(ResumeRequest(host: .local, agent: .claude, id: "ctx-1", locator: hint,
+                                                            title: "Local session", launchDirectory: "/p")))
+        source.readGate = gate
+        let start = ContinuousClock.now
+        let waiting = await ask(app, ControlRequest(.sessionsContext))
+        XCTAssertLessThan(start.duration(to: .now), .seconds(1))
+        XCTAssertNotNil(waiting.context)
+        XCTAssertNil(waiting.context?.transcript, "not verified in time")
+        gate.open()
+        source.readGate = nil
+        let got = await ask(app, ControlRequest(.sessionsContext))
+        XCTAssertEqual(got.context?.session.id, "ctx-1")
+        XCTAssertEqual(got.context?.transcript, path)
+    }
+
     private func settle(_ condition: () throws -> Bool) async rethrows {
         let deadline = Date().addingTimeInterval(3)
         while try !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
