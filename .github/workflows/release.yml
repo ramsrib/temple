@@ -125,6 +125,9 @@ jobs:
 
   release:
     needs: engine
+    # The signing and notary secrets live in this environment, which only
+    # main may deploy to: a workflow run from any other branch never sees them.
+    environment: release
     runs-on: xcode-27
     timeout-minutes: 90
     permissions:

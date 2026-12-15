@@ -126,7 +126,10 @@ Then either:
   the last run builds it again, about 6 minutes. Every run also uploads
   the engine as an artifact named for its stamp, kept 90 days:
   `Scripts/fetch-engine.sh` installs it on a Mac, faster than building it.
-- **Secrets** (Settings → Secrets and variables → Actions):
+- **Secrets**, in the `release` environment (Settings → Environments →
+  release), which only `main` may deploy to, so a workflow run from any
+  other branch never sees them. Not repository secrets, which every
+  workflow on every branch can read:
 
   | Secret | Value |
   |---|---|
@@ -137,8 +140,8 @@ Then either:
   | `NOTARY_ISSUER` | its Issuer ID |
 
   Set them from the Mac that holds them, for example
-  `base64 -i developer-id.p12 | gh secret set TEMPLE_DEVELOPER_ID_P12 -R ramsrib/temple`
-  and `gh secret set NOTARY_KEY_P8 -R ramsrib/temple < AuthKey_<KEYID>.p8`.
+  `base64 -i developer-id.p12 | gh secret set TEMPLE_DEVELOPER_ID_P12 --env release -R ramsrib/temple`
+  and `gh secret set NOTARY_KEY_P8 --env release -R ramsrib/temple < AuthKey_<KEYID>.p8`.
   The Developer ID certificate expires on 2027-02-01, with the intermediate
   that issued it (the original "Developer ID Certification Authority"). A
   release after that fails at signing; renew it then:
