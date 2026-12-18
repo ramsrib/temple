@@ -96,6 +96,18 @@ enum Palette {
         dark: NSColor(srgbRed: 0.20, green: 0.20, blue: 0.21, alpha: 1)
     )
 
+    /// Crisper opaque outline for the active attached tab silhouette so it
+    /// separates cleanly even when surrounded on both sides by coloured tabs.
+    /// Kept opaque so the concave bottom flares never alpha-stack over
+    /// `tabStripHairline`.
+    static let activeTabStroke = Color(
+        light: NSColor(srgbRed: 0xB8 / 255.0, green: 0xB8 / 255.0, blue: 0xC0 / 255.0, alpha: 1),
+        dark: NSColor(srgbRed: 0x50 / 255.0, green: 0x50 / 255.0, blue: 0x58 / 255.0, alpha: 1)
+    )
+
+    /// Subtle upward lift shadow on the active tab's open-bottom outline.
+    static let activeTabLiftShadow = mono(light: 0.0, 0.10, dark: 0.0, 0.50)
+
     /// Active tab surface in the titlebar: pure white (`#FFFFFF`, Adwaita Light)
     /// in light mode and `#1C1C1F` (Adwaita Dark) in dark mode so active
     /// session tabs merge seamlessly into the terminal pane below.
@@ -135,6 +147,23 @@ enum Palette {
                 resolved = base.usingColorSpace(.sRGB) ?? base
             }
             return resolved.withAlphaComponent(isDark ? alpha.dark : alpha.light)
+        })
+    }
+
+    /// Top-edge tint for a coloured active tab's top-to-bottom fade: keeps the
+    /// session's colour clearly visible across the top of the tab while fading
+    /// to pure `activeTabSurface` before the bottom edge so the tab stays
+    /// brighter than surrounding coloured tabs and merges cleanly into the
+    /// terminal below.
+    static func activeTabTopWash(_ mark: Color) -> Color {
+        let base = NSColor(mark)
+        return Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            var resolved = base
+            appearance.performAsCurrentDrawingAppearance {
+                resolved = base.usingColorSpace(.sRGB) ?? base
+            }
+            return resolved.withAlphaComponent(isDark ? 0.20 : 0.12)
         })
     }
 

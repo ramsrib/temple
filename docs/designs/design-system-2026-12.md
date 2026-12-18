@@ -60,7 +60,8 @@ number.
 | `selectionFill` | `black 8.5%` | `white 13%` | Selected rows in sidebar, `⌘K`, `⌘N`, `⌃⇥`, History |
 | `hoverFill` | `black 3%` | `white 4.5%` | Hover tint, clearly quieter than `selectionFill` |
 | `hairline` | `black 11%` | `white 13%` | 1 pt dividers and card edges |
-| `tabStripHairline` | `#DBDBDE` (opaque) | `#333336` (opaque) | 1 pt titlebar bottom divider and `AttachedTabShape` outline (opaque so overlapping concave flares never double-brighten) |
+| `tabStripHairline` | `#DBDBDE` (opaque) | `#333336` (opaque) | 1 pt titlebar bottom divider (opaque so overlapping concave flares never double-brighten) |
+| `activeTabStroke` | `#B8B8C0` (opaque) | `#505058` (opaque) | Crisper opaque 1 pt open-bottom outline on `AttachedTabShape` with a subtle upward lift shadow so the active tab stands out even when flanked by coloured tabs |
 | `quietText` | `.secondary @ 80%` | `.secondary @ 80%` | Small metadata (10.5–12 pt ages, key hints, panel footers) where `.tertiary` fails contrast |
 
 ### Curated Session Colour Marks (`TabColorMark`)
@@ -75,8 +76,8 @@ swatches (persisted `rawValue`s unchanged: `red`, `orange`, `yellow`, `green`,
 - **How they render:** `Palette.markWash` resolves each dynamic swatch in the
   active drawing appearance before applying alpha (`selected: 14% / 22%`,
   `hovering: 9% / 14%`, `resting: 5.5% / 9%`).
-- **Rule:** Coloured active tabs use the **same quiet neutral `Palette.hairline`**
-  as uncoloured tabs — never a saturated coloured stroke.
+- **Rule:** Coloured active tabs use the **same quiet neutral `Palette.activeTabStroke`**
+  (blending into `Palette.tabStripHairline` at the foot tips) as uncoloured tabs — never a saturated coloured stroke.
 
 ---
 
@@ -86,7 +87,7 @@ swatches (persisted `rawValue`s unchanged: `red`, `orange`, `yellow`, `green`,
 - **Full-height, zero-gap tabs** (no vertical gap above the tab, no horizontal
   gap between tabs).
 - **Muted trough + bright active tab:** `MainContentView` paints
-  `Palette.tabStripBackground` and a `1 pt` `Palette.hairline` inside the top
+  `Palette.tabStripBackground` and a `1 pt` `Palette.tabStripHairline` inside the top
   titlebar safe area behind the titlebar accessory when tabs are open. Child
   pages with their own background (e.g. `HistoryTabView`) must use
   `ignoresSafeAreaEdges: []` so they never paint over the titlebar trough.
@@ -95,12 +96,15 @@ swatches (persisted `rawValue`s unchanged: `red`, `orange`, `yellow`, `green`,
   feet on the active tab (`zIndex: 1`, overlapping adjacent inactive chips so
   no dark crevices appear beside coloured neighbours, with `6 pt` horizontal
   padding on `TabStripChipsRow` so the first and last tabs never clip), with an
-  open-bottom `1 pt` `Palette.hairline` that joins the titlebar divider
-  tangentially on both flanks. Inactive chips abut with `0 pt` layout gap and
+  open-bottom `1 pt` `Palette.activeTabStroke` + subtle upward lift shadow that
+  joins the titlebar divider tangentially on both flanks. Coloured active tabs
+  carry a top-to-bottom linear fade (`Palette.activeTabTopWash`: `12%` light /
+  `20%` dark → `0%` at `75%` height) over opaque `activeTabSurface` and a
+  `.semibold` title so they retain their colour mark while staying noticeably
+  brighter than surrounding coloured inactive tabs and merging seamlessly into
+  the terminal below. Inactive chips abut with `0 pt` layout gap and
   draw the `1 pt × 16 pt` boundary tick as a leading `.overlay` so adjacent
-  coloured inactive tabs never show a `1 pt` trough slit. The active tab's
-  opaque `activeTabSurface` covers the `1 pt` divider under it and merges
-  seamlessly into the terminal below.
+  coloured inactive tabs never show a `1 pt` trough slit.
 - **Dragged tab:** lifts into a 4-corner `Radius.card` card with shadow; all
   state layers stay in the view tree toggled by `.opacity` (never `if`-branch
   swaps, which caused ghost cross-fades on drop).

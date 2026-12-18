@@ -257,7 +257,9 @@ final class TabStripContainerView: NSView {
     /// `maxOffset` inflated until BOTH had shrunk. The frame is only the
     /// fallback for the moment before the first preference pass reports.
     private var effectiveContentWidth: CGFloat {
-        chipFrames.last?.maxX ?? chipsHost.frame.width
+        // Include the strip's trailing horizontal padding so scrolling to the
+        // rightmost chip leaves room for its 6 pt concave right foot.
+        chipFrames.last.map { $0.maxX + TabStripChipsRow.horizontalPadding } ?? chipsHost.frame.width
     }
 
     private var maxOffset: CGFloat {

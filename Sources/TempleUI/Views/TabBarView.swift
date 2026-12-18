@@ -175,6 +175,10 @@ struct TabStripChipsRow: View {
     @State private var dragSlotMinX: CGFloat = 0
     /// Inter-chip gap, captured at grab (chips abut cleanly with overlay ticks).
     @State private var dragGap: CGFloat = 0
+    /// Horizontal strip padding giving the first and last active tabs room for
+    /// their 6 pt outward-flaring bottom feet without clipping at the edges.
+    static let horizontalPadding: CGFloat = 6
+
     @State private var frames: [SessionTab.ID: CGRect] = [:]
     @State private var pendingReveal: SessionTab.ID?
 
@@ -242,7 +246,7 @@ struct TabStripChipsRow: View {
                                value: visible.map(\.id))
             }
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, Self.horizontalPadding)
         .coordinateSpace(name: "temple.chipsRow")
         .onPreferenceChange(ChipFramesKey.self) { new in
             frames = new
@@ -643,7 +647,7 @@ private struct TabChip: View {
                     if editing {
                         TextField("", text: $draft)
                             .textFieldStyle(.plain)
-                            .font(.system(size: 12, weight: isActive ? .medium : .regular))
+                            .font(.system(size: 12, weight: isActive ? .semibold : .regular))
                             .focused($editFocused)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .onSubmit(commitRename)
@@ -653,11 +657,11 @@ private struct TabChip: View {
                             }
                     } else {
                         Text(displayTitle)
-                            // In hand keeps its resting weight (a jump to .medium
+                            // In hand keeps its resting weight (a jump to .semibold
                             // reads as blur mid-motion) but takes primary ink —
                             // secondary gray over the lifted skin made the title
                             // recede exactly when it matters.
-                            .font(.system(size: 12, weight: isActive ? .medium : .regular))
+                            .font(.system(size: 12, weight: isActive ? .semibold : .regular))
                             .foregroundStyle(isActive || dragged ? AnyShapeStyle(.primary)
                                                                  : AnyShapeStyle(.secondary))
                             .lineLimit(1)
@@ -868,6 +872,38 @@ private struct TabChip: View {
             // active tabs lift onto `activeTabSurface` for full text contrast.
             isActive ? .clear : hovering ? Palette.hoverFill : .clear
         }
+        let activeTopTint: Color = colorMark.map { Palette.activeTabTopWash($0.color) } ?? .clear
+        let activeFade = LinearGradient(
+            stops: [
+                .init(color: activeTopTint, location: 0),
+                .init(color: .clear, location: 0.75),
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        // Hold the crisper active outline across the upper silhouette, then
+        // blend seamlessly into `tabStripHairline` across the bottom 6 pt foot
+        // curve so the tangent join has zero step in tone.
+        let activeStrokeGradient = LinearGradient(
+            stops: [
+                .init(color: Palette.activeTabStroke, location: 0),
+                .init(color: Palette.activeTabStroke, location: 0.80),
+                .init(color: Palette.tabStripHairline, location: 1.0),
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        // Fade the upward lift shadow out before the bottom edge so no shadow
+        // blur ever darkens the active tab's merge into the terminal below.
+        let topLiftMask = LinearGradient(
+            stops: [
+                .init(color: .black, location: 0),
+                .init(color: .black, location: 0.75),
+                .init(color: .clear, location: 0.95),
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
         return ZStack {
             // Resting / hovered inactive tab background (flush full-height on
             // the muted trough, behind the active tab's smooth flared silhouette).
@@ -877,10 +913,21 @@ private struct TabChip: View {
 
             // Active attached tab: rounded top corners + smooth concave bottom
             // flares seamlessly joining the 1 pt bottom divider on both sides.
+            // Coloured active tabs fade from their top tint into pure
+            // `activeTabSurface` so they stay brighter than surrounding pastel
+            // tabs and merge cleanly into the terminal below.
             ZStack {
+                activeFillShape
+                    .fill(Palette.activeTabSurface)
+                    .shadow(color: Palette.activeTabLiftShadow, radius: 3, y: -1)
+                    .mask {
+                        topLiftMask
+                            .padding(.horizontal, -10)
+                            .padding(.top, -8)
+                    }
                 activeFillShape.fill(Palette.activeTabSurface)
-                activeFillShape.fill(wash)
-                activeStrokeShape.stroke(Palette.tabStripHairline, lineWidth: 1)
+                activeFillShape.fill(activeFade)
+                activeStrokeShape.stroke(activeStrokeGradient, lineWidth: 1)
             }
             .opacity(isActive && !dragged ? 1 : 0)
 
