@@ -12,6 +12,8 @@ public enum TempleCLI {
         case ok = 0
         case failure = 1
         case usage = 2
+        /// `sessions wait` ran out of time.
+        case timeout = 3
     }
 
     /// Where output goes; tests capture it.
@@ -62,10 +64,15 @@ public enum TempleCLI {
             let runner = Runner(invocation: invocation, console: console, transport: transport,
                                 history: history ?? readHistory, workingDirectory: workingDirectory)
             do {
-                try await runner.run()
-                return .ok
+                return try await runner.run()
             } catch let error as CLIError {
-                console.err("temple: \(error.message)")
+                if invocation.json {
+                    // A caller reading JSON reads refusals as JSON too.
+                    console.out(Output.json(RefusalOutput(error: ControlError(error.code, error.message,
+                                                                              reason: error.reason))))
+                } else {
+                    console.err("temple: \(error.message)")
+                }
                 return .failure
             } catch {
                 console.err("temple: \(error)")
@@ -107,7 +114,16 @@ public enum TempleCLI {
 
 struct CLIError: Error {
     let message: String
+    var code: ControlError.Code = .refused
+    var reason: ControlError.Reason?
     init(_ message: String) { self.message = message }
+    init(_ error: ControlError) { message = error.message; code = error.code; reason = error.reason }
+    init(_ message: String, reason: ControlError.Reason) { self.message = message; self.reason = reason }
+}
+
+/// A refusal as `--json` prints it.
+struct RefusalOutput: Encodable {
+    let error: ControlError
 }
 
 @MainActor
@@ -118,11 +134,14 @@ private struct Runner {
     let history: TempleCLI.HistoryRead
     let workingDirectory: String
 
-    func run() async throws {
+    func run() async throws -> TempleCLI.Exit {
         switch invocation.noun {
-        case .projects, .sessions: try runLive()
+        case .projects, .sessions:
+            if invocation.noun == .sessions, invocation.verb == .wait { return try runWait() }
+            try runLive()
         case .history: try await runHistory()
         }
+        return .ok
     }
 
     private func folder(_ path: String) -> String {
@@ -148,13 +167,43 @@ private struct Runner {
         case (.sessions, .get):
             request = ControlRequest(.sessionsGet, id: invocation.argument, host: invocation.host)
         case (.sessions, .new):
-            let directory = folder(invocation.argument ?? ".")
-            var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: directory, isDirectory: &isDirectory), isDirectory.boolValue else {
-                throw CLIError("\(directory) is not a folder")
+            let directory: String
+            if let host = invocation.host, !HostID(cliValue: host).isLocal {
+                // A folder on that machine, as it names it: nothing here can check it.
+                guard let named = invocation.argument else {
+                    throw CLIError("sessions new --host needs the folder on \(host)")
+                }
+                directory = named
+            } else {
+                directory = folder(invocation.argument ?? ".")
+                var isDirectory: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: directory, isDirectory: &isDirectory), isDirectory.boolValue else {
+                    throw CLIError("\(directory) is not a folder")
+                }
             }
-            request = ControlRequest(.sessionsNew, directory: directory, cli: invocation.cli)
+            var prompt = invocation.prompt
+            if let path = invocation.promptFile { prompt = try readText(path, what: "the prompt") }
+            request = ControlRequest(.sessionsNew, host: invocation.host, directory: directory, cli: invocation.cli,
+                                     prompt: prompt, name: invocation.name,
+                                     background: invocation.background ? true : nil)
             launches = true
+        case (.sessions, .read):
+            request = ControlRequest(.sessionsRead, id: invocation.argument, host: invocation.host,
+                                     screen: invocation.screen ? true : nil, limit: invocation.limit)
+            // A host's transcript is read over ssh, each try up to 20 s:
+            // wait as long as Temple may take to answer, as an acting verb does.
+            timeout = ControlServer.answerWindow
+        case (.sessions, .send):
+            let text: String
+            if invocation.arguments.count == 2 {
+                text = invocation.arguments[1]
+            } else if let path = invocation.file {
+                text = try readText(path, what: "the message")
+            } else {
+                text = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
+            }
+            request = ControlRequest(.sessionsSend, id: invocation.argument, host: invocation.host, text: text)
+            acts = true
         case (.sessions, .open):
             request = ControlRequest(.sessionsOpen, id: invocation.argument, host: invocation.host)
             launches = true
@@ -178,11 +227,53 @@ private struct Runner {
             response = try transport.send(request, timeout)
         } catch ControlClientError.notRunning {
             throw CLIError("Temple isn't running")
+        } catch ControlClientError.mismatch(let message) {
+            throw CLIError(message)
         } catch ControlClientError.transport(let message) {
-            throw CLIError(acts ? "\(message); it may still have acted, check `temple sessions ls`" : message)
+            guard acts else { throw CLIError(message) }
+            let check = invocation.verb == .send ? "temple sessions read --screen" : "temple sessions ls"
+            throw CLIError("\(message); it may still have acted, check `\(check)`", reason: .outcomeUnknown)
         }
-        if let error = response.error { throw CLIError(error.message) }
+        if let error = response.error { throw CLIError(error) }
         print(response)
+    }
+
+    private func readText(_ path: String, what: String) throws -> String {
+        let url = URL(fileURLWithPath: path, relativeTo: URL(fileURLWithPath: workingDirectory, isDirectory: true))
+        guard let data = try? Data(contentsOf: url) else { throw CLIError("could not read \(what) from \(path)") }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// `sessions wait`: rounds of at most `ControlServer.maxWait`, asked
+    /// again until the caller's `--timeout` (none: as long as it takes).
+    private func runWait() throws -> TempleCLI.Exit {
+        let started = Date()
+        while true {
+            var round = ControlProtocol.maxWait
+            if let timeout = invocation.timeout {
+                round = min(round, max(timeout - Date().timeIntervalSince(started), 0))
+            }
+            let request = ControlRequest(.sessionsWait, host: invocation.host, ids: invocation.arguments, timeout: round)
+            let response: ControlResponse
+            do {
+                response = try transport.send(request, round + 30)
+            } catch ControlClientError.notRunning {
+                throw CLIError("Temple isn't running")
+            } catch ControlClientError.transport(let message), ControlClientError.mismatch(let message) {
+                throw CLIError(message)
+            }
+            if let error = response.error { throw CLIError(error) }
+            if response.reason == .timeout {
+                let elapsed = Date().timeIntervalSince(started)
+                if let timeout = invocation.timeout, elapsed >= timeout {
+                    print(response)
+                    return .timeout
+                }
+                continue
+            }
+            print(response)
+            return .ok
+        }
     }
 
     private func print(_ response: ControlResponse) {
@@ -203,16 +294,60 @@ private struct Runner {
         case (.sessions, .ls), (.sessions, .search):
             let sessions = response.sessions ?? []
             console.out(invocation.json ? Output.json(sessions) : Output.sessions(sessions))
+        case (.sessions, .wait):
+            if invocation.json {
+                console.out(Output.json(WaitOutput(reason: response.reason ?? .timeout, session: response.session,
+                                                   sessions: response.sessions, messages: response.messages ?? [],
+                                                   truncated: response.truncated)))
+            } else {
+                console.out(Output.waited(response))
+            }
+        case (.sessions, .read):
+            guard let session = response.session else { return }
+            if invocation.json {
+                console.out(Output.json(ReadOutput(session: session, messages: response.messages ?? [],
+                                                   truncated: response.truncated ?? false,
+                                                   screenLines: response.screenLines)))
+            } else {
+                console.out(Output.read(response))
+            }
+        case (.sessions, .send):
+            guard let session = response.session else { return }
+            if invocation.json { console.out(Output.json(SendOutput(session: session, sent: response.sent ?? false))) }
+            else { console.out("Sent to \(session.id ?? session.handle)") }
         default:
             guard let session = response.session else { return }
             if invocation.json { console.out(Output.json(session)) }
             else if invocation.verb == .get { console.out(Output.session(session)) }
             else if invocation.verb == .open { console.out(Output.opened(session)) }
-            else {
-                let verb = invocation.verb == .new ? "Started" : "Closed"
-                console.out("\(verb) \(session.id ?? "a pending \(session.cli.displayName) session") (\(session.title))")
+            else if invocation.verb == .new {
+                let handle = session.handle.isEmpty ? "" : ", handle \(session.handle)"
+                console.out("Started \(session.id ?? "a pending \(session.cli.displayName) session") (\(session.title))"
+                            + handle)
+            } else {
+                console.out("Closed \(session.id ?? "a pending \(session.cli.displayName) session") (\(session.title))")
             }
         }
+    }
+
+    private struct WaitOutput: Encodable {
+        let reason: ControlResponse.WaitReason
+        let session: ControlSession?
+        let sessions: [ControlSession]?
+        let messages: [ControlMessage]
+        let truncated: Bool?
+    }
+
+    private struct ReadOutput: Encodable {
+        let session: ControlSession
+        let messages: [ControlMessage]
+        let truncated: Bool
+        let screenLines: [String]?
+    }
+
+    private struct SendOutput: Encodable {
+        let session: ControlSession
+        let sent: Bool
     }
 
     private struct ProjectDetail: Encodable {

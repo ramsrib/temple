@@ -172,6 +172,10 @@ public final class GhosttyTerminalSurface: TerminalSurface {
         ghosttyView.performBindingAction("end_search")
     }
 
+    public func typeMessage(_ text: String, stillWanted: @escaping @MainActor (TypingStep) -> Bool) async -> TypedMessage {
+        await ghosttyView.typeMessage(text, stillWanted: stillWanted)
+    }
+
     public func visibleLines() -> [String] {
         guard let surface = ghosttyView.surface else { return [] }
         let selection = ghostty_selection_s(

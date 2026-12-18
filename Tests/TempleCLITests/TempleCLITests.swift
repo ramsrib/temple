@@ -29,6 +29,36 @@ final class ArgumentParserTests: XCTestCase {
         guard case .usageError = parse("sessions ls --host box") else { return XCTFail("ls takes no --host") }
     }
 
+    func testTheAgentVerbs() {
+        var new = Invocation(noun: .sessions, verb: .new, argument: "/srv/app", cli: .codex, host: "box")
+        new.prompt = "fix the tests"
+        new.name = "fixer"
+        new.background = true
+        XCTAssertEqual(ArgumentParser.parse(["sessions", "new", "/srv/app", "--cli", "codex", "--host", "box",
+                                             "--prompt", "fix the tests", "--name", "fixer", "--background"]),
+                       .run(new))
+        var wait = Invocation(noun: .sessions, verb: .wait, argument: "t-a")
+        wait.arguments = ["t-a", "t-b"]
+        wait.timeout = 90
+        XCTAssertEqual(parse("sessions wait t-a t-b --timeout 90"), .run(wait))
+        var read = Invocation(noun: .sessions, verb: .read, argument: "abc", json: true)
+        read.limit = 5
+        read.screen = true
+        XCTAssertEqual(parse("sessions read abc --limit 5 --screen --json"), .run(read))
+        var send = Invocation(noun: .sessions, verb: .send, argument: "abc")
+        send.arguments = ["abc", "do this next"]
+        XCTAssertEqual(ArgumentParser.parse(["sessions", "send", "abc", "do this next"]), .run(send))
+        var fromFile = Invocation(noun: .sessions, verb: .send, argument: "abc")
+        fromFile.arguments = ["abc"]
+        fromFile.file = "brief.md"
+        XCTAssertEqual(parse("sessions send abc --file brief.md"), .run(fromFile))
+        for line in ["sessions wait", "sessions send", "sessions send abc hi --file x", "sessions read abc --limit 0",
+                     "sessions wait abc --timeout soon", "sessions new --prompt a --prompt-file b",
+                     "sessions read abc --prompt x", "sessions ls --background"] {
+            guard case .usageError = parse(line) else { return XCTFail(line) }
+        }
+    }
+
     func testHelp() {
         XCTAssertEqual(parse("--help"), .help(nil))
         XCTAssertEqual(parse("sessions -h"), .help(.sessions))
@@ -186,6 +216,65 @@ final class TempleCLITests: XCTestCase {
             """)
     }
 
+    /// A caller reading JSON reads a refusal as JSON, on standard output,
+    /// with the reason to act on.
+    func testARefusalIsJSONWithItsReason() async throws {
+        let exit = await run(["sessions", "send", "abc", "hi", "--json"],
+                             answer: .failure(.refused, "Its agent is asking for something.", reason: .blocked))
+        XCTAssertEqual(exit, .failure)
+        XCTAssertTrue(err.isEmpty)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data((out.last ?? "").utf8)) as? [String: Any])
+        let error = try XCTUnwrap(object["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, "refused")
+        XCTAssertEqual(error["reason"] as? String, "blocked")
+        XCTAssertEqual(Set(object.keys), ["error"])
+    }
+
+    /// A send whose answer was lost may have typed: the caller is told so.
+    func testALostSendAnswerIsOutcomeUnknown() async throws {
+        _ = await run(["sessions", "send", "abc", "hi", "--json"], failure: .transport("Temple did not answer"))
+        XCTAssertTrue(out.last?.contains("\"reason\" : \"outcome_unknown\"") == true, out.last ?? "")
+        XCTAssertEqual(waits, [ControlServer.answerWindow])
+        // Another protocol's Temple read the version and did nothing.
+        _ = await run(["sessions", "send", "abc", "hi", "--json"], failure: .mismatch("Temple speaks protocol 5"))
+        XCTAssertFalse(out.last?.contains("outcome_unknown") ?? true, out.last ?? "")
+    }
+
+    /// `wait` asks in rounds the server can answer within its deadline, and
+    /// stops at the caller's own timeout with exit 3.
+    func testWaitAsksInRoundsUntilItsTimeout() async throws {
+        let session = ControlSession(id: "abc", handle: "t-1", cli: .claude, project: "/p", title: "t", state: .running,
+                                     focused: false, activity: .working)
+        let exit = await run(["sessions", "wait", "t-1", "--timeout", "0"],
+                             answer: ControlResponse(sessions: [session], reason: .timeout))
+        XCTAssertEqual(exit, .timeout)
+        XCTAssertEqual(sent.map(\.command), [.sessionsWait])
+        XCTAssertEqual(sent.first?.ids, ["t-1"])
+        XCTAssertEqual(sent.first?.timeout, 0)
+        XCTAssertTrue(out.last?.contains("timeout") == true, out.last ?? "")
+
+        sent = []
+        let done = await run(["sessions", "wait", "t-1"],
+                             answer: ControlResponse(session: session, reason: .stopped,
+                                                     messages: [ControlMessage(role: .assistant, text: "all done", at: nil)]))
+        XCTAssertEqual(done, .ok)
+        XCTAssertEqual(sent.first?.timeout, ControlProtocol.maxWait)
+        XCTAssertLessThan(ControlProtocol.maxWait, ControlServer.handlerDeadline)
+        XCTAssertTrue(out.last?.contains("all done") == true, out.last ?? "")
+    }
+
+    func testNewOnAHostSendsTheFolderAsNamed() async throws {
+        _ = await run(["sessions", "new", "~/srv/app", "--host", "box", "--prompt", "go"])
+        XCTAssertEqual(sent.first?.directory, "~/srv/app", "the host's folder, unchecked here")
+        XCTAssertEqual(sent.first?.host, "box")
+        XCTAssertEqual(sent.first?.prompt, "go")
+        let file = directory.appendingPathComponent("brief.md")
+        try Data("from a file\n".utf8).write(to: file)
+        sent = []
+        _ = await run(["sessions", "new", directory.path, "--prompt-file", "brief.md"])
+        XCTAssertEqual(sent.first?.prompt, "from a file\n")
+    }
+
     func testJSONSaysAPendingIDIsNull() async {
         let pending = ControlSession(id: nil, cli: .codex, project: "/p", title: "t", state: .running, focused: false)
         _ = await run(["sessions", "ls", "--json"], answer: ControlResponse(sessions: [pending]))
@@ -205,14 +294,16 @@ final class TempleCLITests: XCTestCase {
             }
             return walk(try JSONSerialization.jsonObject(with: Data(text.utf8)))
         }
-        let session = ControlSession(id: "abc", host: "box", cli: .claude, project: "/p", title: "t", state: .exited,
-                                     focused: true, resumeCommand: ["claude", "--resume", "abc"], transcript: "/t.jsonl",
+        let session = ControlSession(id: "abc", handle: "t-1", host: "box", cli: .claude, project: "/p", title: "t",
+                                     state: .exited, focused: true, activity: .exited,
+                                     resumeCommand: ["claude", "--resume", "abc"], transcript: "/t.jsonl",
                                      exitStatus: 1, lastMessageAt: "2026-11-27T10:00:00Z",
                                      lastNotification: .init(title: "Claude Code", body: "Done", at: Date(timeIntervalSince1970: 0)),
                                      programStatus: .init(state: "blocked", kind: "permission", progress: 40, app: "claude-code",
                                                           title: "Bash", message: "approve Bash: ls",
                                                           at: Date(timeIntervalSince1970: 0)))
-        let sessionKeys: Set = ["id", "host", "cli", "project", "title", "state", "focused", "resume_command",
+        let sessionKeys: Set = ["id", "handle", "host", "cli", "project", "title", "state", "activity", "focused",
+                                "resume_command",
                                 "transcript", "exit_status", "last_message_at", "last_notification", "body", "at",
                                 "program_status", "kind", "progress", "app", "message"]
         let project = ControlProject(path: "/p", name: "p", sessions: 1, focused: true)
@@ -227,6 +318,16 @@ final class TempleCLITests: XCTestCase {
             (["projects", "ls"], ControlResponse(projects: [project]), projectKeys),
             (["projects", "get", "/p"], ControlResponse(sessions: [session], project: project),
              projectKeys.union(sessionKeys).union(["project", "sessions"])),
+            (["sessions", "wait", "abc"],
+             ControlResponse(session: session, reason: .stopped,
+                             messages: [ControlMessage(role: .assistant, text: "ok", at: Date(timeIntervalSince1970: 0))]),
+             sessionKeys.union(["session", "reason", "messages", "role", "text"])),
+            (["sessions", "read", "abc", "--screen"],
+             ControlResponse(session: session, screenLines: ["$"],
+                             messages: [ControlMessage(role: .user, text: "hi", at: nil)], truncated: false),
+             sessionKeys.union(["session", "messages", "truncated", "screen_lines", "role", "text"])),
+            (["sessions", "send", "abc", "hi"], ControlResponse(session: session, sent: true),
+             sessionKeys.union(["session", "sent"])),
         ]
         for (arguments, answer, expected) in cases {
             let exit = await run(arguments + ["--json"], answer: answer)

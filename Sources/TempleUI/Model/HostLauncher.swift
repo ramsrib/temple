@@ -12,8 +12,23 @@ public struct AgentLaunchSpec: Sendable {
     public let mode: Mode
     public let directory: String
     public let host: HostID
-    public init(agent: Agent, mode: Mode, directory: String, host: HostID) {
-        self.agent = agent; self.mode = mode; self.directory = directory; self.host = host
+    /// A new session's first message (`sessions new --prompt`).
+    public let prompt: String?
+    public init(agent: Agent, mode: Mode, directory: String, host: HostID, prompt: String? = nil) {
+        self.agent = agent; self.mode = mode; self.directory = directory; self.host = host; self.prompt = prompt
+    }
+}
+
+public extension Agent {
+    /// How this CLI takes a first message on its command line, after
+    /// everything else (measured 2026-12-17: a message starting with `-`
+    /// works in all three this way; `agy` has no `--`, and `agy -i -- <p>`
+    /// fails).
+    func promptArguments(_ prompt: String) -> [String] {
+        switch self {
+        case .claude, .codex: ["--", prompt]
+        case .antigravity: ["--prompt-interactive=" + prompt]
+        }
     }
 }
 
@@ -189,7 +204,9 @@ public final class LocalHostLauncher: HostLauncher {
         let arguments: [String]
         switch spec.mode {
         case .resume(let id): arguments = Array(spec.agent.resumeArgv(sessionID: id).dropFirst())
-        case .new(let id): arguments = spec.agent == .claude ? id.map { ["--session-id", $0] } ?? [] : []
+        case .new(let id):
+            arguments = (spec.agent == .claude ? id.map { ["--session-id", $0] } ?? [] : [])
+                + (spec.prompt.map(spec.agent.promptArguments) ?? [])
         }
         // A folder this Mac proves gone spawns nothing; if it goes in the gap
         // before exec, the wrapper's own `cd` refuses to run the agent elsewhere.

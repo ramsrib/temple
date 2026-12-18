@@ -951,6 +951,8 @@ public final class AppModel: ObservableObject {
     private var activationObserver: NSObjectProtocol?
     /// The command line's socket (ADR-034); the app's alone, never a test's.
     var controlServer: ControlServer?
+    /// `sessions new --name` for tabs still waiting for their id.
+    var pendingNameWatches: [UUID: AnyCancellable] = [:]
     var controlTerminationObserver: NSObjectProtocol?
     public init(surfaceFactory: TerminalSurfaceFactory = StubTerminalSurfaceFactory(),
                 engines: [any HostEngine]? = nil,

@@ -45,7 +45,8 @@ public struct AntigravityFormat: TranscriptFormat {
         let summary = record.summary
         // A subagent's conversation runs inside its parent (ADR-024).
         if let parent = summary?.parent, !parent.isEmpty { return .unparseable }
-        let prompt = record.firstUserStep.flatMap(Self.userStep)
+        // A prompt stored as a fact must come from a complete step.
+        let prompt = record.firstUserStep.flatMap { Self.userStep($0, allowTruncation: false) }
         // Nothing was ever asked: a conversation `/clear` or a slash command
         // left behind, with nothing to resume. Hidden, never absent: its
         // database is still a file the listing sees.
@@ -137,20 +138,21 @@ public struct AntigravityFormat: TranscriptFormat {
 
     /// A user-input step's payload: field 19 (the input), whose field 2 is
     /// the text; field 5.1 the time (seconds, nanos). SESSION-FORMATS.md.
-    static func userStep(_ base64: String) -> (text: String?, at: Date?)? {
-        guard let payload = Data(base64Encoded: base64), let fields = Protobuf.fields(payload) else { return nil }
+    static func userStep(_ base64: String, allowTruncation: Bool = true) -> (text: String?, at: Date?)? {
+        guard let payload = Data(base64Encoded: base64),
+              let fields = Protobuf.fields(payload, allowTruncation: allowTruncation) else { return nil }
         var text: String?
         var at: Date?
         for field in fields {
             switch (field.number, field.value) {
             case (19, .bytes(let input)):
-                if text == nil, let inner = Protobuf.fields(input) {
+                if text == nil, let inner = Protobuf.fields(input, allowTruncation: allowTruncation) {
                     for f in inner where f.number == 2 {
                         if case .bytes(let raw) = f.value { text = String(data: raw, encoding: .utf8); break }
                     }
                 }
             case (5, .bytes(let meta)):
-                if at == nil, let inner = Protobuf.fields(meta) {
+                if at == nil, let inner = Protobuf.fields(meta, allowTruncation: allowTruncation) {
                     for f in inner where f.number == 1 {
                         if case .bytes(let stamp) = f.value { at = Protobuf.timestamp(stamp); break }
                     }
@@ -167,9 +169,10 @@ enum Protobuf {
     enum Value: Equatable { case varint(UInt64), bytes(Data), fixed64(UInt64), fixed32(UInt32) }
     struct Field: Equatable { let number: Int; let value: Value }
 
-    /// Every field of one message, or nil when the bytes are not a whole,
-    /// well-formed message (groups are not supported and fail it).
-    static func fields(_ data: Data) -> [Field]? {
+    /// Fields of one message, including the available bytes of a trailing
+    /// length-delimited field when a step was read up to its byte limit.
+    /// Unsupported wire types and incomplete headers fail the parse.
+    static func fields(_ data: Data, allowTruncation: Bool = true) -> [Field]? {
         let bytes = [UInt8](data)
         var index = 0
         var fields: [Field] = []
@@ -199,8 +202,10 @@ enum Protobuf {
                 index += 8
                 fields.append(Field(number: number, value: .fixed64(v)))
             case 2:
-                guard let length = varint(), length <= UInt64(bytes.count - index) else { return nil }
-                let end = index + Int(length)
+                guard let length = varint() else { return nil }
+                let available = UInt64(bytes.count - index)
+                guard allowTruncation || length <= available else { return nil }
+                let end = index + Int(min(length, available))
                 fields.append(Field(number: number, value: .bytes(Data(bytes[index..<end]))))
                 index = end
             case 5:

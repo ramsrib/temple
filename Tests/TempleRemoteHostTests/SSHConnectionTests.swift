@@ -25,7 +25,7 @@ final class SSHConnectionTests: XCTestCase {
         XCTAssertEqual(connection.argv(.interactive, remoteCommand: "true"), [
             "/usr/bin/ssh", "-o", "ControlMaster=auto", "-o", "ControlPath=/private/tmp/temple-b-env/state/ssh/\(key)",
             "-o", "ControlPersist=600", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
-            "-o", "ConnectTimeout=10",
+            "-o", "ConnectTimeout=10", "-o", "EscapeChar=none",
             "-o", "StdinNull=no", "-o", "ForkAfterAuthentication=no", "-o", "SessionType=default",
             "-o", "RemoteCommand=none", "-t", "--", "masterblaster-mentes", "true",
         ])

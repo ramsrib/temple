@@ -115,6 +115,23 @@ gives a new id with no recorded parent either.
 changing its id** — the way to open one in a Temple tab, rather than
 `--resume`, which would start a copy of a session that is still running.
 
+### Turns: messages, replies and ends (measured 2026-12-17, 2.1.352)
+
+What `temple sessions wait` and `read` look for (`ConversationFormat`):
+
+- **A person's message** is a `user` record with `origin.kind: "human"`
+  (older builds have no `origin`: a typed-looking text record), or an
+  `attachment` record of type `queued_command` with `prompt`: a message sent
+  while a turn ran, read at that turn's next step.
+- **A turn Claude starts by itself** (a background shell it started
+  finished) begins with a `user` record whose `origin.kind` is
+  `task-notification`: no one's message.
+- **A turn ends** with a `system` record `subtype: "turn_duration"`. An
+  interrupted turn (Esc) writes none: it ends with a `user` record whose
+  text starts `[Request interrupted by user`.
+- **Replies** are the `text` blocks of `assistant` records; tool calls and
+  results (`tool_use`, `tool_result`) are neither.
+
 ### Live state (not session files)
 
 - `claude agents --json` — every **running** session: `{kind: "interactive",
@@ -192,6 +209,19 @@ started from a copy of the parent's history — inferred, not confirmed). Temple
 
 `codex fork [SESSION_ID]` forks a person's session; the rollout carries
 `forked_from_id`. No user fork was on disk to confirm the rest of its shape.
+
+### Turns (measured 2026-12-17, 0.179.0)
+
+- **A person's message** is a `response_item` `message` with role `user`,
+  minus the blocks Codex injects (`AGENTS.md`, `<environment_context>`,
+  `CodexFormat.isInjectedBlock`). 0.179 writes no `user_message` event.
+- **Replies** are role `assistant` messages (`output_text`).
+- **A turn ends** with `event_msg` `task_complete`, or `turn_aborted`
+  (`reason: "interrupted"`) when interrupted. A message sent while a turn
+  runs joins that turn: one `task_complete` for both.
+- **Codex may update itself at launch** (0.177.4 → 0.179.0, seen once) and
+  exit after updating, and the first launch after an update may open an
+  announcement dialog before the prompt runs.
 
 ### Codex's own index — `~/.codex/state_5.sqlite`
 
@@ -333,8 +363,14 @@ step is a row: `idx`, `step_type`, `status`, and protobuf blobs (`metadata`,
 - `step_type` 14 — **user input.** `step_payload` field 19.2 is the prompt
   text (19.3.1 repeats it); field 5.1 is its timestamp (seconds, nanos).
   The first type-14 step is the first prompt.
-- `step_type` 15 — the agent's reply; 101 — a slash command's record
-  (`/rename`).
+- `step_type` 15 — the agent's reply: `step_payload` field 20.1 is its
+  text, 5.1 its timestamp (measured 2026-12-17); 101 — a slash command's
+  record (`/rename`).
+- **No record ends a turn.** The summary row's `status` says whether one
+  runs (`CASCADE_RUN_STATUS_RUNNING` → `…_IDLE`, interrupted or not;
+  measured: idle 2.6 s after a one-word reply), and `last_user_input_step_index`
+  names the last input's step. A message sent while a turn runs is queued
+  and runs as the next turn.
 - `trajectory_meta`: `trajectory_id`, `cascade_id` (= the conversation id).
 
 ### Subagents — separate conversations with a parent

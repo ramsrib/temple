@@ -1381,6 +1381,29 @@ final class RemoteCodexIdentityTests: XCTestCase {
 
     /// Input evidence is committed only once written; a failed write is
     /// tried again (bounded), then said, and the next Return tries afresh.
+    /// Codex writes its rollout at the first message: a pending run whose
+    /// first message comes after the launch's schedule asks after the
+    /// Return, not a minute later.
+    func testAFirstMessageAfterTheScheduleAsksForTheIdAroundIt() async throws {
+        model.remoteTabs.identitySchedule = [60]
+        model.remoteTabs.inputIdentitySchedule = [0.05, 0.1]
+        let tab = await newCodex()
+        let before = remote.identifies.count
+        remote.identityResult = .adopted("c5", directory: "/home/u/project")
+        model.surfaceDidSubmitInput(try XCTUnwrap(tab.surface))
+        await settle(tab.sessionID == "c5", "adopted after the Return")
+        XCTAssertGreaterThan(remote.identifies.count, before)
+    }
+
+    /// A run launched with its first prompt has had its input: the host
+    /// records it as for a typed one.
+    func testALaunchWithAPromptRecordsTheInput() async throws {
+        model.remoteTabs.identitySchedule = [60]
+        let tab = model.newSession(agent: .codex, project: Fixture.key("~/project", host: hostID), prompt: "do it", background: false)
+        await settle(tab.hasLiveProcess, "the pending run's tab connects")
+        await settle(!self.remote.inputs.isEmpty, "the prompt counts as input")
+    }
+
     func testInputEvidenceIsCommittedOnlyOnceWritten() async throws {
         model.remoteTabs.inputWriteRetries = [0.01, 0.01]
         remote.inputFailures = 5

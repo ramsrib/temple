@@ -122,6 +122,20 @@ final class FakeTerminalSurface: TerminalSurface {
 
     func visibleLines() -> [String] { screen }
 
+    /// What `typeMessage` typed, in order.
+    private(set) var typedMessages: [String] = []
+    /// Runs between the paste and Return, as the real 150 ms pause does.
+    var betweenPasteAndReturn: (@MainActor () -> Void)?
+    func typeMessage(_ text: String, stillWanted: @escaping @MainActor (TypingStep) -> Bool) async -> TypedMessage {
+        guard case .running = processState, stillWanted(.paste) else { return .notTyped }
+        delegate?.surfaceDidReceiveInput(self)
+        betweenPasteAndReturn?()
+        guard case .running = processState, stillWanted(.enter) else { return .pastedOnly }
+        typedMessages.append(text)
+        delegate?.surfaceDidSubmitInput(self)
+        return .typed
+    }
+
     private func exitNow(status: Int32) {
         guard case .running = processState else { return }
         processState = .exited(status: status)

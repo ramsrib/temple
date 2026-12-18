@@ -472,6 +472,10 @@ directory that is not yet indexed. Claude
 sessions receive a Temple-generated session ID; Codex creates its own ID, which
 Temple adopts when the new rollout file appears
 ([ADR-008](./DECISIONS.md#adr-008--session-identity-id--cli-id-asymmetric-minting)).
+Codex writes that file at the first message, though it dates it from the
+launch, so a tab still without its id looks again after that first
+Return. Codex names the file in this Mac's local time; Temple reads it so
+(it used to read UTC, and a file written well after launch went unseen).
 A Codex session's title, until Codex or you give it one, is its first typed
 prompt, including for sessions Codex's shared app server writes; the
 instructions block Codex injects for a folder's `AGENTS.md` is never taken
@@ -773,10 +777,11 @@ it. What follows appears for an enabled host only.
   own (`tmux -L temple`) and starts without reading any tmux config, so a
   tmux already set up on the host, with its own config, changes none of
   this.
-- **What stays on this Mac.** The usage meter, Reveal in Finder and
-  `temple sessions new`. The command line lists, opens and closes sessions on
-  hosts; `temple sessions close` refuses one that is working, and `--force`
-  detaches it rather than stopping it; it also refuses a restored chip whose
+- **What stays on this Mac.** The usage meter and Reveal in Finder. The
+  command line starts (`temple sessions new --host`), lists, opens, talks to
+  and closes sessions on hosts; `temple sessions close` refuses one that is
+  working, and `--force` detaches it rather than stopping it, whether or not
+  its connection is up; it also refuses a restored chip whose
   session may still be running on its host (`⌘W` asks about that one), and
   `--force` closes the chip and leaves the session as it is. `temple
   sessions open` on a tab whose connection ended reconnects it, as clicking
@@ -1332,10 +1337,90 @@ It ships inside the app at `Temple.app/Contents/Helpers/temple`.
 ```
 temple projects ls | get <dir>
 temple sessions ls [--project DIR] [--cli NAME] | search <term> | get <id> [--host NAME]
-temple sessions new [dir] [--cli NAME] | open <id> [--host NAME] | close <id> [--force] [--host NAME]
+temple sessions new [dir] [--cli NAME] [--host NAME] [--prompt TEXT | --prompt-file PATH] [--name TEXT] [--background]
+temple sessions open <id> [--host NAME] | close <id> [--force] [--host NAME]
+temple sessions send <id> [MESSAGE | --file PATH] | wait <id>... [--timeout SECONDS] | read <id> [--limit N] [--screen]
 temple history ls [--project DIR] [--cli NAME] | search <term> | get <id> [--host NAME]
 temple --version
 ```
+
+**For agents, too** ([ADR-061](./DECISIONS.md#adr-061--agents-drive-temple-sessions-new-with-a-prompt-send-wait-read)).
+Any agent, or a script, can start a session of any agent, give it work,
+wait for it, read what it said and reply, on this Mac or on a host, the
+same way for Claude Code, Codex and Antigravity:
+
+```
+h=$(temple sessions new ~/repo --cli codex --prompt "Fix the failing test" --background --json | jq -r .handle)
+r=$(temple sessions wait "$h" --timeout 1800 --json)    # exit 3: still working at the timeout
+case $(jq -r .reason <<<"$r") in
+  stopped) jq -r '.messages[].text' <<<"$r"              # its reply
+           temple sessions send "$h" "Now run the whole suite" ;;
+  blocked) temple sessions read "$h" --screen ;;          # it asks a person something: tell one
+  *)       echo "ended: $(jq -r .reason <<<"$r")" ;;      # timeout, failed, exited or closed
+esac
+```
+
+- **A handle names the tab** from the moment `new` answers (`t-` and the
+  tab's id), before Codex or Antigravity has written a session id, on this
+  Mac or a host (no `--host` needed). Every verb that takes an id takes a
+  handle. It lasts while the tab is open: after the tab closes, or Temple
+  restarts, use the session's id and `--host`.
+- **`new --prompt`** puts the first message on the agent's own command line
+  when it starts the session (also on a host), once: a restart resumes
+  without it. `--prompt-file` reads it from a file; at most 16 KiB.
+  `--name` names the session; `--background` leaves the window where it
+  is. With `--host` the folder is the host's, unchecked here; a launch
+  that can't hand its agent the prompt fails rather than start it idle.
+  Two new Codex sessions in one folder start at least eleven seconds
+  apart, so each gets its id.
+- **`send`** types the message into the session's terminal and presses
+  Return: the agent does with it what it does with yours (Claude and Codex
+  take it into a running turn, Antigravity queues it). Control characters
+  are removed. It refuses, with a `reason`, when the agent is asking you
+  something (`blocked`), has exited, was never launched, a host tab is not
+  connected, or the session has a transcript Temple can't read now
+  (`transcript_unavailable`: it could not tell the answer from earlier
+  turns). It asks again just before Return: an agent that began asking
+  something meanwhile gets no Return (the message stays pasted, and the
+  refusal says so).
+- **`wait`** returns once the turn that answers the last message sent (or
+  `new`'s prompt) has ended, with that turn's replies: the message must be
+  in the transcript first, found by its text, so an earlier turn never
+  answers it. Two messages sent close together are answered by the turn
+  after the second, whether the agent records them apart (Claude, Codex)
+  or as one (Antigravity). It reads the agent's transcript, on this Mac every half second and
+  on a host every three seconds, each session on its own, so a slow host
+  never holds up another session's answer or the timeout. It also returns
+  when the agent asks for something (`blocked`; a sign-in only once it
+  has stood four seconds, since Antigravity reports one for the moment it
+  takes to sign itself in at launch) or reports an error after the message
+  (`failed`), both this Mac only, exits, or its tab is closed or moves to
+  another session (an agent that exits normally closes its tab: `closed`); with several
+  sessions, when the first does, and `session` says which. Every reason
+  but a timeout exits 0: read `reason`. `--timeout` ends it with exit
+  status 3, every session's `activity` and no messages. One session given one message
+  at a time is what it answers reliably: a person typing into the same
+  session meanwhile makes the last message theirs.
+- **`read`** prints the last messages, yours and the agent's (default 20),
+  and with `--screen` what its terminal shows now. A message longer than
+  64 KiB ends with "…"; an answer over 256 KiB leaves the oldest out and
+  says `truncated`. A transcript that exists and can't be read now is
+  refused (`transcript_unavailable`), or with `--screen` gives the screen,
+  no messages and `truncated`.
+- **`ls` and `get` say `activity`**: `working`, `stopped`, `blocked` or
+  `exited`, by the agent's own reports, a message sent from here that has
+  no answer yet, then the transcript's last turn (a turn the agent began
+  by itself, such as Claude's after a background task ends, is
+  `working`); left out when none says. An error reported after the last
+  message is `stopped`. `close` refuses by the same facts, and on a host
+  refuses a session that was given work and that it can't show, by a read
+  made now, is at rest (`--force` then leaves it running there and closes
+  the tab).
+- **Not yet:** interrupting a turn (Esc), choosing between queueing and
+  steering, and seeing `blocked` on a host (tmux drops the agents' reports;
+  `read --screen` shows the question). A folder an agent has never trusted
+  stops a new session at the agent's trust question: `wait` says
+  `blocked`, and nothing in Temple answers it.
 
 `temple --version` (or `temple version`) prints the version of the Temple.app
 it ships in, the same number About shows.
@@ -1351,7 +1436,8 @@ it ships in, the same number About shows.
   Temple closed.
 - **`sessions new` is the only command that starts a session**, in the given
   folder (default: the current one) with `--cli` or the default from Settings.
-  A new Codex session is `pending`, with no id, until Codex writes its rollout.
+  A new Codex or Antigravity session has no id (`pending`) until the agent
+  writes one; its handle names it meanwhile.
 - **`sessions open` is the app's Open**: it focuses the tab, or resumes the
   session in one. Any id History lists works; a session outside Temple joins as
   opened, an archived one is restored. One that cannot resume is refused with
@@ -1361,8 +1447,9 @@ it ships in, the same number About shows.
 - **`sessions get --json` and `sessions open --json` use the same fields.**
   They report what Temple knows or the agent itself said, never Temple's
   reading of it. `state` is whether the session's process has launched, is
-  running or has exited (`restored`, `running`, `exited`); whether its agent
-  is working or waiting on you is the sidebar's, not the command line's.
+  running or has exited (`restored`, `running`, `exited`); `activity` is
+  what the agent is doing by its own reports and transcript (above), never
+  the sidebar's reading of its title.
   `exit_status` is the status an exited process on this Mac reported.
   `last_notification` is the agent's last desktop notification since the
   tab launched, as it sent it: `{"title", "body", "at"}`, whether or not
@@ -1390,8 +1477,8 @@ it ships in, the same number About shows.
   shows. While a field, a sheet or an overlay has the keyboard, or Temple is
   in the background, it answers that no session has it. It takes no id or
   host ([ADR-034](./DECISIONS.md#adr-034--a-temple-command-line-for-the-sessions-you-have-open), amended 2026-12-14).
-- **`sessions close` is `⌘W`**: it refuses while the agent is working unless
-  given `--force`.
+- **`sessions close` is `⌘W`**: it refuses while the agent is working
+  (`reason` `working`) unless given `--force`.
 - **An id names this Mac's session**: `get`, `open` and `close` act on this
   Mac's session with that id; `--host NAME` names a session on another
   machine (an id copied between machines is a session on each). Tables add a
@@ -1400,10 +1487,18 @@ it ships in, the same number About shows.
 - `new` and `open` start Temple when no Temple is running (only the app the
   command ships in) and bring it forward. A Temple that runs but does not
   answer, such as an older version, is reported rather than started twice.
-- Every read verb takes `--json`; its keys and enum values are snake_case
+- Every verb takes `--json`; its keys and enum values are snake_case
   (`resume_command`, `updated_at`, `"status": "in_temple"`, which the table
-  writes in-temple). Exit status is 0 on success, 1 when the
-  command failed or Temple refused, 2 for a usage error.
+  writes in-temple). With `--json` a refusal is JSON on standard output too:
+  `{"error": {"code", "message", "reason"}}`, `reason` (left out when no
+  other applies, such as a tab that moved to another session) one of
+  `not_runnable`, `blocked`, `exited`, `not_launched`, `not_connected`,
+  `too_long`, `working`, `transcript_unavailable`, `quitting` or
+  `outcome_unknown` (Temple may have acted, and its answer was lost; a
+  Temple that speaks another protocol says so instead, having done
+  nothing). A usage error is text on standard error, with or without
+  `--json`. Exit status is 0 on success, 1 when the command failed or
+  Temple refused, 2 for a usage error, 3 when `wait` timed out.
 
 ## Security
 

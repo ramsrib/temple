@@ -45,12 +45,16 @@ public final class RemoteSessions {
         /// the host's login environment as it is now, not the PATH and roots
         /// cached for queries. An attach ignores it.
         public var freshEnvironment: Bool
+        /// The command line's `new --prompt`: the agent's first message, for
+        /// a run this open creates new (never a resume or an attach).
+        public var prompt: String?
         public init(agent: Agent, sessionID: String, mode: Mode, directory: String, extraArguments: [String] = [],
                     resumeAnyway: Bool = false, startNew: Bool = false, resumeUnconfirmed: Bool = false,
-                    freshEnvironment: Bool = false) {
+                    freshEnvironment: Bool = false, prompt: String? = nil) {
             self.agent = agent; self.sessionID = sessionID; self.mode = mode; self.directory = directory
             self.extraArguments = extraArguments; self.resumeAnyway = resumeAnyway; self.startNew = startNew
             self.resumeUnconfirmed = resumeUnconfirmed; self.freshEnvironment = freshEnvironment
+            self.prompt = prompt
         }
     }
 
@@ -637,7 +641,8 @@ public final class RemoteSessions {
     private func createPlan(_ run: RemoteRun, request: OpenRequest, connection: SSHConnection,
                             verifiedRoot: RemoteEnvironment.ClaudeConfig? = nil) async throws -> OpenPlan {
         try await createPlan(run, sessionID: request.sessionID, extra: request.extraArguments, connection: connection,
-                             verifiedRoot: verifiedRoot, freshEnvironment: request.freshEnvironment)
+                             verifiedRoot: verifiedRoot, freshEnvironment: request.freshEnvironment,
+                             prompt: run.mode == .new ? request.prompt : nil)
     }
 
     /// `sessionID` nil: a new Codex session, which mints its own.
@@ -646,7 +651,7 @@ public final class RemoteSessions {
     /// cached; the cache queries use is left alone, so nothing races it.
     private func createPlan(_ run: RemoteRun, sessionID: String?, extra: [String], connection: SSHConnection,
                             verifiedRoot: RemoteEnvironment.ClaudeConfig? = nil,
-                            freshEnvironment fresh: Bool = false) async throws -> OpenPlan {
+                            freshEnvironment fresh: Bool = false, prompt: String? = nil) async throws -> OpenPlan {
         let argv = agentArgv(run.agent, sessionID: sessionID, resume: run.mode == .resume, extra: extra)
         var config = fresh ? nil : launchConfig
         var home = fresh ? nil : launchCodexHome
@@ -661,10 +666,11 @@ public final class RemoteSessions {
             if run.agent == .codex, let latest, let root = Self.effectiveHome(of: latest) { home = root }
         }
         let marker = marker(run)
-        let plan = RemoteLaunchPlan(handle: run.handle, marker: marker, directory: run.directoryIntent,
+        var plan = RemoteLaunchPlan(handle: run.handle, marker: marker, directory: run.directoryIntent,
                                     agentArgv: argv, path: fresh ? .unresolved : launchPath, claudeConfig: config,
                                     codexHome: home, socket: nil,
                                     stage: LaunchStage.creationName(marker: marker, nonce: token()))
+        if let prompt, run.mode == .new { plan.prompt = RemoteLaunchPlan.Prompt(text: prompt, agent: run.agent) }
         let staged = try await stageBeforeSpawn(plan.stage, handle: run.handle, attachment: run.attachment,
                                                 creating: true, script: keepAlive.createScript(plan),
                                                 connection: connection)
@@ -1378,7 +1384,8 @@ public final class RemoteSessions {
     /// id. Or reopens a pending run by its handle: attach-only while it is
     /// not Ended, as for any run.
     public func openPending(agent: Agent, handle: String?, directory: String,
-                            extraArguments: [String], freshEnvironment: Bool = false) async throws -> PendingOpenOutcome {
+                            extraArguments: [String], freshEnvironment: Bool = false,
+                            prompt: String? = nil) async throws -> PendingOpenOutcome {
         guard agent.mintsOwnID else { throw OpenError.refused("A new \(agent.displayName) session starts with an id Temple gives it.") }
         let connection = try await resolvedConnection(refresh: true)
         guard let handle else {
@@ -1388,7 +1395,7 @@ public final class RemoteSessions {
             let candidate = run
             do { try await write { try $0.insert(candidate) } } catch { throw OpenError.store(error.localizedDescription) }
             return .plan(try await createPlan(candidate, sessionID: nil, extra: extraArguments, connection: connection,
-                                              freshEnvironment: freshEnvironment))
+                                              freshEnvironment: freshEnvironment, prompt: prompt))
         }
         let reservation: RemoteStateStore.PendingReservation
         do { reservation = try await write { try $0.reservePending(handle) } } catch {

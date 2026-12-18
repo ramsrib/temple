@@ -112,6 +112,30 @@ public protocol TerminalSurface: AnyObject {
     /// trimmed. The visible rows of a line the terminal soft-wrapped come
     /// back joined; rows scrolled off screen are not read.
     func visibleLines() -> [String]
+    /// Types `text` as a paste, then presses Return, after anything already
+    /// being handed over (a drop) has been typed. `stillWanted` is asked at
+    /// the hand-off and again before Return: the program may have begun to
+    /// ask something meanwhile, which Return would answer. The command
+    /// line's `send`.
+    func typeMessage(_ text: String, stillWanted: @escaping @MainActor (TypingStep) -> Bool) async -> TypedMessage
+}
+
+/// Where `typeMessage` asks `stillWanted`.
+public enum TypingStep: Equatable, Sendable {
+    /// Before the paste, at the hand-off.
+    case paste
+    /// Before Return.
+    case enter
+}
+
+/// How far `typeMessage` got.
+public enum TypedMessage: Equatable, Sendable {
+    /// The paste and its Return.
+    case typed
+    /// Nothing: the terminal or its process was gone, or it was no longer wanted.
+    case notTyped
+    /// The paste, but no Return: no longer wanted (or the terminal ended) in between.
+    case pastedOnly
 }
 
 /// What a drop or a paste hands over.
@@ -135,6 +159,7 @@ public extension TerminalSurface {
     func navigateSearch(_ direction: TerminalSearchDirection) {}
     func endSearch() {}
     func visibleLines() -> [String] { [] }
+    func typeMessage(_ text: String, stillWanted: @escaping @MainActor (TypingStep) -> Bool) async -> TypedMessage { .notTyped }
 }
 
 @MainActor

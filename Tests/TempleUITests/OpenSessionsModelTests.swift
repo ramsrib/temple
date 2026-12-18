@@ -1177,6 +1177,29 @@ final class OpenSessionsModelTests: XCTestCase {
         XCTAssertFalse(tab.isProvisional)
     }
 
+    func testACodexTabsFirstReturnAsksAgainForTheRolloutBegunAtItsLaunch() async throws {
+        // Codex writes its rollout at the first message, dated at its launch:
+        // a tab still without its id asks again after that Return, around
+        // its launch, once the launch's own round is over.
+        let reconciler = SecondTimeReconciler(id: "codex-late")
+        let factory = FakeTerminalSurfaceFactory()
+        let model = Fixture.openModel(factory: factory, reconciler: reconciler)
+        model.codexLaunchAdoptionWindow = 0.2
+        model.codexReturnRetries = [0.05, 0.1]
+        let tab = model.newSession(agent: .codex, project: Fixture.key("/p/a"))
+        XCTAssertTrue(tab.isProvisional, "nothing at the launch")
+        let surface = try XCTUnwrap(factory.created.last)
+        surface.simulateSubmitInput()
+        XCTAssertEqual(reconciler.asked, 1, "not while the launch's round runs")
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(tab.sessionID, "codex-late")
+        XCTAssertEqual(reconciler.asked, 2, "no second try once adopted")
+        XCTAssertEqual(reconciler.startedAt.last, tab.spawnedAt, "around the launch, as the rollout is dated")
+        surface.simulateSubmitInput()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(reconciler.asked, 2, "once per tab")
+    }
+
     func testDefaultAgentNewSessionUsesConfiguredAgent() {
         let model = Fixture.openModel(factory: FakeTerminalSurfaceFactory(), defaultAgent: .codex)
         model.openSession(Fixture.session("a", project: "/p/a"))  // set active project
@@ -1482,6 +1505,18 @@ final class OpenSessionsModelTests: XCTestCase {
 }
 
 @MainActor
+final class SecondTimeReconciler: TempleUI.CodexAdopting {
+    let id: String
+    var asked = 0
+    var startedAt: [Date] = []
+    init(id: String) { self.id = id }
+    func reconcile(host: HostID, projectPath: String, startedAt: Date, adopt: @escaping (String, TranscriptLocator?) -> Void) {
+        asked += 1
+        self.startedAt.append(startedAt)
+        if asked == 2 { adopt(id, nil) }
+    }
+}
+
 final class ImmediateReconciler: TempleUI.CodexAdopting {
     let id: String
     init(id: String) { self.id = id }

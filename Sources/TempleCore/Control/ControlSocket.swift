@@ -93,6 +93,8 @@ public enum ControlClientError: Error, Equatable {
     /// directory).
     case notRunning
     case transport(String)
+    /// Temple speaks another protocol: it read the version and acted on nothing.
+    case mismatch(String)
 }
 
 public enum ControlClient {
@@ -121,7 +123,7 @@ public enum ControlClient {
         // The version first: an answer from another protocol may not decode.
         if let envelope = try? ControlProtocol.decoder().decode(ControlEnvelope.self, from: reply),
            envelope.version != ControlProtocol.version {
-            throw ControlClientError.transport(ControlProtocol.mismatch(command: ControlProtocol.version, temple: envelope.version).error!.message)
+            throw ControlClientError.mismatch(ControlProtocol.mismatch(command: ControlProtocol.version, temple: envelope.version).error!.message)
         }
         do {
             return try ControlProtocol.decoder().decode(ControlResponse.self, from: reply)
@@ -198,7 +200,9 @@ public final class ControlServer: @unchecked Sendable {
     /// Reading the request, and writing the answer, each get this long.
     static let transferDeadline: TimeInterval = 5
     /// More connections than this at once are closed unanswered.
-    static let maxConnections = 32
+    /// Waiting agents each hold one: an orchestrator waiting on many
+    /// sessions at once must not starve the rest.
+    static let maxConnections = 128
     static let acceptBatch = 8
     /// A request that committed to a change and has still not answered this
     /// long after its deadline is answered "acted, outcome unknown".
@@ -373,7 +377,7 @@ private final class Connection {
         guard let envelope = try? ControlProtocol.decoder().decode(ControlEnvelope.self, from: body) else {
             return reply(.failure(.invalid, "unreadable request"))
         }
-        guard envelope.version == ControlProtocol.version else {
+        guard ControlProtocol.accepts(envelope) else {
             return reply(ControlProtocol.mismatch(command: envelope.version, temple: ControlProtocol.version))
         }
         let request: ControlRequest
@@ -398,7 +402,8 @@ private final class Connection {
             // otherwise, but it does not hold the connection for ever.
             self.queue.asyncAfter(deadline: .now() + ControlServer.committedGrace) { [weak self] in
                 guard let self, self.state == .handling else { return }
-                self.reply(.failure(.refused, "Temple acted but did not finish answering; check `temple sessions ls`."))
+                self.reply(.failure(.refused, "Temple acted but did not finish answering; check `temple sessions ls`.",
+                                    reason: .outcomeUnknown))
             }
         }
     }

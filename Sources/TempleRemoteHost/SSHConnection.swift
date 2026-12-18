@@ -123,6 +123,9 @@ public struct SSHConnection: Sendable, Equatable {
                 "-o", "ControlPersist=600",
                 "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
                 "-o", "ConnectTimeout=10",
+                // A pasted line (a drop's, `temple sessions send`'s) that
+                // starts with `~.` would otherwise end the connection.
+                "-o", "EscapeChar=none",
             ] + Self.sessionOptions + ["-t"]
         case .query:
             return hostOptions + socket + [

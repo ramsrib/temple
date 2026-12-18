@@ -196,23 +196,38 @@ final class ControlSocketTests: XCTestCase {
         }
         defer { server.stop() }
         XCTAssertThrowsError(try ControlClient.send(ControlRequest(.projectsList), socket: socket, timeout: 5)) {
-            guard case .transport(let message) = $0 as? ControlClientError else { return XCTFail("\($0)") }
+            guard case .mismatch(let message) = $0 as? ControlClientError else { return XCTFail("\($0)") }
             XCTAssertTrue(message.contains("command speaks protocol \(ControlProtocol.version) and Temple speaks \(ControlProtocol.version + 1)"), message)
             XCTAssertTrue(message.hasSuffix("Use the temple command that ships with this Temple."), message)
         }
     }
 
-    /// Protocol 5: the wire's names changed to snake_case, so a command that
-    /// speaks 4 is refused, not handed a reply it fails on.
-    func testProtocolFiveRefusesAVersionFourCommand() throws {
-        XCTAssertEqual(ControlProtocol.version, 5)
-        let server = try serve { _ in XCTFail("a version-4 request must not reach the handler"); return ControlResponse() }
+    /// abra 0.3.1 asks `sessions.focused` in protocol 5; it is unchanged
+    /// since, so it is answered rather than refused.
+    func testAVersionFiveFocusedRequestIsAnswered() throws {
+        let server = try serve { request in
+            XCTAssertEqual(request.command, .sessionsFocused)
+            return ControlResponse()
+        }
+        defer { server.stop() }
+        var request = ControlRequest(.sessionsFocused)
+        request.version = 5
+        let response = try ControlClient.send(request, socket: socket, timeout: 5)
+        XCTAssertNil(response.error)
+    }
+
+    /// Protocol 6: sessions carry a handle and an activity, refusals a
+    /// reason, and `wait`, `read` and `send` exist; a command that speaks 5
+    /// is refused, not handed a reply it fails on.
+    func testProtocolSixRefusesAVersionFiveCommand() throws {
+        XCTAssertEqual(ControlProtocol.version, 6)
+        let server = try serve { _ in XCTFail("a version-5 request must not reach the handler"); return ControlResponse() }
         defer { server.stop() }
         var request = ControlRequest(.sessionsList)
-        request.version = 4
+        request.version = 5
         let response = try ControlClient.send(request, socket: socket, timeout: 5)
         XCTAssertEqual(response.error?.code, .invalid)
-        XCTAssertTrue(response.error?.message.contains("speaks protocol 4 and Temple speaks 5") == true,
+        XCTAssertTrue(response.error?.message.contains("speaks protocol 5 and Temple speaks 6") == true,
                       response.error?.message ?? "")
     }
 
@@ -220,8 +235,8 @@ final class ControlSocketTests: XCTestCase {
     /// 8601, as `--json` prints them: abra reads the socket directly.
     func testTheWireIsSnakeCase() throws {
         let at = Date(timeIntervalSince1970: 1_800_000_000)
-        let session = ControlSession(id: "s1", host: "", cli: .claude, project: "/p", title: "t", state: .exited,
-                                     focused: true, resumeCommand: ["claude", "--resume", "s1"], transcript: "/t.jsonl",
+        let session = ControlSession(id: "s1", handle: "t-1", host: "", cli: .claude, project: "/p", title: "t",
+                                     state: .exited, focused: true, activity: .exited, resumeCommand: ["claude", "--resume", "s1"], transcript: "/t.jsonl",
                                      exitStatus: 0, lastMessageAt: "2027-01-15T08:00:00Z",
                                      lastNotification: .init(title: "n", body: "b", at: at),
                                      programStatus: .init(state: "idle", at: at))
@@ -230,22 +245,41 @@ final class ControlSocketTests: XCTestCase {
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual(Set(object.keys), ["version", "session", "screen_lines"])
         let fields = try XCTUnwrap(object["session"] as? [String: Any])
-        XCTAssertEqual(Set(fields.keys), ["id", "host", "cli", "project", "title", "state", "focused", "resume_command",
-                                          "transcript", "exit_status", "last_message_at", "last_notification",
-                                          "program_status"])
+        XCTAssertEqual(Set(fields.keys), ["id", "handle", "host", "cli", "project", "title", "state", "activity",
+                                          "focused", "resume_command", "transcript", "exit_status", "last_message_at",
+                                          "last_notification", "program_status"])
         XCTAssertEqual((fields["last_notification"] as? [String: Any])?["at"] as? String, "2027-01-15T08:00:00Z")
         XCTAssertEqual(try ControlProtocol.decoder().decode(ControlResponse.self, from: data), response)
 
         let failure = try ControlProtocol.encoder().encode(ControlResponse.failure(.notFound, "none"))
         let error = try XCTUnwrap((JSONSerialization.jsonObject(with: failure) as? [String: Any])?["error"] as? [String: Any])
         XCTAssertEqual(error["code"] as? String, "not_found")
+        let refused = try ControlProtocol.encoder().encode(ControlResponse.failure(.refused, "no", reason: .notConnected))
+        let reason = try XCTUnwrap((JSONSerialization.jsonObject(with: refused) as? [String: Any])?["error"] as? [String: Any])
+        XCTAssertEqual(Set(reason.keys), ["code", "message", "reason"])
+        XCTAssertEqual(reason["reason"] as? String, "not_connected")
+
+        let waited = ControlResponse(session: session, reason: .stopped,
+                                     messages: [ControlMessage(role: .assistant, text: "done", at: at)])
+        let waitObject = try XCTUnwrap(JSONSerialization.jsonObject(with: ControlProtocol.encoder().encode(waited))
+                                       as? [String: Any])
+        XCTAssertEqual(Set(waitObject.keys), ["version", "session", "reason", "messages"])
+        let message = try XCTUnwrap((waitObject["messages"] as? [[String: Any]])?.first)
+        XCTAssertEqual(Set(message.keys), ["role", "text", "at"])
+        XCTAssertEqual(message["role"] as? String, "assistant")
+
+        let send = ControlRequest(.sessionsSend, id: "t-1", text: "hi")
+        let sendObject = try XCTUnwrap(JSONSerialization.jsonObject(with: ControlProtocol.encoder().encode(send))
+                                       as? [String: Any])
+        XCTAssertEqual(sendObject["command"] as? String, "sessions.send")
+        XCTAssertEqual(Set(sendObject.keys), ["version", "command", "id", "text"])
 
         let request = ControlRequest(.sessionsFocused, screen: true)
         let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: ControlProtocol.encoder().encode(request)) as? [String: Any])
         XCTAssertEqual(sent["command"] as? String, "sessions.focused")
         XCTAssertEqual(sent["screen"] as? Bool, true)
         let read = try ControlProtocol.decoder().decode(
-            ControlRequest.self, from: Data(#"{"version":5,"command":"sessions.focused","screen":true}"#.utf8))
+            ControlRequest.self, from: Data(#"{"version":6,"command":"sessions.focused","screen":true}"#.utf8))
         XCTAssertEqual(read, request)
     }
 

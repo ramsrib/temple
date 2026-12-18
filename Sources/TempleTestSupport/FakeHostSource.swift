@@ -366,6 +366,30 @@ public final class FakeHostSource: HostSessionSource, HostSourceDiagnostics, @un
     /// lock is not held across them; `readPhaseHook` runs between the bytes
     /// and the stat). A read that straddled a change is retried, and one that
     /// never settles throws `changedDuringRead`.
+    /// The JSONL end the command line's `wait` and `read` see, by the same
+    /// reading a real source does (`ConversationFormat`).
+    public func conversation(_ locator: TranscriptLocator, agent: Agent, from: Int64?,
+                             maxBytes: Int) async throws -> ConversationRead {
+        await readGate?.wait()
+        let data: Data = try locked {
+            guard !transportBroken else { throw TranscriptReadError.transport("fake transport down") }
+            guard locator.host == host, let file = files[locator.path], file.agent == agent else {
+                throw TranscriptReadError.missing
+            }
+            return file.data
+        }
+        let size = Int64(data.count)
+        let start = max(min(from ?? 0, size), size - Int64(max(maxBytes, 0)), 0)
+        var events: [ConversationEvent] = []
+        if start == 0 {
+            events = ConversationFormat.events(agent: agent, jsonl: data, base: 0)
+        } else if let aligned = ConversationFormat.alignedLines(Data(data[Int(start - 1)...])) {
+            events = ConversationFormat.events(agent: agent, jsonl: aligned.bytes,
+                                               base: start - 1 + Int64(aligned.skipped))
+        }
+        return ConversationRead(events: events, start: start, end: size)
+    }
+
     public func read(_ locator: TranscriptLocator, agent: Agent, expecting id: String, facts: Bool) async throws -> TranscriptRead {
         await readGate?.wait()
         let injected: TranscriptReadError? = locked {

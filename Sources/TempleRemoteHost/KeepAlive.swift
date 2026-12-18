@@ -65,6 +65,22 @@ public struct RemoteLaunchPlan: Sendable, Equatable {
     public var socket: String?
     /// The staged script's name in the record directory (`LaunchStage`).
     public var stage: String
+    /// The command line's `new --prompt`, for a creation: it travels in the
+    /// staged script, the launch writes it to a private file beside the
+    /// record, and the pane passes it to the agent as its last argument
+    /// and deletes it, so it never counts against tmux's command size.
+    public var prompt: Prompt?
+
+    public struct Prompt: Sendable, Equatable {
+        public var text: String
+        /// How the agent takes it: after `--` (Claude, Codex), or as
+        /// `--prompt-interactive=<text>` (`agy`, which has no `--`).
+        public var style: String
+        public init(text: String, agent: Agent) {
+            self.text = text
+            style = agent == .antigravity ? "agy" : "dashdash"
+        }
+    }
 
     public init(handle: String, marker: String, directory: String, agentArgv: [String], path: Path,
                 claudeConfig: RemoteEnvironment.ClaudeConfig? = nil, codexHome: RemoteEnvironment.CodexHome? = nil,
@@ -273,6 +289,8 @@ public struct TmuxKeepAlive: KeepAlive {
         case nil: header += ["xs=", "xv="]
         }
         header.append("pane=\(q(pane))")
+        header.append("pp=\(q(launch.prompt?.text ?? ""))")
+        header.append("pps=\(q(launch.prompt?.style ?? ""))")
         let resolver = launch.path == .unresolved || mode == "create" ? RemoteEnvironment.resolverFunction + "\n" : ""
         return header.joined(separator: "\n") + "\n" + resolver + RecordDirectory.functions + "\n" + launchBody
     }
@@ -315,14 +333,22 @@ public struct TmuxKeepAlive: KeepAlive {
           if [ -n "$sock" ]; then exec tmux -S "$sock" attach-session -t "=$s"; fi
           exec tmux -L temple attach-session -t "=$s" ;;
         create)
-          r=; e=/dev/null
+          r=; e=/dev/null; pf=
           if [ -n "$rd" ]; then r=$rd/$m; e=$rd/$m.err; rm -f "$e"; fi
+          if [ -n "$pps" ]; then
+            pf=-
+            if [ -n "$rd" ]; then
+              pf=$rd/$m.prompt; rm -f "$pf"
+              ( umask 077; set -C; printf '%s' "$pp" > "$pf" ) 2>/dev/null || pf=-
+            fi
+          fi
           set --
           for n in $(tmux -L temple show-environment -g 2>/dev/null | sed -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p'); do
             set -- "$@" set-environment -g -u "$n" ';'
           done
           set -- -L temple -f /dev/null \(TmuxChain.head) "$@" new-session -s "$s" -c / -e PATH="$PATH" -e TEMPLE_RECORD="$r" \\
-            -e TEMPLE_CFG="$cs" -e TEMPLE_CFG_VALUE="$cv" -e TEMPLE_CDX="$xs" -e TEMPLE_CDX_VALUE="$xv" "$pane"
+            -e TEMPLE_CFG="$cs" -e TEMPLE_CFG_VALUE="$cv" -e TEMPLE_CDX="$xs" -e TEMPLE_CDX_VALUE="$xv" \\
+            -e TEMPLE_PROMPT="$pf" -e TEMPLE_PROMPT_STYLE="$pps" "$pane"
           ( TEMPLE_LAUNCH_PATH=$PATH; TEMPLE_LAUNCH_TTD=${TMUX_TMPDIR-}; TEMPLE_LAUNCH_TTS=${TMUX_TMPDIR+set}
             [ -z "$le" ] || eval "$le"; PATH=$TEMPLE_LAUNCH_PATH; export PATH
             if [ -n "$TEMPLE_LAUNCH_TTS" ]; then TMUX_TMPDIR=$TEMPLE_LAUNCH_TTD; export TMUX_TMPDIR; else unset TMUX_TMPDIR; fi
@@ -393,6 +419,16 @@ public struct TmuxKeepAlive: KeepAlive {
           cdx="set${T}$(printf '%s' "$CODEX_HOME" | od -An -tx1 | tr -d ' \n')"
         else
           cdx=unset
+        fi
+        pf=$TEMPLE_PROMPT; ps=$TEMPLE_PROMPT_STYLE
+        unset TEMPLE_PROMPT TEMPLE_PROMPT_STYLE
+        if [ -n "$pf" ]; then
+          if [ -f "$pf" ] && [ ! -L "$pf" ] && p=$(cat "$pf" && printf x); then
+            rm -f "$pf"; p=${p%x}
+            case $ps in agy) set -- "$@" "--prompt-interactive=$p" ;; *) set -- "$@" -- "$p" ;; esac
+          else
+            rec "failed${T}prompt"; echo "Temple couldn't hand the agent its first message." >&2; exit 1
+          fi
         fi
         pst() { [ -r "/proc/$1/stat" ] || return 0; x=$(cat "/proc/$1/stat" 2>/dev/null) || return 0; x=${x##*)}; set -- $x; [ $# -ge 20 ] || return 0; shift 19; printf '%s' "$1"; }
         if [ -n "${GPG_TTY+x}" ]; then gt=$(tty 2>/dev/null) && GPG_TTY=$gt && export GPG_TTY || unset GPG_TTY; fi

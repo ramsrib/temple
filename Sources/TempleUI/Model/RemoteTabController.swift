@@ -179,6 +179,7 @@ public final class RemoteTabController {
         // A tab that never sent anything started no transcript: its minted
         // id is used again, never resumed.
         let resume = (tab.isResume || tab.inputSubmitted || resumeAnyway || resumeUnconfirmed) && !startNew
+        let prompt = resume ? nil : tab.launchPrompt
         operations.run(host: tab.host, .open) { [weak self] in
             var result: Result<RemoteOpenResult, Error>
             // Whether the failure (if any) is the reattach's own, not the
@@ -200,12 +201,14 @@ public final class RemoteTabController {
                     if !automatic, case .success(.ended) = result {
                         result = .success(try await host.open(agent: agent, sessionID: sid, resume: resume, directory: directory,
                                                               resumeAnyway: resumeAnyway, startNew: startNew,
-                                                              resumeUnconfirmed: resumeUnconfirmed, freshEnvironment: fresh))
+                                                              resumeUnconfirmed: resumeUnconfirmed, freshEnvironment: fresh,
+                                                              prompt: prompt))
                     }
                 } else {
                     result = .success(try await host.open(agent: agent, sessionID: sid, resume: resume, directory: directory,
                                                           resumeAnyway: resumeAnyway, startNew: startNew,
-                                                          resumeUnconfirmed: resumeUnconfirmed, freshEnvironment: fresh))
+                                                          resumeUnconfirmed: resumeUnconfirmed, freshEnvironment: fresh,
+                                                          prompt: prompt))
                 }
             } catch {
                 result = .failure(error)
@@ -332,6 +335,15 @@ public final class RemoteTabController {
         // spent by the creation it was made into, once its terminal runs;
         // an attach never spends it.
         if plan.creating { tab.remote?.freshEnvironment = false }
+        // The command line's first message went with this creation (the
+        // open passed it on); it is never sent again, and the session now
+        // has a conversation to resume.
+        let launchedWithPrompt = plan.creating && tab.launchPrompt != nil
+        if launchedWithPrompt {
+            tab.launchPrompt = nil
+            tab.inputSubmitted = true
+            if isPending(tab) { inputSubmitted(tab) }
+        }
         RemoteLog.notice("\(host.hostName) \(plan.handle) #\(plan.attachment): \(plan.creating ? "created" : "attached")\(tab.remote?.automatic == true ? " (automatic)" : "")")
         // Only a created pane reports a folder; an attach replays what its
         // creation's pane reported, once persisted.
@@ -343,6 +355,9 @@ public final class RemoteTabController {
         if !plan.creating { runAttachedHandler?(tab.host, plan.handle) }
         tab.activity = .running
         model.markSpawned(tab, startsAgent: plan.creating)
+        // A launch with its first prompt has work from the start: never at
+        // rest on a quiet title alone.
+        if launchedWithPrompt { model.activeSinceSpawn.insert(tab.id) }
         model.lastTitleChange[tab.id] = Date()
         model.scheduleSettle(for: tab)
         // The activation that asked for this surface focused a tab with none
@@ -1447,6 +1462,9 @@ public final class RemoteTabController {
     /// minute while attached).
     var identitySchedule: [TimeInterval] = [2, 5, 15, 60]
     var identityInterval: TimeInterval = 60
+    /// Seconds after a prompt may have created the transcript.
+    var inputIdentitySchedule: [TimeInterval] = [2, 8]
+    private var inputIdentityRounds: Set<UUID> = []
     /// An activation checks again only when the last check is older.
     var activationRecheck: TimeInterval = 5
     private var lastIdentityCheck: [SessionTab.ID: Date] = [:]
@@ -1478,10 +1496,11 @@ public final class RemoteTabController {
         let ticket = gate.ticket(for: tab)
         let directory = tab.projectPath
         let agent = tab.agent
+        let prompt = handle == nil ? tab.launchPrompt : nil
         operations.run(host: tab.host, .open) { [weak self] in
             let result: Result<RemotePendingOpenResult, Error>
             do { result = .success(try await host.openPending(agent: agent, handle: handle, directory: directory,
-                                                                           freshEnvironment: fresh)) } catch {
+                                                                           freshEnvironment: fresh, prompt: prompt)) } catch {
                 result = .failure(error)
             }
             guard let self, self.gate.admit(.pendingOpenResult, ticket), let tab = ticket.tab else {
@@ -1864,8 +1883,9 @@ public final class RemoteTabController {
     /// Something was typed into a pending tab: kept with its run, so a
     /// relaunch still knows the conversation may exist.
     func inputSubmitted(_ tab: SessionTab) {
-        guard isPending(tab), let handle = tab.remote?.handle, let host = remoteHost(for: tab),
-              inputEvidence[handle, default: .none] == .none else { return }
+        guard isPending(tab), let handle = tab.remote?.handle, let host = remoteHost(for: tab) else { return }
+        checkIdentityAfterInput(tab, host: host, handle: handle)
+        guard inputEvidence[handle, default: .none] == .none else { return }
         inputEvidence[handle] = .inFlight
         let hostID = tab.host
         let ticket = gate.ticket(host: hostID)
@@ -1888,6 +1908,28 @@ public final class RemoteTabController {
             self.inputEvidence[handle] = failure == nil ? .committed : InputEvidence.none
             if let failure, self.gate.admit(.pendingWriteNotice, ticket) {
                 self.noticeHandler?(hostID, RemoteCopy.unrecorded(host.hostName, detail: failure.localizedDescription))
+            }
+        }
+    }
+
+    /// A transcript may first appear long after the launch checks. Keep one
+    /// round per attachment; the host serializes these and its other checks.
+    private func checkIdentityAfterInput(_ tab: SessionTab, host: RemoteSessionHost, handle: String) {
+        guard let state = tab.remote, state.phase == .connected,
+              inputIdentityRounds.insert(state.openToken).inserted else { return }
+        let token = state.openToken
+        let ticket = gate.ticket(for: tab)
+        let agent = tab.agent
+        let schedule = inputIdentitySchedule
+        let clock = ContinuousClock()
+        let submitted = clock.now
+        operations.run(host: tab.host, .identity) { [weak self] in
+            defer { self?.inputIdentityRounds.remove(token) }
+            for delay in schedule {
+                try? await clock.sleep(until: submitted.advanced(by: .seconds(delay)))
+                guard let self, self.gate.valid(ticket), let tab = ticket.tab,
+                      tab.remote?.phase == .connected, self.isPending(tab) else { return }
+                if await self.checkIdentity(ticket, agent: agent, host: host, handle: handle) { return }
             }
         }
     }

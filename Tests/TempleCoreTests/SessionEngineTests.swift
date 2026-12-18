@@ -854,9 +854,12 @@ final class SessionEngineTests: XCTestCase {
         try rollout(root, id: UUID().uuidString.lowercased(), at: now)
         let id = UUID().uuidString.lowercased()
         let file = try rollout(root, id: id, at: now)
+        // Named as Codex names it: its start in this Mac's local time. A
+        // rollout written at the first message, long after its launch, is
+        // found by this name alone.
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.timeZone = .current
         formatter.dateFormat = "yyyy-MM-dd'T'HH-mm-ss"
         let renamed = file.deletingLastPathComponent().appendingPathComponent("rollout-\(formatter.string(from: now))-\(id).jsonl")
         try FileManager.default.moveItem(at: file, to: renamed)

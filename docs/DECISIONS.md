@@ -172,6 +172,16 @@ Minting a *new* session's id differs by agent (verified against installed CLIs):
 Consequence: the launch layer needs a small **reconciliation watcher** for the
 Codex new-session case; everything else is deterministic.
 
+> **Since 2026-12-17 (ADR-061):** Codex (0.179) writes the rollout at the
+> first message, not at launch (measured: none nine seconds after a bare
+> `codex`), though its header and name date it from the launch. A tab still
+> unidentified asks again after its first Return, around its launch, once
+> the launch's own round is over (`OpenSessionsModel.surfaceDidSubmitInput`).
+> The rollout's name is in local time (`T17-41-02` for 01:41:02Z, UTC-8);
+> the adoption pre-filter read it as UTC, which a write seconds after the
+> launch hid (its modification time admitted it) and a write at the first
+> message did not.
+
 ---
 
 ## ADR-009 — Persistence: session DB for app state; filesystem is source of truth
@@ -1845,7 +1855,7 @@ inert responder.
 ---
 
 ## ADR-034 — A `temple` command line for the sessions you have open
-**Date:** 2026-10-13 · **Status:** Accepted; amended by ADR-036 (sessions close refuses a working session on a host, --force detaches; sessions new is this Mac only; amended 2026-12-14 (`sessions.focused` for a helper, protocol 5 speaks snake_case))
+**Date:** 2026-10-13 · **Status:** Accepted; amended by ADR-036 (sessions close refuses a working session on a host, --force detaches; sessions new is this Mac only; amended 2026-12-14 (`sessions.focused` for a helper, protocol 5 speaks snake_case)); amended by ADR-061 (the command line is also for agents: handles, `new --prompt` and `--host`, `send`, `wait`, `read`, `activity`, protocol 6)
 
 Temple's job is managing many Claude and Codex sessions at once: projects
 scope them, each project holds its tabs, History keeps the rest, and nothing
@@ -2185,7 +2195,7 @@ needing a grant. Two reasons against, from review:
 ---
 
 ## ADR-036 — Sessions on another machine, through the user's own ssh
-**Date:** 2026-10-16 · **Status:** Accepted; amends ADR-010, ADR-029 and ADR-034; revised 2026-10-18 (close a wrong link as any tab, with no undo; Discard never stops; Remove asks; the launch notice after a quit); shipped in v0.6.0; revised 2026-10-26 after the remote audit (a restored chip's close asks; an archived active tab restores inert; the command line's open reconnects; notices take turns; ⌘T keeps the tmux rule; a failed connection is reattached on Temple's own); revised 2026-12-01 (a new tab takes the host's environment as it is now). Detail, review history and the as-built notes: [designs/remote-ssh.md](./designs/remote-ssh.md)
+**Date:** 2026-10-16 · **Status:** Accepted; amends ADR-010, ADR-029 and ADR-034; revised 2026-10-18 (close a wrong link as any tab, with no undo; Discard never stops; Remove asks; the launch notice after a quit); shipped in v0.6.0; revised 2026-10-26 after the remote audit (a restored chip's close asks; an archived active tab restores inert; the command line's open reconnects; notices take turns; ⌘T keeps the tmux rule; a failed connection is reattached on Temple's own); revised 2026-12-01 (a new tab takes the host's environment as it is now); amended by ADR-061 (`temple sessions new --host` starts a session on a host; a tab's ssh runs with `EscapeChar=none`, so a pasted `~.` can't end it, and `~?`/`~.` no longer reach ssh; `close --force` on a working host tab detaches it whether or not its connection is up). Detail, review history and the as-built notes: [designs/remote-ssh.md](./designs/remote-ssh.md)
 
 The owner's goal, verbatim: "I have a remote machine that runs Claude and
 Codex. I want to connect to it and run from that machine." What matters is
@@ -3791,7 +3801,7 @@ Unchanged and accepted: scrollback defaults to 50 MB per surface, compressed
 
 ## ADR-052 — Agents report their own state (OSC 7501), through a patch of Temple's own
 
-**Date:** 2026-12-05 · **Status:** Accepted
+**Date:** 2026-12-05 · **Status:** Accepted; amended by ADR-061 (the command line's `activity` and `wait` take a report's `blocked`, `working` and an `error` after a sent message from here, and turn ends from the transcript; the sidebar's heuristic decides neither)
 
 Temple guesses a tab's state from what the terminal shows it (Item E): a
 title change or Return means working, a bell or OSC 9/777 means stopped,
@@ -4352,3 +4362,95 @@ sized to the window, crossed the sidebar's edge. The shell-PATH warning
 full-height chips are the strip's design since it was built (bcca22c,
 "Chips fill the band's full height"), not drift. `⌘P`'s tiles carry no
 colour: colour marks are a session's, and projects have none.
+
+## ADR-061 — Agents drive Temple sessions: new with a prompt, send, wait, read
+
+**Date:** 2026-12-17 · **Status:** Accepted · **Design:** [docs/designs/agent-sessions.md](./designs/agent-sessions.md)
+
+**Context.** The owner's goal: "any agents to work with any agents using
+Temple as interface", so skills can have agents orchestrate other agents.
+The command line (ADR-034) could list, open and close sessions; an agent
+could start one but not give it work, know when it was done, or read what
+it said. Each CLI has its own way in (`claude-msg`, `agy-msg`; Codex has
+none for a running interactive session), so building on them would make a
+skill speak three dialects.
+
+**Decision.** Five building blocks on `temple sessions`, the same for
+Claude Code, Codex and Antigravity, on this Mac and on hosts, open to every
+caller (the owner: no access rules and no limits):
+
+- **Handles.** `new` answers with a handle, `t-` and the tab's id, valid
+  wherever an id is, so a session without an id yet (Codex, `agy`) can be
+  waited on and talked to at once.
+- **The first prompt goes on the agent's command line** at the spawn that
+  creates the session, never typed: `claude -- <p>`, `codex -- <p>`,
+  `agy --prompt-interactive=<p>` (a leading `-` works in all three this way,
+  measured). On a host it travels in the staged launch, is written to a
+  private file beside the launch record, and the pane appends it to the
+  agent's argv and deletes it, so it never counts against tmux's command
+  size. It is spent at that spawn: a restart resumes without it.
+- **`send` types, then presses Return**, through the terminal's hand-off
+  queue (a paste, 150 ms, then a Return key event), asking again at the
+  hand-off and before Return whether the agent began to ask something (a
+  Return would answer it) or the tab moved to another session. What Return does is the
+  CLI's own default: Claude and Codex take a message into a running turn,
+  `agy` queues it. No modes, no interrupt, no queue of Temple's. It refuses
+  where Return would answer something else or reach nothing (`blocked`,
+  `exited`, `not_launched`, `not_connected`). Control characters are
+  removed, including C1, so no message can end the paste early. Host tab
+  ssh gets `EscapeChar=none`, so a pasted `~.` cannot end the connection.
+- **`wait` reads the transcript, the same rule everywhere**: the awaited
+  message must be in the transcript after the mark (where the transcript
+  ended when the first message not yet seen was sent; 0 for a launch
+  prompt or a message sent before the transcript existed), found by its
+  text among the messages it is owed (Antigravity joins two messages typed
+  close together into one, accepted only when that one holds each text in
+  order; counting is the fallback), and pinned where first seen; then the first turn end after it answers it (Claude `turn_duration` or an
+  interrupted-request record, Codex `task_complete`/`turn_aborted`; `agy`
+  has none, so its summary's `status` idle after a reply, or after a run
+  seen once the message was in its conversation, since agy queues a
+  message behind the running turn). A read that begins past the mark
+  counts only if an earlier read saw the message. What is awaited is
+  recorded as Return is pressed, so a send refused at the hand-off leaves
+  nothing behind. Live reports (ADR-052) add `blocked` (a sign-in, `auth`,
+  once it has stood four seconds: Antigravity reports one for the moment it
+  signs itself in at launch), and `failed` for an `error` reported after the message,
+  on this Mac. A tab that moves to another session (`/clear`, an in-agent
+  resume) ends a wait as `closed` and drops what was awaited. Each session is read on its own, so a slow host holds up
+  neither another session's answer nor the deadline. One request waits at
+  most 120 s, under the socket's handler deadline; the command line asks
+  again until its own `--timeout`. What is not knowable is not guessed: a
+  session whose transcript exists but can't be read is not "stopped", and
+  `send` refuses it (`transcript_unavailable`) rather than take a mark it
+  can't place.
+- **`read`** returns messages and replies from the same reader, bounded to
+  256 KiB; `--screen` adds what the terminal shows.
+- **`activity`** on `ls` and `get` (`working`, `stopped`, `blocked`,
+  `exited`) comes from the agent's reports, a sent message not yet
+  answered, then the transcript's last turn boundary whatever was awaited
+  (a turn the agent began by itself after the answer is work), never the
+  title heuristic; `close` refuses a working agent by the same facts, and
+  on a host, where there are no live reports, treats a run that may be
+  live with no evidence of rest as working (`--force` detaches it).
+
+Refusals carry a stable `reason`, `--json` prints them as JSON on stdout,
+and exit status 3 means a wait timed out. Protocol 6; abra moves with it,
+and a protocol-5 `sessions.focused` (abra 0.3.1, released) is still
+answered: it is unchanged but for added fields.
+
+**Consequences.** The transcript is now a source of turn ends, read on
+demand only while someone waits (`HostSessionSource.conversation`, local
+and remote), never watched. A wait is reliable for one session given one
+message at a time: a person typing into the same session meanwhile makes
+the last message theirs. Handles live with their tab (a restart or a close
+ends them; ids and `--host` remain). The command line's screen and input
+reach any open tab, this Mac's or a host's (ADR-034 kept `send` for later
+and screens to the focused tab; the owner: access is open, by design).
+Codex writes its rollout at the first message, so a tab's first Return
+asks for its id again (ADR-008's note). On a host there are no live reports, so a
+dialog shows as a wait that times out (`read --screen` shows it). A folder
+an agent has never trusted stops a new session at its trust question:
+`wait` answers `blocked` and nothing in Temple answers it. Two new Codex
+sessions in one folder start one after another, since Codex is matched to
+its rollout by start time. Interrupt, choosing queue or steer, lineage and
+`blocked` on hosts are later (the design's "Later").

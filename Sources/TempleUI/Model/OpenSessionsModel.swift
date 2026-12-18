@@ -407,6 +407,13 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     /// New empty session in a project with an explicit agent (`+` menu).
     @discardableResult
     public func newSession(agent: Agent, project: ProjectKey) -> SessionTab {
+        newSession(agent: agent, project: project, prompt: nil, background: false)
+    }
+
+    /// The command line's `new`: `prompt` is the agent's first message, on
+    /// its command line at the spawn that creates the session; `background`
+    /// opens the tab and starts its agent without moving the window to it.
+    public func newSession(agent: Agent, project: ProjectKey, prompt: String?, background: Bool) -> SessionTab {
         let projectPath = project.path
         let spec = SessionLauncher.newSession(agent: agent, projectPath: projectPath)
         let tab = SessionTab(
@@ -416,6 +423,9 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
             projectPath: spec.projectPath,
             title: spec.title,
             isProvisional: spec.isProvisional, host: project.host)
+        tab.launchPrompt = prompt
+        // A first message is awaited from the transcript's start.
+        if let prompt { tab.conversation.sent(at: nil, text: prompt) }
         // Once quit freezes the saved tab set, never append, record, or persist
         // a new tab whose process cannot start.
         guard !isQuitting else { return tab }
@@ -428,12 +438,17 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
             // On an ssh host the run is identified by `RemoteTabController`.
             // Antigravity's comes from its process, once the launch reports
             // it (`watchProcess`).
-            reconciler.reconcile(host: tab.host, projectPath: projectPath, startedAt: Date()) { [weak self, weak tab] id, locator in
-                guard let self, let tab else { return }
-                self.adopt(sessionID: id, for: tab.id, locator: locator)
-            }
+            reconcileCodex(tab)
         }
-        activate(tab, saving: false)
+        if background {
+            // Started where it is, without moving the window or the
+            // project order a person's visits make: its tab shows when
+            // someone goes to it.
+            if lastActiveTabByProject[tab.projectKey] == nil { lastActiveTabByProject[tab.projectKey] = tab.id }
+            ensureSurface(for: tab)
+        } else {
+            activate(tab, saving: false)
+        }
         persist()
         return tab
     }
@@ -529,6 +544,8 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
         tab.transcriptHint = open.locator
         tab.carriedMarks = nil
         tab.peerTabNote = nil
+        // Nor is what the command line awaited of the old one.
+        tab.conversation = SessionTab.ConversationTracking()
         if let directory = tab.launchObservation?.directory { launchDirectoryHandler?(key, directory) }
         if !isQuitting { touchHandler?(key, now()) }
         if case .running(let pid) = tab.surface?.processState ?? .notStarted {
@@ -680,7 +697,7 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
         }
         let spec = AgentLaunchSpec(agent: tab.agent,
             mode: tab.isResume ? .resume(sessionID: tab.sessionID!) : .new(sessionID: tab.sessionID),
-            directory: tab.projectPath, host: tab.host)
+            directory: tab.projectPath, host: tab.host, prompt: tab.isResume ? nil : tab.launchPrompt)
         let launch: AgentLaunch
         do { launch = try launcher.prepare(spec) }
         catch HostLaunchError.directoryMissing(let path) {
@@ -723,6 +740,12 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
             diagnoseExit(tab)
             tab.activity = .exited(status: -1)
             return
+        }
+        // The command line's first message went on this spawn's command
+        // line: never again, and the session has a conversation now.
+        if spec.prompt != nil {
+            tab.launchPrompt = nil
+            tab.inputSubmitted = true
         }
         // The folder is recorded only when the launch reports entering it
         // (`handleLaunchEvent`), never from a start that merely returned.
@@ -914,6 +937,22 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     /// Enter, a key that answers a prompt, a paste. It only bars an early
     /// close as at rest; it changes no activity.
     var inputSinceSpawn: Set<SessionTab.ID> = []
+    /// The earliest, after its launch, a Codex tab asks for its id again
+    /// (`surfaceDidSubmitInput`): past the launch's own round.
+    var codexLaunchAdoptionWindow: TimeInterval = 6
+    /// New local Codex tabs asking for their id again after a Return
+    /// (`surfaceDidSubmitInput`): one round at a time each.
+    var codexSubmitAdoptions: Set<SessionTab.ID> = []
+    /// Of those, the ones that got another Return while their round ran.
+    var codexReturnedDuringRound: Set<SessionTab.ID> = []
+    /// How long after a Codex tab's first Return it asks for its id again:
+    /// Codex writes the rollout within a second of it, measured; a second
+    /// try for a slow write. Each round decides at once (its window, around
+    /// the launch, is past), so the two never run together.
+    var codexReturnRetries: [TimeInterval] = [2, 8]
+    /// How long an agent's "blocked" report must hold before the command
+    /// line's `wait` answers it (`ControlAgents`); tests shorten it.
+    var blockedSettle: Duration = .seconds(4)
     /// Tabs on a host reattached to an agent already running (the spawn
     /// started nothing) whose state Temple can't read yet: no input since,
     /// no wake, and the settle timer's first reading not taken. A close
@@ -2007,10 +2046,65 @@ extension OpenSessionsModel: TerminalSurfaceDelegate {
         unsettledReattach.remove(tab.id)
     }
 
+    /// Adopt a new local Codex tab's id from the rollout begun around `startedAt`.
+    private func reconcileCodex(_ tab: SessionTab, startedAt: Date = Date()) {
+        reconciler.reconcile(host: tab.host, projectPath: tab.projectPath, startedAt: startedAt) { [weak self, weak tab] id, locator in
+            guard let self, let tab else { return }
+            self.adopt(sessionID: id, for: tab.id, locator: locator)
+        }
+    }
+
+    /// Codex (0.179) writes its rollout at the first message, not at its
+    /// launch, though the rollout says it began at the launch: a first
+    /// message after the launch's adoption round (5 s) writes a file that
+    /// round never saw. A tab still without its id asks again after its
+    /// first Return, for the rollout begun at its launch, once the file can
+    /// be there (`codexReturnRetries`) and the launch's round is over
+    /// (`codexLaunchAdoptionWindow`). Measured 2026-12-17: no rollout nine
+    /// seconds after a bare `codex`; one written 8 s after the launch said
+    /// it began 0.2 s after it.
+
     /// The user submitted a prompt (Return) → the agent is now working (Item E).
     public func surfaceDidSubmitInput(_ surface: TerminalSurface) {
         guard !isQuitting, let tab = tab(for: surface), tab.kind == .session else { return }
         tab.inputSubmitted = true
+        if tab.isProvisional, tab.agent == .codex, !(launcherForHost(tab.host) is RemoteSessionHost),
+           tab.spawnedAt != nil, !codexSubmitAdoptions.insert(tab.id).inserted {
+            // A round runs: it goes again once over, from this Return.
+            codexReturnedDuringRound.insert(tab.id)
+        } else if tab.isProvisional, tab.agent == .codex, !(launcherForHost(tab.host) is RemoteSessionHost),
+           let spawned = tab.spawnedAt {
+            // One round at a time; a Return after it (a first one may have
+            // answered a dialog, not sent a message) starts another.
+            let notBefore = spawned.addingTimeInterval(codexLaunchAdoptionWindow)
+            let retries = codexReturnRetries
+            let tabID = tab.id
+            Task { @MainActor [weak self, weak tab] in
+                defer { self?.codexSubmitAdoptions.remove(tabID) }
+                var returned = Date()
+                while true {
+                    for after in retries {
+                        let at = max(returned.addingTimeInterval(after), notBefore)
+                        try? await Task.sleep(for: .seconds(max(0, at.timeIntervalSinceNow)))
+                        guard let self, let tab, tab.isProvisional, self.tabs.contains(where: { $0 === tab }),
+                              tab.spawnedAt == spawned else { return }
+                        // Another Codex launched in the folder close enough
+                        // to be its rollout: not told apart by time; left
+                        // for the person to link.
+                        // (Two adoption windows of 5 s; the command line spaces
+                        // its launches 11 s apart, outside it.)
+                        let window: TimeInterval = 10
+                        guard !self.tabs.contains(where: { other in
+                            other !== tab && other.agent == .codex && other.projectKey == tab.projectKey
+                                && (other.spawnedAt.map { abs($0.timeIntervalSince(spawned)) <= window } ?? false)
+                        }) else { return }
+                        self.reconcileCodex(tab, startedAt: spawned)
+                    }
+                    guard self?.codexReturnedDuringRound.remove(tabID) != nil else { return }
+                    returned = Date()
+                }
+            }
+        }
         if tab.remote != nil { remoteTabs.inputSubmitted(tab) }
         if let key = tab.sessionKey { touchHandler?(key, nil) }
         activeSinceSpawn.insert(tab.id)

@@ -785,6 +785,58 @@ final class RemoteScriptsTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: record + ".tmp"), "atomic: written beside, then moved")
     }
 
+    /// `sessions new --prompt` on a host: the pane hands the file's text to
+    /// the agent as its last argument, exactly (a leading dash, quotes, a
+    /// trailing newline), in the agent's own form, and deletes the file.
+    func testThePaneHandsTheAgentItsFirstMessageOnceAndDeletesIt() throws {
+        let host = StandIn()
+        try host.makeRecordDirectory()
+        let out = host.tree.path + "/argv"
+        let argv = ["/bin/sh", "-c", "for a in \"$@\"; do printf '%s|' \"$a\"; done > \"$0\"", out, "--flag"]
+        for (style, expected) in [("dashdash", "--flag|--|-it's \"done\"\n|"),
+                                  ("agy", "--flag|--prompt-interactive=-it's \"done\"\n|")] {
+            let file = host.recordDirectory + "/m1.prompt"
+            try Data("-it's \"done\"\n".utf8).write(to: URL(fileURLWithPath: file))
+            var environment = host.environment
+            environment["TEMPLE_PROMPT"] = file
+            environment["TEMPLE_PROMPT_STYLE"] = style
+            XCTAssertEqual(try runPane(host, directory: host.home, argv: argv, record: host.recordDirectory + "/rec",
+                                       environment: environment), 0)
+            XCTAssertEqual(try String(contentsOfFile: out, encoding: .utf8), expected, style)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: file), "read once, then gone")
+        }
+        // No prompt: the argv is the agent's alone.
+        XCTAssertEqual(try runPane(host, directory: host.home, argv: argv, record: host.recordDirectory + "/rec"), 0)
+        XCTAssertEqual(try String(contentsOfFile: out, encoding: .utf8), "--flag|")
+        // A prompt it can't read (the launch couldn't write it: `-`): the
+        // launch fails and says so, never an agent with nothing to do.
+        try FileManager.default.removeItem(atPath: out)
+        var environment = host.environment
+        environment["TEMPLE_PROMPT"] = "-"
+        environment["TEMPLE_PROMPT_STYLE"] = "dashdash"
+        let record = host.recordDirectory + "/rec"
+        XCTAssertNotEqual(try runPane(host, directory: host.home, argv: argv, record: record, environment: environment), 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: out), "the agent never ran")
+        XCTAssertEqual(LaunchRecords.parsePane(try String(contentsOfFile: record, encoding: .utf8)),
+                       .failedLaunch(PaneRecord.promptRefusal))
+    }
+
+    func testRealTmuxACreationCarriesItsFirstMessage() throws {
+        let host = StandIn()
+        try host.installRealTmux()
+        defer { _ = try? host.tmux(["-L", "temple", "kill-server"]) }
+        let out = host.tree.path + "/argv"
+        var launch = plan(host, handle: "hp", marker: "mp",
+                          argv: ["/bin/sh", "-c", "printf '%s|' \"$@\" > \"$0\"; sleep 30", out])
+        let prompt = String(repeating: "long brief line\n", count: 600) + "-end"
+        launch.prompt = RemoteLaunchPlan.Prompt(text: prompt, agent: .claude)
+        let client = try launchClient(host, host.staged(TmuxKeepAlive().createScript(launch)))
+        defer { client.end() }
+        XCTAssertTrue(try waitFor { FileManager.default.fileExists(atPath: out) })
+        XCTAssertTrue(try waitFor { (try? String(contentsOfFile: out, encoding: .utf8)) == "--|\(prompt)|" })
+        XCTAssertFalse(FileManager.default.fileExists(atPath: host.recordDirectory + "/mp.prompt"))
+    }
+
     func testThePaneExpandsTildeItselfAndRecordsTheCanonicalFolder() throws {
         let host = StandIn()
         let real = host.tree.directory("real/it's a \"project\"")

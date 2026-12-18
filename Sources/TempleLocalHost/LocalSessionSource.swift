@@ -110,13 +110,20 @@ public final class LocalSessionSource: HostSessionSource, HostSourceDiagnostics,
     private var claimed: [String: Date] = [:]
     private static let candidateCacheLimit = 512
     private static let adoptionRequestLimit = 128
-    private let rolloutDateFormatter: DateFormatter = {
+    /// Codex names a rollout by its start in this Mac's local time
+    /// (measured, codex 0.179: `rollout-2026-12-17T17-41-02-…` for a header
+    /// at 01:41:02Z, UTC-8). Read as UTC, the name is hours off, and a
+    /// rollout written well after its launch (at the first message) was
+    /// never looked at.
+    /// Only a pre-filter (the header decides), so both readings are let
+    /// through: local, as Codex names them, and UTC.
+    private let rolloutDateFormatters: [DateFormatter] = [TimeZone.current, TimeZone(secondsFromGMT: 0)!].map { zone in
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.timeZone = zone
         formatter.dateFormat = "yyyy-MM-dd'T'HH-mm-ss"
         return formatter
-    }()
+    }
 
     /// This Mac's stores, at their real roots or the `TEMPLE_*_ROOT`
     /// overrides. `monitorChanges: false` never arms FSEvents (templectl's
@@ -960,14 +967,14 @@ public final class LocalSessionSource: HostSessionSource, HostSourceDiagnostics,
         // Rollout names contain UTC timestamps; mtime also admits partial
         // headers and fixtures. Old history never incurs header I/O per tab.
         let name = url.lastPathComponent
-        let timestamp: Date? = {
-            guard name.hasPrefix("rollout-"), name.count >= 27 else { return nil }
+        let timestamps: [Date] = {
+            guard name.hasPrefix("rollout-"), name.count >= 27 else { return [] }
             let text = String(name.dropFirst(8).prefix(19))
-            return rolloutDateFormatter.date(from: text)
+            return rolloutDateFormatters.compactMap { $0.date(from: text) }
         }()
         return requests.values.contains { request in
             !request.decided && (abs(signature.date.timeIntervalSince(request.start)) <= request.window ||
-                timestamp.map { abs($0.timeIntervalSince(request.start)) <= request.window } == true)
+                timestamps.contains { abs($0.timeIntervalSince(request.start)) <= request.window })
         }
     }
 

@@ -35,7 +35,8 @@ extension AppModel {
     /// before it: a request whose deadline has passed changes nothing.
     func handleControl(_ request: ControlRequest, commit: ControlCommit = ControlCommit()) async -> ControlResponse {
         // Quitting freezes the tab set for the next launch; nothing changes it.
-        if openSessions.isQuitting, [.sessionsNew, .sessionsOpen, .sessionsClose].contains(request.command) {
+        if openSessions.isQuitting,
+           [.sessionsNew, .sessionsOpen, .sessionsClose, .sessionsSend, .sessionsWait].contains(request.command) {
             return Self.quitting
         }
         switch request.command {
@@ -53,7 +54,15 @@ extension AppModel {
                 tabs = tabs.filter { $0.projectKey == key }
             }
             if let cli = request.cli { tabs = tabs.filter { $0.agent == cli } }
-            return ControlResponse(sessions: tabs.map { controlSession($0) })
+            // What each agent is doing, from what is known now: nothing is
+            // read for a listing.
+            var listed: [ControlSession] = []
+            for tab in tabs {
+                var session = controlSession(tab)
+                session.activity = await agentActivity(tab, read: false)
+                listed.append(session)
+            }
+            return ControlResponse(sessions: listed)
         case .sessionsSearch:
             let term = request.term?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !term.isEmpty else { return .failure(.invalid, "sessions search needs a term") }
@@ -62,6 +71,17 @@ extension AppModel {
             return ControlResponse(sessions: tabs.map { controlSession($0) })
         case .sessionsGet:
             guard let id = request.id else { return .failure(.invalid, "sessions get needs an id") }
+            if id.hasPrefix("t-") {
+                guard let tab = controlTab(id, host: nil) else { return notOpenTab(id, host: nil) }
+                guard let key = tab.sessionKey else {
+                    // A new Codex or Antigravity session: no id, no transcript yet.
+                    var session = controlSession(tab)
+                    session.activity = await agentActivity(tab, readingWithin: .seconds(2))
+                    return ControlResponse(session: session)
+                }
+                guard let session = await controlDetail(tab, key: key) else { return notOpenTab(id, host: nil) }
+                return ControlResponse(session: session)
+            }
             let host = Self.host(request)
             let key = SessionKey(id: id, host: host)
             // A tab of a host since removed is still a tab: found first.
@@ -71,29 +91,71 @@ extension AppModel {
             guard let session = await controlDetail(tab, key: key) else { return notOpen(id, host: host) }
             return ControlResponse(session: session)
         case .sessionsNew:
-            return newSession(request, commit: commit)
+            return await newSession(request, commit: commit)
+        case .sessionsWait:
+            return await waitForSessions(request)
+        case .sessionsRead:
+            return await readSession(request)
+        case .sessionsSend:
+            return await sendToSession(request, commit: commit)
         case .sessionsOpen:
             guard let id = request.id else { return .failure(.invalid, "sessions open needs an id") }
+            if id.hasPrefix("t-") {
+                guard let tab = controlTab(id, host: nil) else { return notOpenTab(id, host: nil) }
+                guard commit.commit() else { return Self.expired }
+                openSessions.focusOrReconnect(tab)
+                bringForward()
+                if let key = tab.sessionKey, let session = await controlDetail(tab, key: key) {
+                    return ControlResponse(session: session)
+                }
+                var session = controlSession(tab)
+                session.activity = await agentActivity(tab, read: false)
+                return ControlResponse(session: session)
+            }
             if openSessions.openTab(for: SessionKey(id: id, host: Self.host(request))) == nil,
                let unknown = unknownHost(request.host) { return unknown }
             return await openSession(id, host: Self.host(request), commit: commit)
         case .sessionsClose:
             guard let id = request.id else { return .failure(.invalid, "sessions close needs an id") }
             let host = Self.host(request)
-            guard let tab = openSessions.openTab(for: SessionKey(id: id, host: host)) else {
+            guard let tab = controlTab(id, host: request.host) else {
+                if id.hasPrefix("t-") { return notOpenTab(id, host: nil) }
                 return unknownHost(request.host) ?? notOpen(id, host: host)
             }
             // ⌘W's guard: only a working agent with a live terminal asks, and
-            // the command line cannot ask, so it refuses. At rest by ⌘W's
-            // own early rule (nothing done since its spawn) is decided
-            // without touching the tab; it is applied only once committed.
-            let atRest = openSessions.isAtRestNow(tab)
-            let working = tab.activity == .running && !atRest
-            if tab.remote != nil, tab.hasLiveProcess, working {
+            // the command line cannot ask, so it refuses. Working by the
+            // agent's own facts (its reports here, its transcript): a turn
+            // quiet for a while is still a turn. Without either, the
+            // sidebar's reading and ⌘W's early rule (nothing done since its
+            // spawn) decide, without touching the tab; at rest is applied
+            // only once committed.
+            // On a host only a read made now counts: what an earlier read
+            // found may be a turn that has since begun again.
+            let sentBefore = tab.conversation.sentAt
+            var facts = await agentActivity(tab, readingWithin: .seconds(tab.remote == nil ? 2 : 5),
+                                            cached: tab.remote == nil)
+            guard openSessions.tabs.contains(where: { $0 === tab }) else { return notOpenTab(id, host: request.host) }
+            // A message sent while it read is work it hasn't seen.
+            if tab.conversation.sentAt != sentBefore { facts = .working }
+            let atRest = facts == nil && openSessions.isAtRestNow(tab)
+            let working: Bool
+            switch facts {
+            case .working?: working = true
+            case .stopped?, .blocked?, .exited?: working = false
+            // On a host, a run that may be live and has been given work is
+            // never stopped without a read made now that shows it at rest
+            // (the sidebar settles to idle in a quiet tool call, and reads
+            // "exited" when this side's ssh is gone).
+            case nil: working = (tab.activity == .running && !atRest)
+                || ((tab.remote?.mayBeRunning ?? false)
+                    && (tab.inputSubmitted || tab.launchPrompt != nil || transcriptExpected(tab)))
+            }
+            if tab.remote != nil, working {
                 // On a host, a working agent is never stopped from here:
-                // refused, or with --force detached (it keeps working).
+                // refused, or with --force detached (it keeps working),
+                // whether or not this side's ssh client is still up.
                 guard request.force == true else {
-                    return .failure(.refused, RemoteCopy.workingCLIRefusal(tab.host.rawValue))
+                    return .failure(.refused, RemoteCopy.workingCLIRefusal(tab.host.rawValue), reason: .working)
                 }
                 let closed = controlSession(tab)
                 guard commit.commit() else { return Self.expired }
@@ -101,14 +163,14 @@ extension AppModel {
                 return ControlResponse(session: closed)
             }
             if tab.hasSurface, working, request.force != true {
-                return .failure(.refused, "Its agent is working. Pass --force to close it anyway.")
+                return .failure(.refused, "Its agent is working. Pass --force to close it anyway.", reason: .working)
             }
             // A restored chip of a session with a live run on its host: ⌘W
             // asks whether to stop it; the command line can't, so it refuses,
             // and with --force removes the chip and leaves the run as it is.
             if openSessions.chipMayBeRunning(tab) {
                 guard request.force == true else {
-                    return .failure(.refused, RemoteCopy.mayBeRunningCLIRefusal(tab.host.rawValue))
+                    return .failure(.refused, RemoteCopy.mayBeRunningCLIRefusal(tab.host.rawValue), reason: .working)
                 }
                 let closed = controlSession(tab)
                 guard commit.commit() else { return Self.expired }
@@ -220,7 +282,7 @@ extension AppModel {
             state = tab.hasSurface ? .running : .restored
         }
         return ControlSession(
-            id: tab.sessionID, host: tab.host.rawValue, cli: tab.agent, project: tab.projectPath,
+            id: tab.sessionID, handle: tab.handle, host: tab.host.rawValue, cli: tab.agent, project: tab.projectPath,
             title: sessionTabTitle(tab), state: state,
             focused: tab.id == openSessions.activeTabID, exitStatus: exitStatus,
             lastNotification: tab.lastNotification.map {
@@ -235,7 +297,7 @@ extension AppModel {
 
     /// Membership and stored facts are available before the engine presents
     /// a row in the sidebar. Read the overlay first, including pending touches.
-    private func controlRow(_ key: SessionKey) -> Session? {
+    func controlRow(_ key: SessionKey) -> Session? {
         let presented = presentedByID[key]
         return overlay.rows[key].map { Session(state: $0, resolution: presented?.resolution) } ?? presented
     }
@@ -270,6 +332,8 @@ extension AppModel {
             }
         }
         defer { read?.cancel() }
+        // What its agent is doing, read in the same window.
+        let activity = Task { await self.agentActivity(tab, readingWithin: .seconds(2)) }
         while openSessions.openTab(for: key) === tab,
               reading || (waitForLaunch && tab.remote?.phase == .opening && openSessions.activeTabID == tab.id) {
             guard ContinuousClock.now < deadline else { break }
@@ -281,6 +345,7 @@ extension AppModel {
         session.resumeCommand = argv.isEmpty ? nil : argv
         if let transcript, transcript.host.isLocal { session.transcript = transcript.path }
         session.lastMessageAt = lastMessageAt
+        session.activity = await activity.value
         return session
     }
 
@@ -323,20 +388,75 @@ extension AppModel {
 
     // MARK: Actions
 
-    private func newSession(_ request: ControlRequest, commit: ControlCommit) -> ControlResponse {
-        guard let directory = request.directory else { return .failure(.invalid, "sessions new needs a folder") }
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: directory, isDirectory: &isDirectory), isDirectory.boolValue else {
-            return .failure(.notFound, "\(directory) is not a folder.")
+    private func newSession(_ request: ControlRequest, commit: ControlCommit) async -> ControlResponse {
+        guard let directory = request.directory, !directory.isEmpty else {
+            return .failure(.invalid, "sessions new needs a folder")
         }
-        // A folder Temple already knows keeps the spelling its sessions have.
-        let known = (openSessions.openProjectKeys + sessions.compactMap(\.project))
-            .first { $0.host == .local && ControlPaths.sameFolder($0.path, directory) }
-        let key = known ?? ProjectKey(host: .local, path: directory)
+        let agent = request.cli ?? settings.defaultAgent
+        let host = Self.host(request)
+        if let prompt = request.prompt {
+            guard !prompt.contains("\0") else { return .failure(.invalid, "The prompt has a NUL character.") }
+            guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return .failure(.invalid, "The prompt is empty.")
+            }
+            guard prompt.utf8.count <= Self.maxMessageBytes else {
+                return .failure(.refused, "The prompt is \(prompt.utf8.count) bytes; the most is \(Self.maxMessageBytes). "
+                                + "Put longer work in a file and point the prompt at it.", reason: .tooLong)
+            }
+        }
+        let key: ProjectKey
+        if host.isLocal {
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: directory, isDirectory: &isDirectory), isDirectory.boolValue else {
+                return .failure(.notFound, "\(directory) is not a folder.")
+            }
+            // A folder Temple already knows keeps the spelling its sessions have.
+            let known = (openSessions.openProjectKeys + sessions.compactMap(\.project))
+                .first { $0.host == .local && ControlPaths.sameFolder($0.path, directory) }
+            key = known ?? ProjectKey(host: .local, path: directory)
+        } else {
+            // The folder is the host's to check, as ⌘N on a host does.
+            guard hostRegistry.entry(for: host) != nil else {
+                return unknownHost(request.host) ?? .failure(.refused, "\(host.displayName) isn't connected.")
+            }
+            key = openSessions.openProjectKeys.first { $0.host == host && $0.path == directory }
+                ?? ProjectKey(host: host, path: directory)
+        }
+        if let refusal = notRunnable(agent, on: host) { return refusal }
+        // Two new Codex sessions started together in one folder can't be
+        // told apart by when they started: the next waits for this one's id.
+        if agent == .codex {
+            // `codexLaunchPending` ends on its own (spacing, and the id's own
+            // window); one launch goes at a time, as the next sees it pending.
+            while codexLaunchPending(in: key) {
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return Self.expired }
+            }
+            if openSessions.isQuitting { return Self.quitting }
+        }
         guard commit.commit() else { return Self.expired }
-        let tab = openSessions.newSession(agent: request.cli ?? settings.defaultAgent, project: key)
-        bringForward()
-        return ControlResponse(session: controlSession(tab))
+        let background = request.background == true
+        let tab = openSessions.newSession(agent: agent, project: key, prompt: request.prompt, background: background)
+        if let name = request.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            nameWhenKnown(tab, name)
+        }
+        if !background { bringForward() }
+        var session = controlSession(tab)
+        session.activity = await agentActivity(tab, read: false)
+        return ControlResponse(session: session)
+    }
+
+    /// Temple's own detection proved this CLI can't be launched there (this
+    /// Mac's toolchain once detected, a host's checks); anything short of
+    /// proof launches, and the CLI says what is wrong.
+    private func notRunnable(_ agent: Agent, on host: HostID) -> ControlResponse? {
+        let on = host.isLocal ? "" : " on \(host.displayName)"
+        if !host.isLocal, let problem = remoteTmuxProblem(host) {
+            return .failure(.refused, "Temple can't start sessions\(on): \(problem)", reason: .notRunnable)
+        }
+        // Detection still running, or never run: nothing is proven yet.
+        if host.isLocal, toolchain.isDetecting || toolchain.resolution(for: agent) == nil { return nil }
+        guard case .unavailable(let reason)? = hostRegistry.entry(for: host)?.launcher.availability(agent) else { return nil }
+        return .failure(.refused, "\(agent.displayName) can't be launched\(on): \(reason).", reason: .notRunnable)
     }
 
     /// The app's Open. A session with a tab is focused, as clicking its
@@ -472,7 +592,7 @@ extension AppModel {
         return ControlResponse(session: session)
     }
 
-    static let quitting = ControlResponse.failure(.refused, "Temple is quitting.")
+    static let quitting = ControlResponse.failure(.refused, "Temple is quitting.", reason: .quitting)
     static let changed = ControlResponse.failure(.refused, "It changed while Temple was looking. Try again.")
     /// Never seen by the command line: the deadline answered first.
     static let expired = ControlResponse.failure(.refused, "Temple did not answer in time, and changed nothing.")
@@ -490,7 +610,7 @@ extension AppModel {
 
     /// The command line acted for the person at the keyboard: show them.
     /// A snapshot run never takes focus (as at launch).
-    private func bringForward() {
+    func bringForward() {
         guard ProcessInfo.processInfo.environment["TEMPLE_SNAPSHOT_DIR"] == nil else { return }
         for window in NSApplication.shared.windows where window.isMiniaturized { window.deminiaturize(nil) }
         NSApplication.shared.activate()

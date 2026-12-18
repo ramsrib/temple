@@ -129,9 +129,14 @@ enum Output {
         let hosts = sessions.contains { !$0.host.isEmpty }
         return table(["ID"] + (hosts ? ["HOST"] : []) + ["CLI", "STATE", "PROJECT", "TITLE"], sessions.map { session in
             (marker: session.focused,
-             cells: [session.id ?? "pending"] + (hosts ? [hostName(session.host)] : [])
-                + [session.cli.rawValue, session.state.rawValue, projectName(session.project), session.title])
+             cells: [session.id ?? (session.handle.isEmpty ? "pending" : session.handle)] + (hosts ? [hostName(session.host)] : [])
+                + [session.cli.rawValue, activity(session), projectName(session.project), session.title])
         })
+    }
+
+    /// What the agent is doing, else whether its process runs.
+    static func activity(_ session: ControlSession) -> String {
+        session.activity?.rawValue ?? session.state.rawValue
     }
 
     /// A host as the tables print it.
@@ -157,18 +162,54 @@ enum Output {
 
     static func session(_ session: ControlSession) -> String {
         fields([
-            ("id", session.id ?? "pending (Codex has not written it yet)"),
+            ("id", session.id ?? "pending (its agent has not written it yet)"),
+            ("handle", session.handle.isEmpty ? nil : session.handle),
             ("host", session.host.isEmpty ? nil : session.host),
             ("cli", session.cli.rawValue),
             ("project", session.project),
             ("title", session.title),
             ("state", state(session)),
+            ("activity", session.activity?.rawValue),
             ("last message", session.lastMessageAt),
             ("notification", session.lastNotification.map(notification)),
             ("agent report", session.programStatus.map(programStatus)),
             ("resume", command(session.resumeCommand)),
             ("transcript", session.transcript),
         ])
+    }
+
+    /// `sessions wait`: why it ended, then what the agent replied.
+    static func waited(_ response: ControlResponse) -> String {
+        let reason = response.reason ?? .timeout
+        let who = response.session.map { $0.id ?? $0.handle } ?? ""
+        var lines = [who.isEmpty ? reason.rawValue : "\(who): \(reason.rawValue)"]
+        if reason == .timeout, let sessions = response.sessions {
+            lines = sessions.map { "\($0.id ?? $0.handle): \($0.activity?.rawValue ?? $0.state.rawValue)" }
+                + ["timeout"]
+        }
+        // What it asks for, or the error it reported, in its own words.
+        if reason == .blocked || reason == .failed, let status = response.session?.programStatus {
+            if let kind = status.kind { lines[0] += " (\(kind))" }
+            if let said = status.message ?? status.title { lines.append(said) }
+        }
+        for message in response.messages ?? [] { lines.append(""); lines.append(message.text) }
+        return lines.joined(separator: "\n")
+    }
+
+    /// `sessions read`: each message under who said it.
+    static func read(_ response: ControlResponse) -> String {
+        var blocks: [String] = []
+        for message in response.messages ?? [] {
+            let who = message.role == .user ? "user" : "agent"
+            let at = message.at.map { " · " + $0.formatted(.iso8601) } ?? ""
+            blocks.append("── \(who)\(at)\n\(message.text)")
+        }
+        if response.truncated == true { blocks.insert("(older messages left out: too long to show at once)", at: 0) }
+        if blocks.isEmpty { blocks.append("(no messages yet)") }
+        if let screen = response.screenLines {
+            blocks.append("── screen\n" + screen.joined(separator: "\n"))
+        }
+        return blocks.joined(separator: "\n\n")
     }
 
     static func opened(_ session: ControlSession) -> String {

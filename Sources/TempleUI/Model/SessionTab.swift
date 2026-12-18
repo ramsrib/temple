@@ -112,6 +112,70 @@ public final class SessionTab: ObservableObject, Identifiable {
     /// is the row's to say (`AppModel.unstartedHandler`), not the tab's.
     var startedNothing: Bool { kind == .session && !inputSubmitted && sessionID != nil }
 
+    /// Names this tab on the command line for as long as it is open, id or
+    /// not (docs/designs/agent-sessions.md). Never a session id.
+    public var handle: String { "t-" + id.uuidString.lowercased() }
+    /// `sessions new --prompt`: the agent's first message, on its command
+    /// line at the spawn that creates the session, and never again.
+    var launchPrompt: String?
+    /// `sessions new --name`: the session's name, written once it has an id.
+    var pendingName: String?
+    /// What the command line knows of this tab's conversation.
+    var conversation = ConversationTracking()
+
+    struct ConversationTracking {
+        /// Where the transcript ended when the first awaited message was
+        /// sent to it (0: from its start, for a launch's first message, or
+        /// a message sent before its transcript existed); nil when no
+        /// message from the command line is awaited.
+        var mark: Int64?
+        /// How many messages were sent since the mark: the last of them is
+        /// the awaited one, and a turn end before it answers none of them.
+        var expecting = 0
+        /// Where a read saw the awaited message, so a later read that
+        /// begins after it still knows it came.
+        var messageAt: Int64?
+        /// When the awaited message was sent: an error the agent reports
+        /// after it ended its turn.
+        var sentAt: Date?
+        /// What was sent last, to find its message by.
+        var awaitedTexts: [String] = []
+        /// A lookup found a transcript for the id it could not verify:
+        /// there is one, unread, which is not the same as none.
+        var locatedUnverified = false
+        /// agy: a run was seen once the awaited message was.
+        var sawRunning = false
+        /// The transcript, verified for `verifiedID`.
+        var locator: TranscriptLocator?
+        var verifiedID: String?
+        /// Whether the awaited message's turn has ended, as the last read
+        /// found; nil before one.
+        var stopped: Bool?
+        /// Whether the agent was at rest at the transcript's last turn
+        /// boundary, as the last read found, for `ls` (which reads nothing).
+        var atRest: Bool?
+
+        /// A message was sent (its Return pressed): `end` is where the
+        /// transcript ended when the send began, or nil when it had none
+        /// (then everything in it comes after). A message sent earlier that
+        /// the transcript has not shown yet is still outstanding: the mark
+        /// stays where it was taken, and this one is awaited after it.
+        mutating func sent(at end: Int64?, text: String? = nil) {
+            let outstanding = mark != nil && messageAt == nil && stopped != true
+            if outstanding {
+                expecting += 1
+                awaitedTexts.append(text ?? "")
+            } else {
+                // A message a read saw after where this send's own read
+                // ended (it pinned it meanwhile) is not this one.
+                var start = end ?? 0
+                if let seen = messageAt, seen >= start { start = seen + 1 }
+                mark = start; expecting = 1; awaitedTexts = [text ?? ""]
+            }
+            messageAt = nil; sawRunning = false; stopped = false; sentAt = Date()
+        }
+    }
+
     /// The command the surface spawned; set at spawn, nil before (and for a
     /// utility tab).
     public private(set) var command: TerminalCommand?

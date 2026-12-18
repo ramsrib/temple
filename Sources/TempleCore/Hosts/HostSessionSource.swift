@@ -68,6 +68,13 @@ public protocol HostSessionSource: Sendable {
     /// The session a running agent process has loaded, from the files it
     /// holds open (ADR-043).
     func identifyProcess(_ request: ProcessIdentityRequest) async -> ProcessIdentity
+    /// The end of one transcript as messages, replies and turn ends
+    /// (`ConversationFormat`), for the command line's `wait` and `read`:
+    /// from `from` (a position an earlier read returned as its `end`, or
+    /// nil for the end alone), never more than `maxBytes` of it, the newest
+    /// kept. The caller has verified the file's identity (`read`). Throws
+    /// `TranscriptReadError`.
+    func conversation(_ locator: TranscriptLocator, agent: Agent, from: Int64?, maxBytes: Int) async throws -> ConversationRead
 }
 
 public struct LocateRequest: Sendable, Equatable {
@@ -250,6 +257,9 @@ public extension HostSessionSource {
     func shutDown() async {}
     /// No host but this Mac can read a process (ADR-043).
     func identifyProcess(_ request: ProcessIdentityRequest) async -> ProcessIdentity { .unsupported }
+    func conversation(_ locator: TranscriptLocator, agent: Agent, from: Int64?, maxBytes: Int) async throws -> ConversationRead {
+        throw TranscriptReadError.unreadable("Temple can't read this host's conversations.")
+    }
 }
 
 /// When a process started, as the kernel records it: with its pid, the

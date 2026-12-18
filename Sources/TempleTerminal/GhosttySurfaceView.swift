@@ -1001,6 +1001,48 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
         }
     }
 
+    /// The command line's `send`: the text as a paste (as a drop types),
+    /// then Return as a key press of its own, a moment later so the
+    /// program has taken the paste in first. In the hand-off order, so a
+    /// send and a drop never interleave. True once both were typed.
+    func typeMessage(_ text: String, stillWanted: @escaping @MainActor (TypingStep) -> Bool) async -> TypedMessage {
+        let previous = lastHandoff
+        let typed = Task { @MainActor [weak self] () -> TypedMessage in
+            await previous?.value
+            guard let self, let surface = self.surface, !self.childHasExited, stillWanted(.paste) else { return .notTyped }
+            self.onInput?()
+            ghostty_surface_text(surface, text, UInt(text.utf8.count))
+            try? await Task.sleep(for: .milliseconds(Self.returnDelayMilliseconds))
+            guard let surface = self.surface, !self.childHasExited, stillWanted(.enter) else { return .pastedOnly }
+            self.onSubmitInput?()
+            self.pressReturn(surface)
+            return .typed
+        }
+        lastHandoff = Task { _ = await typed.value }
+        return await typed.value
+    }
+
+    /// Between a sent message's paste and its Return.
+    static let returnDelayMilliseconds = 150
+
+    /// A plain Return, pressed and released.
+    private func pressReturn(_ surface: ghostty_surface_t) {
+        var key = ghostty_input_key_s()
+        key.keycode = 36
+        key.mods = GHOSTTY_MODS_NONE
+        key.consumed_mods = GHOSTTY_MODS_NONE
+        key.unshifted_codepoint = 13
+        key.composing = false
+        key.action = GHOSTTY_ACTION_PRESS
+        "\r".withCString { ptr in
+            key.text = ptr
+            _ = ghostty_surface_key(surface, key)
+        }
+        key.text = nil
+        key.action = GHOSTTY_ACTION_RELEASE
+        _ = ghostty_surface_key(surface, key)
+    }
+
     private func enqueue(_ text: @escaping @MainActor (GhosttySurfaceView) async -> String?) {
         let previous = lastHandoff
         lastHandoff = Task { @MainActor [weak self] in

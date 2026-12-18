@@ -115,6 +115,15 @@ public struct RemoteSessionSource: HostSessionSource {
 
     public func directoryEvidence(_ path: String) async -> DirectoryEvidence { .unknown }
 
+    public func conversation(_ locator: TranscriptLocator, agent: Agent, from: Int64?,
+                             maxBytes: Int) async throws -> ConversationRead {
+        guard let access else {
+            throw TranscriptReadError.transport("Temple doesn't read transcripts on \(host.rawValue).")
+        }
+        guard locator.host == host else { throw TranscriptReadError.unreadable("not a transcript on \(host.rawValue)") }
+        return try await access.conversation(locator, agent: agent, from: from, maxBytes: maxBytes)
+    }
+
     public func proveAbsent(ids: Set<String>, agent: Agent) async -> AbsenceProof { .unproven }
 
     public func shutDown() async { await access?.shutDown() }
@@ -210,14 +219,14 @@ actor RemoteTranscriptAccess {
 
     enum Breaker: Error { case tripped(String) }
 
-    private func succeeded() {
+    func succeeded() {
         failures = 0; failingSince = nil; nextTry = nil
     }
 
     /// Charged only when the work was not cancelled: a cancellation (a
     /// quit, the last caller leaving) can surface as any error on the way
     /// (a refused `ssh -G`, a killed exec) and says nothing about the host.
-    private func transportFailed() async {
+    func transportFailed() async {
         guard !Task.isCancelled else { return }
         failures += 1
         if failingSince == nil { failingSince = now() }
@@ -237,7 +246,7 @@ actor RemoteTranscriptAccess {
         await withCheckedContinuation { waiting.append($0) }
     }
 
-    private func release() {
+    func release() {
         if waiting.isEmpty { running -= 1 } else { waiting.removeFirst().resume() }
     }
 
@@ -261,7 +270,7 @@ actor RemoteTranscriptAccess {
     private var collecting: Batch?
     /// Every batch not yet answered, collecting or listing.
     private var batches: [UUID: Batch] = [:]
-    private var shut = false
+    var shut = false
     /// Each listed Codex file's canonical home, for the shared inputs a read
     /// of it takes.
     private var codexHomes: [RemotePath: RemotePath] = [:]
@@ -365,7 +374,7 @@ actor RemoteTranscriptAccess {
 
     /// Admission, then the permit, then admission and cancellation again
     /// (the breaker may have tripped, or the callers gone, while it waited).
-    private func admitted<E: Error>(bypass: Bool, cancelled: E, _ wrap: (String) -> E) async throws -> Void {
+    func admitted<E: Error>(bypass: Bool, cancelled: E, _ wrap: (String) -> E) async throws -> Void {
         do { try admit(bypass: bypass) } catch Breaker.tripped(let words) { throw wrap(words) }
         await acquire()
         do {
@@ -573,7 +582,7 @@ actor RemoteTranscriptAccess {
             .contains { $0.isEmpty || $0.elementsEqual([dot]) || $0.elementsEqual([dot, dot]) }
     }
 
-    private static let slash = UInt8(ascii: "/"), dot = UInt8(ascii: ".")
+    static let slash = UInt8(ascii: "/"), dot = UInt8(ascii: ".")
 
     /// Whether a transcript path is one the agent's store holds, as the
     /// local stores' `acceptsTranscript` decides: inside the store, normal,

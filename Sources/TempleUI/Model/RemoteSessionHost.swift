@@ -306,6 +306,15 @@ public protocol RemoteSessionHost: HostLauncher {
     /// handle (attach-only while it runs).
     func openPending(agent: Agent, handle: String?, directory: String,
                      freshEnvironment: Bool) async throws -> RemotePendingOpenResult
+    /// The same, with the command line's first message for a run it
+    /// creates (`new --prompt`). Defaults to the open without it.
+    func openPending(agent: Agent, handle: String?, directory: String,
+                     freshEnvironment: Bool, prompt: String?) async throws -> RemotePendingOpenResult
+    /// `open`, with the command line's first message for a new run it
+    /// creates. Defaults to the open without it.
+    func open(agent: Agent, sessionID: String, resume: Bool, directory: String, resumeAnyway: Bool,
+              startNew: Bool, resumeUnconfirmed: Bool, freshEnvironment: Bool,
+              prompt: String?) async throws -> RemoteOpenResult
     /// The automatic check; claims before it answers `.adopted`.
     func identify(_ handle: String) async -> RemoteIdentity
     /// The candidates to ask about; never adopts.
@@ -1250,4 +1259,18 @@ public enum RunningCommands: Equatable, Sendable {
     case found([String])
     /// Temple couldn't look (a host it couldn't reach), and why.
     case unknown(reason: String)
+}
+
+public extension RemoteSessionHost {
+    func openPending(agent: Agent, handle: String?, directory: String,
+                     freshEnvironment: Bool, prompt: String?) async throws -> RemotePendingOpenResult {
+        try await openPending(agent: agent, handle: handle, directory: directory, freshEnvironment: freshEnvironment)
+    }
+
+    func open(agent: Agent, sessionID: String, resume: Bool, directory: String, resumeAnyway: Bool,
+              startNew: Bool, resumeUnconfirmed: Bool, freshEnvironment: Bool,
+              prompt: String?) async throws -> RemoteOpenResult {
+        try await open(agent: agent, sessionID: sessionID, resume: resume, directory: directory, resumeAnyway: resumeAnyway,
+                       startNew: startNew, resumeUnconfirmed: resumeUnconfirmed, freshEnvironment: freshEnvironment)
+    }
 }

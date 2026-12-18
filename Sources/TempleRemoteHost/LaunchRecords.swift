@@ -45,6 +45,7 @@ public enum PaneRecord: Sendable, Equatable {
 extension PaneRecord {
     static let configRefusal = "the launch didn't say which Claude config folder to use"
     static let codexHomeRefusal = "the launch didn't say which Codex home to use"
+    static let promptRefusal = "Temple couldn't hand the agent its first message"
 }
 
 /// The tmux client's record (`<marker>.client`), kept apart from the pane's
@@ -200,6 +201,7 @@ public enum LaunchRecords {
         if body.hasSuffix("\n") { body.removeLast() }
         if body == "failed\tcfg" { return .failedLaunch(PaneRecord.configRefusal) }
         if body == "failed\tcdx" { return .failedLaunch(PaneRecord.codexHomeRefusal) }
+        if body == "failed\tprompt" { return .failedLaunch(PaneRecord.promptRefusal) }
         if body.hasPrefix("failed\tcd") {
             let fields = body.split(separator: "\t", omittingEmptySubsequences: false)
             return .failedCD(status: fields.count > 2 ? Int32(fields[2].trimmingCharacters(in: .whitespaces)) ?? 1 : 1)

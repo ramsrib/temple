@@ -16,8 +16,22 @@ public enum ControlProtocol {
     /// besides the command line (abra), so every key and value on the wire
     /// is snake_case (`exit_status`, `not_found`) and dates are ISO 8601,
     /// as `--json` prints them; `sessions.focused` (ADR-034, amended
-    /// 2026-12-14).
-    public static let version = 5
+    /// 2026-12-14). 6: agents use sessions through the command line
+    /// (docs/designs/agent-sessions.md): `sessions.wait`, `sessions.read`
+    /// and `sessions.send`; `new` takes a prompt, a name, `background` and a
+    /// host; sessions carry a `handle` and an `activity`; refusals carry a
+    /// `reason`.
+    public static let version = 6
+    /// Requests an older client may still send, answered as it expects:
+    /// `sessions.focused` is unchanged since protocol 5 (abra 0.3.1 asks it;
+    /// protocol 6 only added fields, which it ignores).
+    static func accepts(_ envelope: ControlEnvelope) -> Bool {
+        envelope.version == version || (envelope.version == 5 && envelope.command == "sessions.focused")
+    }
+    /// The longest one `sessions.wait` request waits: under the server's
+    /// handler deadline, so a round always answers; the command line asks
+    /// again until its own `--timeout`.
+    public static let maxWait: Double = 120
     /// Every message on the socket, both ways, is written by this encoder
     /// and read by this decoder: the Swift names are camelCase, the wire's
     /// are snake_case, and this is the one place they are converted. No
@@ -56,6 +70,7 @@ public enum ControlProtocol {
 /// The one field every request and response carries in every version.
 struct ControlEnvelope: Decodable {
     let version: Int
+    let command: String?
 }
 
 public struct ControlRequest: Codable, Equatable, Sendable {
@@ -71,12 +86,21 @@ public struct ControlRequest: Codable, Equatable, Sendable {
         /// The session whose terminal has the keyboard, for a helper on
         /// this Mac (abra); no `temple` verb.
         case sessionsFocused = "sessions.focused"
+        /// Until the session stops after the last message sent to it.
+        case sessionsWait = "sessions.wait"
+        /// Its last messages, and with `screen` what its terminal shows.
+        case sessionsRead = "sessions.read"
+        /// Type a message into it and press Return.
+        case sessionsSend = "sessions.send"
     }
 
     public var version: Int
     public var command: Command
-    /// A session id (`get`, `open`, `close`).
+    /// A session id, or a handle `new` returned (`get`, `open`, `close`,
+    /// `read`, `send`).
     public var id: String?
+    /// The sessions `wait` waits on: ids or handles.
+    public var ids: [String]?
     /// The host the id is on (`get`, `open`, `close`): a name from Settings,
     /// or nil or `""` for this Mac.
     public var host: String?
@@ -85,11 +109,27 @@ public struct ControlRequest: Codable, Equatable, Sendable {
     public var cli: Agent?
     public var term: String?
     public var force: Bool?
-    /// `sessions.focused` also returns the lines its terminal shows.
+    /// `sessions.focused` and `sessions.read` also return the lines its
+    /// terminal shows.
     public var screen: Bool?
+    /// `new`: the first message, run as the agent's first turn.
+    public var prompt: String?
+    /// `new`: the session's name, as a person can give it.
+    public var name: String?
+    /// `new`: open the tab without bringing Temple forward.
+    public var background: Bool?
+    /// `wait`: the most seconds this request waits (the server's own bound,
+    /// `ControlServer.maxWait`, applies).
+    public var timeout: Double?
+    /// `read`: how many messages, newest last.
+    public var limit: Int?
+    /// `send`: the message.
+    public var text: String?
 
     public init(_ command: Command, id: String? = nil, host: String? = nil, directory: String? = nil, cli: Agent? = nil,
-                term: String? = nil, force: Bool? = nil, screen: Bool? = nil) {
+                term: String? = nil, force: Bool? = nil, screen: Bool? = nil, ids: [String]? = nil,
+                prompt: String? = nil, name: String? = nil, background: Bool? = nil, timeout: Double? = nil,
+                limit: Int? = nil, text: String? = nil) {
         self.version = ControlProtocol.version
         self.command = command
         self.id = id
@@ -99,6 +139,13 @@ public struct ControlRequest: Codable, Equatable, Sendable {
         self.term = term
         self.force = force
         self.screen = screen
+        self.ids = ids
+        self.prompt = prompt
+        self.name = name
+        self.background = background
+        self.timeout = timeout
+        self.limit = limit
+        self.text = text
     }
 }
 
@@ -141,9 +188,26 @@ public struct ControlSession: Codable, Equatable, Sendable {
         }
     }
 
+    /// What the agent is doing, by its own facts: its reports on this Mac
+    /// (ADR-052), else its transcript. Absent when not known.
+    public enum Activity: String, Codable, Sendable {
+        /// A turn is running.
+        case working
+        /// No turn is running: it waits for a message.
+        case stopped
+        /// It asks for a permission, an answer or a sign-in (this Mac only).
+        case blocked
+        /// Its process has ended.
+        case exited
+    }
+
     /// The CLI's own session id; nil while a new Codex session has none yet
     /// (it is pending until Codex writes its rollout).
     public var id: String?
+    /// Names this tab for as long as it is open, id or not: every verb that
+    /// takes an id takes it too. Never a session id.
+    public var handle: String
+    public var activity: Activity?
     /// The host it runs on: its name, or `""` for this Mac.
     public var host: String
     public var cli: Agent
@@ -164,11 +228,13 @@ public struct ControlSession: Codable, Equatable, Sendable {
     public var resumeCommand: [String]?
     public var transcript: String?
 
-    public init(id: String?, host: String = "", cli: Agent, project: String, title: String, state: State, focused: Bool,
+    public init(id: String?, handle: String = "", host: String = "", cli: Agent, project: String, title: String,
+                state: State, focused: Bool, activity: Activity? = nil,
                 resumeCommand: [String]? = nil, transcript: String? = nil, exitStatus: Int? = nil,
                 lastMessageAt: String? = nil, lastNotification: Notification? = nil,
                 programStatus: ProgramStatus? = nil) {
-        self.id = id; self.host = host; self.cli = cli; self.project = project; self.title = title
+        self.id = id; self.handle = handle; self.activity = activity
+        self.host = host; self.cli = cli; self.project = project; self.title = title
         self.state = state; self.focused = focused
         self.resumeCommand = resumeCommand; self.transcript = transcript
         self.exitStatus = exitStatus; self.lastMessageAt = lastMessageAt; self.lastNotification = lastNotification
@@ -178,8 +244,8 @@ public struct ControlSession: Codable, Equatable, Sendable {
     /// The socket and the command line's `--json` derive their snake_case
     /// names from these (`ControlProtocol.encoder`, `Output.json`).
     private enum CodingKeys: String, CodingKey {
-        case id, host, cli, project, title, state, focused, resumeCommand, transcript, exitStatus, lastMessageAt
-        case lastNotification, programStatus
+        case id, handle, host, cli, project, title, state, activity, focused, resumeCommand, transcript, exitStatus
+        case lastMessageAt, lastNotification, programStatus
     }
 
     /// A pending session says `"id": null` rather than leaving the key out,
@@ -187,11 +253,13 @@ public struct ControlSession: Codable, Equatable, Sendable {
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(id, forKey: .id)
+        try container.encode(handle, forKey: .handle)
         try container.encode(host, forKey: .host)
         try container.encode(cli, forKey: .cli)
         try container.encode(project, forKey: .project)
         try container.encode(title, forKey: .title)
         try container.encode(state, forKey: .state)
+        try container.encodeIfPresent(activity, forKey: .activity)
         try container.encodeIfPresent(exitStatus, forKey: .exitStatus)
         try container.encode(focused, forKey: .focused)
         try container.encodeIfPresent(resumeCommand, forKey: .resumeCommand)
@@ -228,13 +296,53 @@ public struct ControlError: Codable, Equatable, Sendable, Error {
         case invalid
     }
 
+    /// Why an action was refused, for a caller to branch on; the message
+    /// is for a person.
+    public enum Reason: String, Codable, Sendable {
+        /// Temple's own detection found no working CLI to launch.
+        case notRunnable = "not_runnable"
+        /// The agent asks for a permission, an answer or a sign-in: Return
+        /// would answer it.
+        case blocked
+        /// Its process has ended.
+        case exited
+        /// A restored tab whose agent was never launched: `open` launches it.
+        case notLaunched = "not_launched"
+        /// A host tab whose connection is not up, or has shown no sign of the
+        /// session yet.
+        case notConnected = "not_connected"
+        /// Text past what Temple types or passes on.
+        case tooLong = "too_long"
+        /// Temple is quitting.
+        case quitting
+        /// Temple may have acted, and its answer was lost.
+        case outcomeUnknown = "outcome_unknown"
+        /// `close`: its agent is working (`--force` closes it anyway).
+        case working
+        /// The session's transcript exists but could not be read now, so
+        /// what a message would answer could not be told apart: nothing was
+        /// typed.
+        case transcriptUnavailable = "transcript_unavailable"
+    }
+
     public var code: Code
+    public var reason: Reason?
     public var message: String
 
-    public init(_ code: Code, _ message: String) {
+    public init(_ code: Code, _ message: String, reason: Reason? = nil) {
         self.code = code
         self.message = message
+        self.reason = reason
     }
+}
+
+/// A message or reply from a session's transcript.
+public struct ControlMessage: Codable, Equatable, Sendable {
+    public enum Role: String, Codable, Sendable { case user, assistant }
+    public var role: Role
+    public var text: String
+    public var at: Date?
+    public init(role: Role, text: String, at: Date?) { self.role = role; self.text = text; self.at = at }
 }
 
 public struct ControlResponse: Codable, Equatable, Sendable {
@@ -246,17 +354,44 @@ public struct ControlResponse: Codable, Equatable, Sendable {
     public var session: ControlSession?
     public var project: ControlProject?
     /// The non-blank lines the session's terminal shows, top to bottom
-    /// (`sessions.focused` with `screen`).
+    /// (`sessions.focused` and `sessions.read` with `screen`).
     public var screenLines: [String]?
+    /// Why `wait` returned.
+    public var reason: WaitReason?
+    /// `wait`: the replies after the message; `read`: the last messages.
+    public var messages: [ControlMessage]?
+    /// `read`: older messages were left out to keep the answer small.
+    public var truncated: Bool?
+    /// `send`: the text and Return were typed.
+    public var sent: Bool?
+
+    public enum WaitReason: String, Codable, Sendable {
+        /// A turn ended after the message.
+        case stopped
+        /// It asks for a permission, an answer or a sign-in (this Mac only).
+        case blocked
+        /// Its agent reported an error after the message (this Mac only).
+        case failed
+        /// Its process ended.
+        case exited
+        /// Its tab was closed.
+        case closed
+        /// The wait's time ran out.
+        case timeout
+    }
 
     public init(error: ControlError? = nil, sessions: [ControlSession]? = nil, projects: [ControlProject]? = nil,
-                session: ControlSession? = nil, project: ControlProject? = nil, screenLines: [String]? = nil) {
+                session: ControlSession? = nil, project: ControlProject? = nil, screenLines: [String]? = nil,
+                reason: WaitReason? = nil, messages: [ControlMessage]? = nil, truncated: Bool? = nil,
+                sent: Bool? = nil) {
         self.version = ControlProtocol.version
         self.error = error; self.sessions = sessions; self.projects = projects
         self.session = session; self.project = project; self.screenLines = screenLines
+        self.reason = reason; self.messages = messages; self.truncated = truncated; self.sent = sent
     }
 
-    public static func failure(_ code: ControlError.Code, _ message: String) -> ControlResponse {
-        ControlResponse(error: ControlError(code, message))
+    public static func failure(_ code: ControlError.Code, _ message: String,
+                               reason: ControlError.Reason? = nil) -> ControlResponse {
+        ControlResponse(error: ControlError(code, message, reason: reason))
     }
 }
