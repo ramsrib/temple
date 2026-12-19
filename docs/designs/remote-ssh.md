@@ -2466,6 +2466,22 @@ incarnation)`). The v1 answers stand: no catalog, no change stream,
 unproven, `adopt` inconclusive. A remote row is never `confirmedAbsent`,
 dimmed or auto-archived for a missing transcript.
 
+With no change stream, a row the read left untitled heard nothing when the
+agent named it a moment later: Antigravity writes its title to
+`conversation_summaries.db`, which the conversation's version does not
+cover, and a tab can link before `agy` (or Codex, its rollout) has written
+anything to title it. Such a tab stayed "Untitled Session" until it was
+opened again. On a source without `.liveChanges` the engine now reads an
+untitled row again 2, 5, 15 and 60 s after each read that gave no title it
+would fill (`SessionEngine.titleRecheckDelays`; "no title" as
+`SessionState.fillsTitle` judges it, so a placeholder counts as none). A
+due recheck forces a facts read past the parse backoff and past a cached
+`.incomplete`; it is spent when its pass settles, kept when the pass is
+dropped or listed again, and cancelled when the row is titled. After the
+fourth, the row waits until something else asks (an open resets the
+count). Claude and Codex tabs mostly never showed it: their terminal title
+names the tab and the row.
+
 0. **Local Codex titles first** (its own commit, Fable's decision). The
    local catalog read the first prompt only from `user_message` events,
    which Codex's shared app server never writes, so those rollouts listed

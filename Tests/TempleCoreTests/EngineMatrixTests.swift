@@ -101,9 +101,9 @@ final class EngineMatrixTests: XCTestCase {
     /// `consume: false` leaves the snapshots to the test (no automatic writes).
     /// `timers: false` never lets the engine's own timers fire: the test
     /// moves the clock and runs due work itself (`reconcileEnrichment`).
-    func harness(host: HostID = remote, hasInodes: Bool = true, database: TempleDB? = nil, trace: SQLTrace? = nil,
-                 consume: Bool = true, timers: Bool = true) throws -> Harness {
-        let source = FakeHostSource(host: host, hasInodes: hasInodes)
+    func harness(host: HostID = remote, hasInodes: Bool = true, liveChanges: Bool = true, database: TempleDB? = nil,
+                 trace: SQLTrace? = nil, consume: Bool = true, timers: Bool = true) throws -> Harness {
+        let source = FakeHostSource(host: host, hasInodes: hasInodes, liveChanges: liveChanges)
         let (db, trace) = try database.map { ($0, trace ?? SQLTrace()) } ?? SQLTrace.database()
         let clock = Clock()
         let engine = SessionEngine(source: source, database: db, now: { clock.now },
@@ -365,6 +365,101 @@ final class EngineMatrixTests: XCTestCase {
         XCTAssertEqual(h.trace.sessionRowUpdates, 1)
         XCTAssertEqual(try row(h, id)?.title, "Shared title")
         XCTAssertEqual(try row(h, id)?.directory, "/work/shared")
+    }
+
+    // MARK: Hosts that report no changes (remote): untitled rows
+
+    /// The agent names the session after Temple's read, in a file the
+    /// session's own version doesn't cover (Antigravity's summaries
+    /// database; here Codex's history): a host that reports no changes
+    /// says nothing, so the untitled row is read again on a schedule.
+    func testAnUntitledRowOnAHostWithoutChangesIsReadAgainForItsTitle() async throws {
+        let h = try harness(liveChanges: false)
+        let id = uuid()
+        h.source.setShared(.codex, CodexFormat.historyInput, Data())
+        h.source.write(codexPath(id), agent: .codex, data: codexData(id, cwd: "/work/remote"))
+        try join(h, id, agent: .codex, path: codexPath(id))
+        await h.engine.start()
+        try await waitUntil("folder filled") { try self.row(h, id)?.directory == "/work/remote" }
+        XCTAssertNil(try row(h, id)?.title)
+        // The session's own file is unchanged: only the forced read finds it.
+        h.source.setShared(.codex, CodexFormat.historyInput, history(id, "Named later"))
+        try await waitUntil("titled") { try self.row(h, id)?.title == "Named later" }
+        let parses = h.source.counters.parses
+        try await settle(300)
+        XCTAssertEqual(h.source.counters.parses, parses, "a titled row is not read again")
+    }
+
+    /// A rollout read before its first prompt landed: the recheck's listing
+    /// sees the grown file and reads it.
+    func testARolloutReadBeforeItsPromptIsTitledOnAHostWithoutChanges() async throws {
+        let h = try harness(liveChanges: false)
+        let id = uuid()
+        h.source.write(codexPath(id), agent: .codex, data: codexData(id))
+        try join(h, id, agent: .codex, path: codexPath(id))
+        await h.engine.start()
+        try await waitUntil("loaded") { self.isLoaded(h, id) }
+        h.source.write(codexPath(id), agent: .codex, data: codexData(id, prompt: "The first prompt"), inPlace: true)
+        try await waitUntil("titled") { try self.row(h, id)?.title == "The first prompt" }
+    }
+
+    /// The rechecks are bounded: a session the agent never names is read
+    /// once per scheduled delay, then left alone.
+    func testUntitledRechecksStopAfterTheSchedule() async throws {
+        let h = try harness(liveChanges: false)
+        let id = uuid()
+        h.source.write(codexPath(id), agent: .codex, data: codexData(id))
+        try join(h, id, agent: .codex, path: codexPath(id))
+        await h.engine.start()
+        let expected = 1 + SessionEngine.titleRecheckDelays.count
+        try await waitUntil("every recheck") { h.source.counters.parses >= expected }
+        try await settle(500)
+        XCTAssertEqual(h.source.counters.parses, expected)
+        XCTAssertNil(try row(h, id)?.title)
+    }
+
+    /// The folder fill landing re-queues the member: that pass is not the
+    /// recheck (which would spend it before the agent has named anything),
+    /// and the recheck still comes when due.
+    func testAFillLandingDoesNotRunTheTitleRecheckEarly() async throws {
+        let h = try harness(liveChanges: false, timers: false)
+        let id = uuid()
+        h.source.write(codexPath(id), agent: .codex, data: codexData(id, cwd: "/work/remote"))
+        try join(h, id, agent: .codex, path: codexPath(id))
+        await h.engine.start()
+        try await waitUntil("folder filled") { try self.row(h, id)?.directory == "/work/remote" }
+        try await settle(300)
+        XCTAssertEqual(h.source.counters.parses, 1, "the fill's pass reads nothing")
+        h.clock.advance(SessionEngine.titleRecheckDelays[0])
+        await h.engine.reconcileEnrichment()
+        try await waitUntil("the recheck read") { h.source.counters.parses == 2 }
+    }
+
+    /// A placeholder names nothing, as the fill judges it: the row is still
+    /// untitled, and the rechecks go on.
+    func testAPlaceholderTitleKeepsTheRechecksGoing() async throws {
+        let h = try harness(liveChanges: false)
+        let id = uuid()
+        h.source.setShared(.codex, CodexFormat.historyInput, Data())
+        h.source.write(codexPath(id), agent: .codex, data: codexData(id, cwd: "/work/project", prompt: "codex: project"))
+        try join(h, id, agent: .codex, path: codexPath(id))
+        await h.engine.start()
+        try await waitUntil("folder filled") { try self.row(h, id)?.directory == "/work/project" }
+        h.source.setShared(.codex, CodexFormat.historyInput, history(id, "Named later"))
+        try await waitUntil("titled") { try self.row(h, id)?.title == "Named later" }
+    }
+
+    /// A host that reports changes reads again on its events, never on a
+    /// schedule.
+    func testAnUntitledRowOnAHostWithChangesIsNotRechecked() async throws {
+        let h = try harness()
+        let id = uuid()
+        h.source.write(codexPath(id), agent: .codex, data: codexData(id))
+        try join(h, id, agent: .codex, path: codexPath(id))
+        await h.engine.start()
+        try await waitUntil("loaded") { self.isLoaded(h, id) }
+        try await settle(500)
+        XCTAssertEqual(h.source.counters.parses, 1)
     }
 
     /// 8. A newer revert appears while the old selected rollout is being

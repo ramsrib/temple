@@ -498,7 +498,10 @@ A tab on a host does not follow yet: titles and activity after a `/clear`
 there still go to the conversation the tab started with. Titles are the
 ones `agy`
 writes (it names a conversation as you send the first prompt, and `/rename`
-renames it), else the first prompt. Subagent conversations, and ones nothing
+renames it), else the first prompt. On a host, where nothing tells Temple
+when `agy` names a conversation, Temple looks for the title again a few times
+over the next minute and a half
+([ADR-062](./DECISIONS.md#adr-062--an-untitled-row-on-a-host-is-read-again-on-a-short-schedule)). Subagent conversations, and ones nothing
 was ever asked in (left by `/clear`), are not listed. `agy` asks whether to
 trust a folder the first time it runs there; answer it in the tab. It runs
 on hosts too (below).

@@ -28,7 +28,11 @@ public final class FakeHostSource: HostSessionSource, HostSourceDiagnostics, @un
     }
 
     public let host: HostID
-    public let capabilities: Set<HostCapability> = [.liveChanges, .catalog]
+    public let capabilities: Set<HostCapability>
+    /// Whether the host reports changes. Without (as a remote host over
+    /// ssh): no events, no shared revisions, and no catalog; it answers
+    /// only what it is asked.
+    public let liveChanges: Bool
     /// Whether this host has file identities (inodes). Without them a
     /// signature's identity is always 0.
     public let hasInodes: Bool
@@ -88,9 +92,11 @@ public final class FakeHostSource: HostSessionSource, HostSourceDiagnostics, @un
     private var counts = Counters()
     private var gates: (read: FakeGate?, locate: FakeGate?) = (nil, nil)
 
-    public init(host: HostID = HostID(rawValue: "fake-remote"), hasInodes: Bool = true) {
+    public init(host: HostID = HostID(rawValue: "fake-remote"), hasInodes: Bool = true, liveChanges: Bool = true) {
         self.host = host
         self.hasInodes = hasInodes
+        self.liveChanges = liveChanges
+        self.capabilities = liveChanges ? [.liveChanges, .catalog] : []
     }
 
     private func locked<T>(_ body: () throws -> T) rethrows -> T {
@@ -295,6 +301,7 @@ public final class FakeHostSource: HostSessionSource, HostSourceDiagnostics, @un
     }
 
     private func emit(_ change: SourceChange) {
+        guard liveChanges else { return }
         let targets = locked { Array(continuations.values) }
         for continuation in targets { continuation.yield(change) }
     }
@@ -353,7 +360,7 @@ public final class FakeHostSource: HostSessionSource, HostSourceDiagnostics, @un
                 candidates[request.id] = list
             }
             var revisions: [Agent: UInt64] = [:]
-            for agent in Agent.allCases where !TranscriptFormats.format(for: agent).sharedInputs.isEmpty {
+            for agent in Agent.allCases where liveChanges && !TranscriptFormats.format(for: agent).sharedInputs.isEmpty {
                 revisions[agent] = sharedRevisions[agent, default: 0]
             }
             return LocateResult(coverage: coverage, candidates: candidates,
@@ -433,7 +440,7 @@ public final class FakeHostSource: HostSessionSource, HostSourceDiagnostics, @un
                     var input = TranscriptBytes(head: Data(head), tail: tail.map { Data($0) }, fileSize: file.data.count)
                     bytes += head.count + (tail?.count ?? 0)
                     let (shared, sharedRevision) = sharedFacts(agent)
-                    revision = sharedRevision
+                    revision = liveChanges ? sharedRevision : nil
                     let name = format.name(path: locator.path)
                     var result = format.facts(input, name: name, locator: locator, modifiedAt: file.modifiedAt, shared: shared)
                     if case .needsWiderHead(let size) = result {

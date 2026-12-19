@@ -4454,3 +4454,46 @@ an agent has never trusted stops a new session at its trust question:
 sessions in one folder start one after another, since Codex is matched to
 its rollout by start time. Interrupt, choosing queue or steer, lineage and
 `blocked` on hosts are later (the design's "Later").
+
+## ADR-062 — An untitled row on a host is read again on a short schedule
+
+**Date:** 2026-12-19 · **Status:** Accepted · **Design:** [docs/designs/remote-ssh.md](./designs/remote-ssh.md) ("Phase 2 as built")
+
+**Context.** A new Antigravity tab on a host often stayed "Untitled
+Session" until it was opened again. A remote source has no change stream
+(ADR-036), so the engine reads a member only when something asks: the
+tab's link, an open, a launch. That one read often comes before the agent
+has named the session. `agy` writes its title to
+`conversation_summaries.db`, a file the conversation's version doesn't
+cover; a tab links at the first prompt, before `agy` has written the rows
+that title it. A Codex rollout can likewise be read before its first prompt
+lands. On this Mac the summaries file is watched (ADR-043) and every change
+is an event. Claude and Codex tabs mostly hid the gap: their terminal title
+names the tab and the row.
+
+**Decision.** On a source without `.liveChanges`, a row that wants a title
+is read again 2, 5, 15 and 60 s after each read that gave no title the fill
+would write (`SessionEngine.titleRecheckDelays`; judged by
+`SessionState.fillsTitle`, so a placeholder is no title). A recheck, once
+due, forces a facts read past the parse backoff and past a cached
+`.incomplete`. The pass that settles after it spends it, whether it read or
+not; a pass that is dropped or listed again keeps it; a usable title, or
+the row being titled another way, cancels it. After the fourth the row
+waits until something else asks; an explicit open resets the count, as it
+resets the parse budget. The engine still never writes the database: the
+title arrives as ordinary authorized facts.
+
+**Rejected.**
+- *Poll the host's summaries file.* An ssh exec per host on a timer, for
+  every host, forever, to serve a few seconds after each new session. It
+  also fixes only Antigravity.
+- *Make the summaries file part of the conversation's version.* Nothing
+  remote asks whether a version changed, so nothing would notice.
+- *Re-request the tab's session from the UI after each turn.* It only
+  covers open tabs, and it puts engine scheduling in the window.
+
+**Costs.** A remote row with no title anywhere costs four more listings
+and reads after each launch or reconnect. A host that keeps dropping and
+coming back gets four rechecks per reconnect for each untitled row. Review
+declined that bound as acceptable: the retries during the outage are the
+engine's existing transport backoff.

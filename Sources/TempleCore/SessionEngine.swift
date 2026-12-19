@@ -891,6 +891,7 @@ public actor SessionEngine: HostEngine {
                         // the verdict is unreadable and the attempt stands.
                         member.enrichmentFailed = true
                         pass.loaded = plan.locator
+                        pass.untitled = member.wanted.contains(.title)
                         return
                     }
                     guard summary.id == id, summary.locator == plan.locator else {
@@ -902,6 +903,13 @@ public actor SessionEngine: HostEngine {
                     }
                     member.enrichmentFailed = false
                     member.titleRefresh = false
+                    // Judged as the fill judges it: a placeholder names nothing.
+                    let titled = member.row.map {
+                        SessionState.fillsTitle(summary.titleFact, over: $0.title, agent: $0.agent ?? plan.agent,
+                                                directory: $0.directory ?? summary.cwd)
+                    } ?? (summary.titleFact != nil)
+                    pass.titled = titled
+                    pass.untitled = member.wanted.contains(.title) && !titled
                     if let used = read.sharedRevision, used < sharedRevision[plan.agent] ?? 0 {
                         // Titles from older shared bytes than the engine has
                         // seen: none of them is offered, and one title-only
@@ -924,6 +932,8 @@ public actor SessionEngine: HostEngine {
                 member.failures[plan.locator] = (read.signature, .incomplete)
                 if member.verified?.locator == plan.locator { member.verified = nil }
                 pass.record(.incomplete)
+                // A file the agent is still creating states no ids yet.
+                pass.untitled = member.wanted.contains(.title)
             }
         case .failure(let error):
             switch error as? TranscriptReadError {
@@ -1019,13 +1029,16 @@ public actor SessionEngine: HostEngine {
                 member.lastAttempt = nil
             }
         }
+        let recheck = member.titleRecheckIsDue(now())
         if !verified, !explicit, let cached = member.failures[locator], cached.signature == signature {
-            return .failed(cached.verdict)
+            // A due title recheck looks again at a file that had no ids yet:
+            // they can land without moving a coarse stat.
+            if !(recheck && cached.verdict == .incomplete) { return .failed(cached.verdict) }
         }
         let wantsFacts = !member.readOnly && !member.wanted.isEmpty && member.incarnation != nil
         var parse = false
         if wantsFacts {
-            if explicit || member.titleRefresh {
+            if explicit || member.titleRefresh || recheck {
                 parse = true
             } else if let facts = member.facts, facts.locator == locator, facts.signature == signature, facts.summary != nil {
                 parse = false
@@ -1108,6 +1121,8 @@ public actor SessionEngine: HostEngine {
             holdForChurn(id)
         } else if pass.requeue {
             enqueue([id])
+        } else if !pass.transport {
+            scheduleTitleRecheck(id, untitled: pass.untitled, titled: pass.titled)
         }
         resolveAbsenceWaiters(id, absent: final && verdict == .confirmedAbsent)
     }
@@ -1117,6 +1132,43 @@ public actor SessionEngine: HostEngine {
     private func eligibleAgentsComplete(_ member: Member) -> Bool {
         if let agent = member.agent { return complete.contains(agent) }
         return Set(Agent.agentlessRowAgents).isSubset(of: complete)
+    }
+
+    /// Seconds after each read that left a row untitled before the next,
+    /// on a host that reports no changes.
+    static let titleRecheckDelays: [TimeInterval] = [2, 5, 15, 60]
+
+    /// A host that reports no changes (a remote one) says nothing when the
+    /// agent names a session a moment after Temple read it: Antigravity
+    /// writes its title to the summaries database, not the conversation's,
+    /// and a tab can link (or a Codex rollout be read) before the prompt
+    /// that titles it lands. Such a row is read again a few times on a short
+    /// schedule, each recheck a facts read past the parse backoff once it is
+    /// due (`decide`), then left until something else asks. Other passes
+    /// in between (a fill landing re-queues the member) neither spend nor
+    /// lose it. A host that reports changes reads again on its events.
+    private func scheduleTitleRecheck(_ id: String, untitled: Bool, titled: Bool) {
+        guard !source.capabilities.contains(.liveChanges), var member = members[id] else { return }
+        guard member.wanted.contains(.title), !titled else {
+            if member.titleRecheckDue != nil { member.titleRecheckDue = nil; members[id] = member }
+            return
+        }
+        let time = now()
+        // A due recheck is spent by the pass that settles after it, read or
+        // not (its file unchanged since a read that failed); one that is
+        // dropped or listed again (churn, a vanished candidate) keeps it.
+        if untitled || member.titleRecheckIsDue(time) {
+            if member.titleRechecks < Self.titleRecheckDelays.count {
+                member.titleRecheckDue = time.addingTimeInterval(Self.titleRecheckDelays[member.titleRechecks])
+                member.titleRechecks += 1
+            } else {
+                member.titleRecheckDue = nil
+            }
+            members[id] = member
+        }
+        guard let due = member.titleRecheckDue else { return }
+        deferred[id] = min(deferred[id] ?? due, due)
+        scheduleTimer()
     }
 
     // MARK: Timers
@@ -1208,6 +1260,10 @@ private struct Member {
     var delay: TimeInterval = 1
     var enrichmentFailed = false
     var titleRefresh = false
+    /// Rechecks spent on a row still untitled, and when the next is due
+    /// (`scheduleTitleRecheck`).
+    var titleRechecks = 0
+    var titleRecheckDue: Date?
     var facts: AuthorizedFacts?
     /// The last facts issued (published or not), to keep one authorization
     /// to one value.
@@ -1228,6 +1284,7 @@ private struct Member {
         hint = row.transcriptPath.map { TranscriptLocator(host: row.host, path: $0) }
         incarnation = row.incarnation
         wanted = row.missingCoreFields
+        if !wanted.contains(.title) { titleRecheckDue = nil }
         self.readOnly = readOnly
     }
 
@@ -1242,6 +1299,12 @@ private struct Member {
         delay = 1
         nextAttempt = .distantPast
         lastAttempt = nil
+        titleRechecks = 0
+        titleRecheckDue = nil
+    }
+
+    func titleRecheckIsDue(_ time: Date) -> Bool {
+        wanted.contains(.title) && (titleRecheckDue.map { $0 <= time } ?? false)
     }
 }
 
@@ -1262,6 +1325,10 @@ private struct Pass {
     var abandoned = false
     /// The file kept changing under the read: tried again after a delay.
     var churned = false
+    /// The row wants a title, and this pass's read gave none.
+    var untitled = false
+    /// This pass's read gave a title the fill would write.
+    var titled = false
 
     mutating func record(_ verdict: MemberResolution) {
         switch verdict {
