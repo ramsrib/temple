@@ -1547,6 +1547,13 @@ Temple-owned terminal configuration. Its single main window uses a native
 unified toolbar, a standard macOS split view with Temple's own sidebar toggle,
 and System / Light / Dark appearance.
 
+**Microphone** ([ADR-063](./DECISIONS.md#adr-063--programs-in-a-tab-can-ask-for-the-microphone)).
+A program in a tab on this Mac, such as Claude Code in voice mode, can use the
+microphone. macOS asks once, in Temple's name, the first time one tries;
+Temple itself never records. The answer can be changed in System Settings ▸
+Privacy & Security ▸ Microphone. An agent on a host can't reach this Mac's
+microphone.
+
 ## Roadmap / TODO
 
 | Area | Planned work |

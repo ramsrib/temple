@@ -6,5 +6,11 @@
 	     and reads ~/.claude and ~/.codex. Sandboxing is out of scope (PLAN U6). -->
 	<key>com.apple.security.app-sandbox</key>
 	<false/>
+	<!-- macOS asks on behalf of the app that hosts a program, so an agent's
+	     voice mode records only if Temple may (ADR-063). Needs
+	     NSMicrophoneUsageDescription in Info.plist too;
+	     Scripts/check-microphone.sh checks the built app for both. -->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
 </dict>
 </plist>

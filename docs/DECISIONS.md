@@ -4497,3 +4497,29 @@ and reads after each launch or reconnect. A host that keeps dropping and
 coming back gets four rechecks per reconnect for each untitled row. Review
 declined that bound as acceptable: the retries during the outage are the
 engine's existing transport backoff.
+
+## ADR-063 — Programs in a tab can ask for the microphone
+
+**Date:** 2026-12-21 · **Status:** Accepted
+
+**Context.** Claude Code has a voice mode, and its binary carries the
+audio-input entitlement. macOS judges a command-line program by the app
+responsible for it, which in a tab is Temple (as with Full Disk Access,
+ADR-020). Temple had neither a microphone usage description nor the
+entitlement its hardened runtime needs, so macOS had nothing to ask with and
+Temple never appeared in the Microphone list for a person to allow.
+
+**Decision.** The app declares both: `NSMicrophoneUsageDescription` in
+`App/Info.plist` and `com.apple.security.device.audio-input` in
+`App/Temple.entitlements`. Temple records nothing and asks for nothing
+itself; the prompt comes when a program in a tab first tries.
+`Scripts/check-microphone.sh` reads both from the built, signed `.app` in
+every release, since the demo runs another binary and cannot show either
+missing.
+
+**Costs.** The grant is Temple's, not one program's: once allowed, anything
+run in a tab on this Mac can use the microphone, as in any terminal. Only the
+microphone is declared; the camera and the rest of Ghostty's list wait for a
+use. A session on a host is not covered, since ssh carries no audio. A
+recorder that detaches from the tab may be judged by macOS as its own app
+rather than Temple; ordinary foreground sessions are not.

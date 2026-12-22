@@ -184,12 +184,15 @@ to what is published.
    pushes the tag, then publishes the draft (unless `DRAFT=1`). A run that
    fails partway is finished by running it again (see Releasing from GitHub).
 
-Between steps 1 and 2 the release runs two checks on the built app and stops
-on either: `Scripts/check-remote-code.sh` proves the shipped binary carries
+Between steps 1 and 2 the release runs four checks on the built app and stops
+on any: `Scripts/check-remote-code.sh` proves the shipped binary carries
 the code for sessions on hosts and that nothing gives the host list a
 default, so a fresh install shows no remote UI, and
 `Scripts/check-sdk-linkage.sh` proves each binary records the SDK it was
-built with (AGENTS.md, "Two entry points").
+built with (AGENTS.md, "Two entry points"). `Scripts/check-app-resources.sh`
+proves the bundle carries the terminal engine's resources, and
+`Scripts/check-microphone.sh` that it declares microphone use, the usage text
+and the entitlement both (ADR-063).
 
 > `notarytool` accepts only `.zip`/`.dmg`/`.pkg` uploads, while `stapler` can
 > only write a ticket to the `.app`/`.dmg` — which is why submit and staple are

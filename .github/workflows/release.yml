@@ -286,6 +286,7 @@ jobs:
           ./Scripts/check-remote-code.sh dist/Temple.app
           ./Scripts/check-sdk-linkage.sh dist/Temple.app/Contents/MacOS/Temple dist/Temple.app/Contents/Helpers/temple
           ./Scripts/check-app-resources.sh dist/Temple.app
+          ./Scripts/check-microphone.sh dist/Temple.app
           ditto -c -k --keepParent dist/Temple.app dist/Temple-build.zip
 
       - name: ${{ inputs.verify && 'Verify' || 'Release' }} ${{ inputs.version }}
