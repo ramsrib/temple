@@ -9,7 +9,8 @@ import TempleCore
 enum RemoteConversation {
     /// Arguments `file from max`. Prints `conv<TAB><size><TAB><start><TAB>
     /// <read from>`, then the file's bytes from `read from` to `size`, then
-    /// a newline and `done`. Or `missing`, or `unreadable<TAB><why>`.
+    /// a newline and `done`; all of them the decoded bytes for a rollout
+    /// Codex has compressed. Or `missing`, or `unreadable<TAB><why>`.
     /// `read from` is one byte before `start` (when there is one), so a start
     /// on a line boundary keeps its line.
     static let jsonlScript = RemoteTranscripts.common + "\n" + #"""
@@ -21,11 +22,14 @@ enum RemoteConversation {
     else printf 'unreadable\tthe transcript cannot be examined\n'; exit 0; fi
     size=${x%%"$TAB"*}
     case $size in ''|*[!0-9]*) printf 'unreadable\tthe transcript has no size\n'; exit 0 ;; esac
+    z=
+    case $f in *.jsonl.zst) temple_decoded "$f" || { printf 'unreadable\t%s\n' "$WHY"; exit 0; }; z=1; size=$decoded ;; esac
     start=$from; [ "$start" -le "$size" ] || start=$size
     lo=$((size - max)); [ "$start" -ge "$lo" ] || start=$lo
     rf=$((start - 1)); [ "$rf" -ge 0 ] || rf=0
     printf 'conv\t%s\t%s\t%s\n' "$size" "$start" "$rf"
-    tail -c +"$((rf + 1))" "$f" 2>/dev/null | head -c "$((size - rf))"
+    if [ -n "$z" ]; then temple_unzst "$f" | tail -c +"$((rf + 1))" | head -c "$((size - rf))"
+    else tail -c +"$((rf + 1))" "$f" 2>/dev/null | head -c "$((size - rf))"; fi
     printf '\ndone\n'
     """#
 

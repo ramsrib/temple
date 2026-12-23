@@ -587,17 +587,15 @@ actor RemoteTranscriptAccess {
     /// Whether a transcript path is one the agent's store holds, as the
     /// local stores' `acceptsTranscript` decides: inside the store, normal,
     /// and the agent's shape (Claude: `<store>/<folder>/<id>.jsonl`; Codex:
-    /// a `rollout-*.jsonl` anywhere below `sessions`; Antigravity:
+    /// a rollout, plain or compressed, anywhere below `sessions`; Antigravity:
     /// `<store>/<uuid>.db`). Bytes throughout, as `isNormal`.
     static func accepts(_ path: RemotePath, store: RemotePath, agent: Agent) -> Bool {
         let bytes = path.bytes, prefix = store.bytes
-        let suffix = Array((agent == .antigravity ? ".db" : ".jsonl").utf8)
-        guard isNormal(path), bytes.count > prefix.count, bytes.starts(with: prefix),
-              bytes.reversed().starts(with: suffix.reversed()) else { return false }
+        guard isNormal(path), bytes.count > prefix.count, bytes.starts(with: prefix) else { return false }
         let inside = bytes[prefix.count...].split(separator: slash, omittingEmptySubsequences: false)
         switch agent {
-        case .claude: return inside.count == 2
-        case .codex: return inside.last?.starts(with: Array("rollout-".utf8)) == true
+        case .claude: return inside.count == 2 && bytes.reversed().starts(with: ".jsonl".utf8.reversed())
+        case .codex: return inside.last.map { CodexFormat.isRollout(fileName: String(decoding: $0, as: UTF8.self)) } == true
         case .antigravity: return inside.count == 1 && AntigravityFormat().name(path: path.string) != nil
         }
     }
@@ -646,7 +644,7 @@ actor RemoteTranscriptAccess {
                 if changes >= Self.attempts { throw TranscriptReadError.changedDuringRead }
                 continue
             }
-            let size = bytes.closing.size
+            let size = bytes.length
             guard let identity = try RemoteTranscripts.identity(format, head: bytes.head, size: size, expecting: id) else {
                 // Undecided in the first window: the identity scan's full cap.
                 if case .lines(let cap) = format.identityScan, headBytes < cap { headBytes = cap; continue }

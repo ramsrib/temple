@@ -84,7 +84,12 @@ enum RemoteTranscripts {
     /// the listing and every read stat a file the same way. `stat -c`
     /// gives whole seconds: a busybox host's signatures are coarser, never
     /// different between a listing and a read.
-    static let common = #"""
+    ///
+    /// `temple_decoded <path>` sets `decoded` to a compressed rollout's
+    /// decoded size, or fails with why in `WHY`: the host's own `zstd` reads
+    /// it, all of it, since only its exit status tells a file cut short from
+    /// a short one. `temple_unzst` is then that file's bytes.
+    static let common = "NOZSTD=" + RemoteQuoting.quote(noZstd) + "\nBADZST=" + RemoteQuoting.quote(badZstd) + "\n" + #"""
     NL='
     '
     TAB=$(printf '\t')
@@ -108,14 +113,28 @@ enum RemoteTranscripts {
       _d=${1%/*}; [ -n "$_d" ] || _d=/
       [ -d "$_d" ] && [ -x "$_d" ]
     }
+    temple_unzst() { zstd -dcq "$1" 2>/dev/null; }
+    temple_decoded() {
+      command -v zstd >/dev/null 2>&1 || { WHY=$NOZSTD; return 1; }
+      WHY=$BADZST
+      # The status is printed before the count: `wc` waits for the pipe's end.
+      set -- $({ { temple_unzst "$1"; printf '%s ' "$?" >&3; } | wc -c >&3; } 3>&1)
+      [ $# -eq 2 ] && [ "$1" = 0 ] || return 1
+      case $2 in *[!0-9]*) return 1 ;; esac
+      decoded=$2
+    }
     """#
+
+    /// Why a compressed rollout on a host can't be read.
+    static let noZstd = "it is compressed, and there is no zstd command on that machine to unpack it; install zstd there and try again"
+    static let badZstd = ZstdError.unreadable
 
     /// Arguments: groups of five (`agent state value base ids`, `ids` the
     /// requested ids separated by spaces), then `--`, then hint paths. The
     /// store folder is followed when it is a link (`find -H`, as the local
     /// store resolves its root); files inside it are stat'ed as they are,
-    /// as a read stats them. Codex names match in any case, as
-    /// `CodexFormat.name` reads them.
+    /// as a read stats them. Codex names match in any case, plain or
+    /// compressed, as `CodexFormat.name` reads them.
     /// Per group, in order: `root<TAB><i><TAB>ok<TAB><hex canonical root>`
     /// and `list<TAB><i><TAB><hex>` (the matching files as NUL-terminated
     /// `type<TAB>size<TAB>mtime<TAB>inode<TAB>path` records, then `S<find's
@@ -130,7 +149,8 @@ enum RemoteTranscripts {
         case $_ag in
           claude) set -- "$@" -o -name "$_n.jsonl" ;;
           antigravity) set -- "$@" -o -name "$_n.db" -o -name "$_n.db-wal" ;;
-          *) set -- "$@" -o -iname "rollout-*-$_n.jsonl" -o -iname "rollout-*-${_n}_*.jsonl" ;;
+          *) set -- "$@" -o -iname "rollout-*-$_n.jsonl" -o -iname "rollout-*-${_n}_*.jsonl" \
+               -o -iname "rollout-*-$_n.jsonl.zst" -o -iname "rollout-*-${_n}_*.jsonl.zst" ;;
         esac
       done
       [ $# -gt 0 ] || return 0
@@ -184,7 +204,9 @@ enum RemoteTranscripts {
     """#
 
     /// Arguments `path head tailFrom facts home id`. Prints the opening
-    /// `stat<TAB>…` line, the first `head` bytes (`head<TAB><n>`, the
+    /// `stat<TAB>…` line, for a compressed rollout `decoded<TAB><n>` (its
+    /// decoded size: every byte and count after it is of the decoded
+    /// transcript), the first `head` bytes (`head<TAB><n>`, the
     /// bytes, `\nend`), when `facts` is 1 and the file is longer than
     /// `tailFrom` the last `min(tailFrom, size - tailFrom)` bytes (`tail`,
     /// framed the same way), when `home` is set every line of the agent's
@@ -213,11 +235,17 @@ enum RemoteTranscripts {
       else printf 'unreadable\tthe file cannot be examined\n'; exit 0; fi
     }
     stamp
-    head -c "$hb" -- "$f" > "$t" 2>/dev/null || { printf 'unreadable\tthe file cannot be read\n'; exit 0; }
+    z=; length=$size
+    case $f in *.jsonl.zst)
+      temple_decoded "$f" || { printf 'unreadable\t%s\n' "$WHY"; exit 0; }
+      z=1; length=$decoded; printf 'decoded\t%s\n' "$length" ;;
+    esac
+    ends() { if [ -n "$z" ]; then temple_unzst "$f" | "$1" -c "$2"; else "$1" -c "$2" -- "$f"; fi; }
+    ends head "$hb" > "$t" 2>/dev/null || { printf 'unreadable\tthe file cannot be read\n'; exit 0; }
     frame head "transcript bytes"
-    if [ "$facts" = 1 ] && [ "$size" -gt "$w" ]; then
-      tb=$((size - w)); [ "$tb" -gt "$w" ] && tb=$w
-      tail -c "$tb" -- "$f" > "$t" 2>/dev/null || { printf 'unreadable\tthe file cannot be read\n'; exit 0; }
+    if [ "$facts" = 1 ] && [ "$length" -gt "$w" ]; then
+      tb=$((length - w)); [ "$tb" -gt "$w" ] && tb=$w
+      ends tail "$tb" > "$t" 2>/dev/null || { printf 'unreadable\tthe file cannot be read\n'; exit 0; }
       frame tail "transcript bytes"
     fi
     if [ "$facts" = 1 ] && [ -n "$home" ]; then
@@ -389,11 +417,16 @@ enum RemoteTranscripts {
 
     struct ReadBytes: Equatable {
         var opening: TranscriptSignature
+        /// A compressed rollout's decoded size; nil for a plain file.
+        var decoded: Int?
         var head: Data
         var tail: Data?
         /// Present inputs only (an absent one is not a key).
         var shared: [String: Data]
         var closing: TranscriptSignature
+        /// How many bytes the transcript has, `head` and `tail` being parts
+        /// of them; the signatures are the file's own.
+        var length: Int { decoded ?? closing.size }
     }
 
     /// Strict: the shape `readScript` prints and nothing else, `done` last.
@@ -424,10 +457,13 @@ enum RemoteTranscripts {
         guard let first = line() else { return nil }
         guard first.hasPrefix("stat\t") else { return terminal(first) }
         guard let opening = signature(String(first.dropFirst(5))) else { return nil }
-        var head: Data?, tail: Data?, shared: [String: Data] = [:], absent: Set<String> = []
+        var decoded: Int?, head: Data?, tail: Data?, shared: [String: Data] = [:], absent: Set<String> = []
         while let next = line() {
             let fields = next.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
             switch fields.first {
+            case "decoded" where fields.count == 2 && head == nil && decoded == nil:
+                guard let count = Int(fields[1]), count >= 0 else { return nil }
+                decoded = count
             case "head" where fields.count == 2 && head == nil:
                 guard let count = Int(fields[1]), let bytes = body(count) else { return nil }
                 head = bytes
@@ -443,7 +479,7 @@ enum RemoteTranscripts {
             case "stat" where fields.count == 4 && head != nil:
                 guard let closing = signature(fields[1...3].joined(separator: "\t")), line() == "done",
                       index == data.endIndex, let head else { return nil }
-                return .bytes(ReadBytes(opening: opening, head: head, tail: tail, shared: shared, closing: closing))
+                return .bytes(ReadBytes(opening: opening, decoded: decoded, head: head, tail: tail, shared: shared, closing: closing))
             default:
                 return terminal(next)
             }
