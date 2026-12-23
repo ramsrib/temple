@@ -707,11 +707,16 @@ actor RemoteTranscriptAccess {
             case .busy:
                 changes += 1
                 if changes >= Self.attempts { throw TranscriptReadError.changedDuringRead }
-            case .rows(let opening, let closing, let record):
+            case .rows(let opening, let closing, let record, let summaryFailure):
                 guard opening == closing else {
                     changes += 1
                     if changes >= Self.attempts { throw TranscriptReadError.changedDuringRead }
                     continue
+                }
+                if let summaryFailure {
+                    // Left untitled, the row is read again on the title
+                    // recheck schedule (ADR-062), the summaries with it.
+                    RemoteLog.notice("\(host.rawValue): Antigravity's summaries couldn't be read: \(summaryFailure)")
                 }
                 let identityLine = AntigravityFormat.Record(ids: record.ids, summary: nil, firstUserStep: nil).encoded()
                 let verdict = format.identity(lines: [identityLine], expecting: id)

@@ -107,7 +107,9 @@ enum AntigravityRemote {
     /// `done`. Or `missing`, `busy` (read again), or `unreadable<TAB><why>`
     /// instead, at any point (then nothing more); a session whose rows pass
     /// `$BUDGET` bytes is that session's `unreadable`, never the host's
-    /// transport failure.
+    /// transport failure. The summaries are another file, shared by every
+    /// conversation: one that can't be read is `nosummary<TAB><why>` in its
+    /// row's place, and what the conversation's own database said stands.
     static let readScript = RemoteTranscripts.common + "\n" + sqlite + "\n" + #"""
     f=$1; s=$2; id=$3; facts=$4
     case $id in ''|*[!0-9a-f-]*) printf 'unreadable\tnot a conversation id\n'; exit 0 ;; esac
@@ -122,20 +124,21 @@ enum AntigravityRemote {
       else printf 'unreadable\tthe conversation log cannot be examined\n'; exit 0; fi
       printf 'db\t%s\nwal\t%s\n' "$x" "$y"
     }
+    failed() { printf '%s\t%s\n' "$1" "$2"; [ "$1" = nosummary ] || exit 0; }
     rows() {
-      temple_read_db "$1" "$2"
+      temple_read_db "$2" "$3"
       case $? in
         0) n=$(wc -c < "$AGY_OUT" | tr -d ' ')
-           [ "$n" -le "$BUDGET" ] || { printf 'unreadable\tthis session is larger than Temple reads (%s bytes, limit %s)\n' "$n" "$BUDGET"; exit 0; }
-           r=$(cat "$AGY_OUT") || { printf 'unreadable\tthe answer could not be read back\n'; exit 0; }
-           [ -z "$r" ] || printf '%s\n' "$r" ;;
+           if [ "$n" -gt "$BUDGET" ]; then failed "$1" "this session is larger than Temple reads ($n bytes, limit $BUDGET)"
+           elif r=$(cat "$AGY_OUT"); then [ -z "$r" ] || printf '%s\n' "$r"
+           else failed "$1" 'the answer could not be read back'; fi ;;
         5) printf 'busy\n'; exit 0 ;;
-        *) printf 'unreadable\t%s\n' "$(printf '%s' "${AGY_ERR:-the database could not be read}" | head -n 1)"; exit 0 ;;
+        *) failed "$1" "$(printf '%s' "${AGY_ERR:-the database could not be read}" | head -n 1)" ;;
       esac
     }
     stamp
-    if [ "$facts" = 1 ]; then rows "$f" "$IDS; $STEP"; else rows "$f" "$IDS"; fi
-    if [ "$facts" = 1 ] && temple_there "$s"; then rows "$s" "$(printf "$SUMMARY" "$id")"; fi
+    if [ "$facts" = 1 ]; then rows unreadable "$f" "$IDS; $STEP"; else rows unreadable "$f" "$IDS"; fi
+    if [ "$facts" = 1 ] && temple_there "$s"; then rows nosummary "$s" "$(printf "$SUMMARY" "$id")"; fi
     stamp
     printf 'done\n'
     """#
@@ -160,7 +163,10 @@ enum AntigravityRemote {
         /// Another connection held a lock, or the database kept changing.
         case busy
         case unreadable(String)
-        case rows(opening: TranscriptSignature, closing: TranscriptSignature, record: AntigravityFormat.Record)
+        /// `summaryFailure`: why the summaries file couldn't be read, when it
+        /// couldn't; the record then has no summary, as before `agy` writes one.
+        case rows(opening: TranscriptSignature, closing: TranscriptSignature, record: AntigravityFormat.Record,
+                  summaryFailure: String? = nil)
     }
 
     /// Strict: the shape `readScript` prints and nothing else, `done` last;
@@ -177,6 +183,7 @@ enum AntigravityRemote {
         var sawStep = false
         var step: String?
         var summary: AntigravityFormat.Record.Summary?
+        var summaryFailure: String?
         while index < lines.count {
             let line = lines[index]
             if let stop = terminal(line) { return index == lines.count - 1 ? stop : nil }
@@ -203,7 +210,9 @@ enum AntigravityRemote {
                 guard let bytes = RemoteTranscripts.hexBytes(fields[1]) else { return nil }
                 sawStep = true
                 step = bytes.isEmpty ? nil : bytes.base64EncodedString()
-            case "summary" where fields.count == 7 && stamps.count == 1 && summary == nil:
+            case "nosummary" where stamps.count == 1 && summary == nil && summaryFailure == nil:
+                summaryFailure = String(line.dropFirst("nosummary\t".count))
+            case "summary" where fields.count == 7 && stamps.count == 1 && summary == nil && summaryFailure == nil:
                 guard let named = utf8(fields[1]), named.lowercased() == id.lowercased(), let title = utf8(fields[2]),
                       let uris = utf8(fields[3]), let parent = utf8(fields[4]), let count = Int(fields[5]),
                       let modified = utf8(fields[6]) else { return nil }
@@ -213,7 +222,8 @@ enum AntigravityRemote {
                 // combined version folds away: read again.
                 if raw[0] != raw[1] { return .busy }
                 return .rows(opening: stamps[0], closing: stamps[1],
-                             record: AntigravityFormat.Record(ids: ids, summary: summary, firstUserStep: step))
+                             record: AntigravityFormat.Record(ids: ids, summary: summary, firstUserStep: step),
+                             summaryFailure: summaryFailure)
             default:
                 return nil
             }

@@ -1,7 +1,7 @@
 import Foundation
 import SQLite3
 import XCTest
-import TempleCore
+@testable import TempleCore
 @testable import TempleRemoteHost
 
 /// Antigravity on a host (ADR-044): the scripts run under `/bin/sh` against
@@ -67,6 +67,13 @@ final class AntigravityRemoteTests: XCTestCase {
             try? FileManager.default.removeItem(atPath: summaries + "-shm")
         }
 
+        /// A summaries file SQLite can't read, until `summary` is written
+        /// after `mendSummaries`.
+        func breakSummaries() {
+            try? Data("not a database, and long enough to be read as one".utf8).write(to: URL(fileURLWithPath: summaries))
+        }
+        func mendSummaries() { try? FileManager.default.removeItem(atPath: summaries) }
+
         func files() -> [String] {
             ((try? FileManager.default.contentsOfDirectory(atPath: conversations)) ?? [])
                 + ((try? FileManager.default.contentsOfDirectory(atPath: root)) ?? [])
@@ -119,7 +126,7 @@ final class AntigravityRemoteTests: XCTestCase {
         try store.summary(id, title: "Replying With Only Ok", folder: "/home/u/app")
         try store.summary(other, title: "Another", folder: "/home/u/app")
         let before = store.files().sorted()
-        guard case .rows(let opening, let closing, let record) = try await read(store, id) else { return XCTFail() }
+        guard case .rows(let opening, let closing, let record, _) = try await read(store, id) else { return XCTFail() }
         XCTAssertEqual(opening, closing)
         XCTAssertEqual(record.ids, [id])
         XCTAssertEqual(record.summary?.title, "Replying With Only Ok", "the conversation's own row, not another's")
@@ -127,7 +134,7 @@ final class AntigravityRemoteTests: XCTestCase {
         XCTAssertEqual(Self.prompt(record), "Reply with only the word ok")
         XCTAssertEqual(store.files().sorted(), before, "no -wal or -shm made in a store that is not Temple's")
 
-        guard case .rows(_, _, let identity) = try await read(store, id, facts: false) else { return XCTFail() }
+        guard case .rows(_, _, let identity, _) = try await read(store, id, facts: false) else { return XCTFail() }
         XCTAssertEqual(identity.ids, [id])
         XCTAssertNil(identity.summary, "an identity read takes the ids alone")
         XCTAssertNil(identity.firstUserStep)
@@ -168,7 +175,7 @@ final class AntigravityRemoteTests: XCTestCase {
         sqlite3_close(db)
         let before = store.files().sorted()
         XCTAssertFalse(before.contains("\(id).db-shm"))
-        guard case .rows(_, _, let record) = try await read(store, id) else { return XCTFail() }
+        guard case .rows(_, _, let record, _) = try await read(store, id) else { return XCTFail() }
         XCTAssertEqual(Self.prompt(record), "only in the log")
         XCTAssertEqual(store.files().sorted(), before, "no -shm made beside the dead writer's log")
     }
@@ -187,7 +194,7 @@ final class AntigravityRemoteTests: XCTestCase {
             XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK, sql)
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: path + "-wal"))
-        guard case .rows(_, let closing, let record) = try await read(store, id) else { return XCTFail() }
+        guard case .rows(_, let closing, let record, _) = try await read(store, id) else { return XCTFail() }
         XCTAssertEqual(Self.prompt(record), "only in the log")
 
         // The version the lookup reports is the one a read reports, or the
@@ -201,6 +208,28 @@ final class AntigravityRemoteTests: XCTestCase {
         XCTAssertEqual(candidate.stat, .present(viaSource.signature))
         let hinted = try await source.locate([LocateRequest(id: id, agent: .antigravity, hint: candidate.locator)])
         XCTAssertEqual(hinted.candidates[id]?.first?.stat, .present(closing), "a hint's version is the log's too")
+    }
+
+    /// The summaries are a second file, shared by every conversation: one
+    /// that can't be read costs the title and the folder it would have
+    /// given, never what the conversation's own database said.
+    func testAnUnreadableSummariesFileKeepsTheConversationsOwnRows() async throws {
+        let store = Store()
+        try store.conversation(id, prompt: "Reply with only the word ok", at: sent)
+        store.breakSummaries()
+        guard case .rows(let opening, let closing, let record, let summaryFailure) = try await read(store, id) else {
+            return XCTFail("the conversation's rows were dropped with the summaries")
+        }
+        XCTAssertEqual(opening, closing)
+        XCTAssertEqual(record.ids, [id])
+        XCTAssertNil(record.summary)
+        XCTAssertTrue(summaryFailure?.contains("not a database") == true, "\(String(describing: summaryFailure))")
+        XCTAssertEqual(Self.prompt(record), "Reply with only the word ok")
+
+        // The conversation's own failure is still the read's.
+        try Data("not a database, and long enough to be read as one".utf8)
+            .write(to: URL(fileURLWithPath: store.database(id)))
+        guard case .unreadable = try await read(store, id) else { return XCTFail("a broken conversation is unreadable") }
     }
 
     func testAMissingConversationIsMissingAndABadIdIsRefused() async throws {
@@ -222,9 +251,11 @@ final class AntigravityRemoteTests: XCTestCase {
         XCTAssertNil(AntigravityRemote.parseRead(Data((stat + "step\t\nstep\t00\n" + stat + "done\n").utf8), id: id), "two steps")
         XCTAssertNil(AntigravityRemote.parseRead(Data((stat + "summary\t\(hex(other))\t\t5b5d\t\t1\t\n" + stat + "done\n").utf8), id: id),
                      "another conversation's summary")
+        XCTAssertNil(AntigravityRemote.parseRead(Data((stat + "nosummary\tx\nnosummary\ty\n" + stat + "done\n").utf8), id: id),
+                     "two answers for one summary")
         XCTAssertEqual(AntigravityRemote.parseRead(Data((stat + "busy\n").utf8), id: id), .busy)
         XCTAssertEqual(AntigravityRemote.parseRead(Data((stat + "unreadable\tlocked\n").utf8), id: id), .unreadable("locked"))
-        guard case .rows(let opening, _, _)? = AntigravityRemote.parseRead(
+        guard case .rows(let opening, _, _, _)? = AntigravityRemote.parseRead(
             Data(("db\t10\t1.5\t7\nwal\t32\t2.5\t8\n" + "db\t10\t1.5\t7\nwal\t32\t2.5\t8\ndone\n").utf8), id: id) else { return XCTFail() }
         XCTAssertEqual(opening.modifiedAt, Date(timeIntervalSince1970: 2.5), "the log's time when it is newer")
         XCTAssertEqual(AntigravityRemote.parseRead(
@@ -266,6 +297,57 @@ final class AntigravityRemoteTests: XCTestCase {
         guard case .found = lookup[.antigravity] else { return XCTFail("\(lookup)") }
         let notFound = try await source.lookup(id: other)
         XCTAssertEqual(notFound[.antigravity], .notFound)
+    }
+
+    /// Through the engine: the conversation's own facts reach the row though
+    /// the summaries couldn't be read, and the title recheck (ADR-062)
+    /// reads the summaries again, the conversation unchanged.
+    func testATitleRecheckReadsTheSummariesAgainAfterTheyFailed() async throws {
+        let store = Store()
+        try store.conversation(id, prompt: "Reply with only the word ok", at: sent)
+        store.breakSummaries()
+        let host = HostID(rawValue: "box")
+        let db = try TempleDB.inMemory()
+        try db.join(sessionID: id, via: .opened, agent: .antigravity, core: SessionCore(host: host))
+        let provider = RemoteSourceTests.Provider(store.exec, roots: [.antigravity: RemoteTranscriptRoot(.unset, base: nil)!])
+        // The engine's timers never fire: the test moves the clock and runs
+        // the due work itself, so no recheck is spent before the file mends.
+        let clock = Clock()
+        let engine = SessionEngine(source: RemoteSessionSource(host: host, provider: provider), database: db,
+                                   now: { clock.now }, sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
+        let committer = FactCommitter(database: db)
+        let stream = engine.snapshots()
+        let loop = Task { await committer.consume(stream, retryEvery: .milliseconds(50), onSnapshot: { _ in }) }
+        defer { loop.cancel(); Task { await engine.stop() } }
+        await engine.start()
+        try await waitUntil("the conversation's own facts") { try db.sessionState(self.id, host: host)?.startedAt == self.sent }
+        XCTAssertNil(try db.sessionState(id, host: host)?.title)
+        guard case .loaded? = engine.latestSnapshot?.resolutions[id] else {
+            return XCTFail("\(String(describing: engine.latestSnapshot?.resolutions[id]))")
+        }
+
+        store.mendSummaries()
+        try store.summary(id, title: "Replying With Only Ok", folder: "/home/u/app")
+        clock.advance(SessionEngine.titleRecheckDelays[0])
+        await engine.reconcileEnrichment()
+        try await waitUntil("titled") { try db.sessionState(self.id, host: host)?.title == "Replying With Only Ok" }
+        XCTAssertEqual(try db.sessionState(id, host: host)?.directory, "/home/u/app")
+    }
+
+    /// A clock moved by hand.
+    private final class Clock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = Date()
+        var now: Date { lock.withLock { value } }
+        func advance(_ seconds: TimeInterval) { lock.withLock { value = value.addingTimeInterval(seconds) } }
+    }
+
+    private func waitUntil(_ what: String, _ condition: () throws -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(20)
+        while try !condition() {
+            guard Date() < deadline else { XCTFail("timed out: \(what)"); return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
     }
 
     // MARK: Identity

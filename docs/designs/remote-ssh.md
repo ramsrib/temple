@@ -2490,7 +2490,9 @@ due recheck forces a facts read past the parse backoff and past a cached
 `.incomplete`; it is spent when its pass settles, kept when the pass is
 dropped or listed again, and cancelled when the row is titled. After the
 fourth, the row waits until something else asks (an open resets the
-count). Claude and Codex tabs mostly never showed it: their terminal title
+count). A summaries file that can't be read costs only the title and the
+folder: the conversation's own facts stand, the reason goes to
+`remote.log`, and the rechecks read the file again. Claude and Codex tabs mostly never showed it: their terminal title
 names the tab and the row.
 
 0. **Local Codex titles first** (its own commit, Fable's decision). The
