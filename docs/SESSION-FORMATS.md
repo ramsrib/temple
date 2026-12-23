@@ -155,7 +155,8 @@ What `temple sessions wait` and `read` look for (`ConversationFormat`):
 
 ## Codex
 
-**Location:** `~/.codex/sessions/YYYY/MM/DD/rollout-<iso>-<uuid>.jsonl` **(read)**
+**Location:** `~/.codex/sessions/YYYY/MM/DD/rollout-<iso>-<uuid>.jsonl`, or
+the same name with `.zst` added once Codex has compressed it (below) **(read)**
 **Filename id:** the session (thread) id. A `thread/revert` writes another
 rollout for the same thread as `rollout-<iso>-<thread_id>_<rollout_id>.jsonl`,
 so the id is the uuid after the timestamp, not the last 36 characters
@@ -164,7 +165,8 @@ on one machine (Oct 2026) no filename id differed from its `payload.id`;
 `payload.id` still decides identity when a file is parsed (ADR-027).
 **Legacy (also present):** flat `~/.codex/sessions/rollout-<date>-<uuid>.json`
 (a dozen, pre-2026; Temple does not parse them).
-**Archived by Codex:** `~/.codex/archived_sessions/` (`codex archive`); not read.
+**Archived by Codex:** `~/.codex/archived_sessions/` (`codex archive`), plain
+or compressed; not read.
 
 **First line** is session metadata:
 ```json
@@ -192,6 +194,34 @@ payload `type` is `message`, as written.
   migrate-rollouts` moves legacy sessions to the paginated history in
   `~/.codex/thread_history_1.sqlite`. Rollouts are still complete today; **if
   they ever stop being, Temple's reader breaks** — re-check on upgrades.
+
+### Compressed rollouts — `.jsonl.zst` (measured 2026-12-23, 0.179.0)
+
+Since 0.173 Codex compresses a rollout nobody has written to for seven days,
+in place: `rollout-….jsonl` becomes `rollout-….jsonl.zst` and the plain file
+goes. Most of a store ends up that way (5,295 of 5,383 rollouts on one Mac).
+What Temple relies on, from the files and from upstream
+`codex-rs/rollout/src/compression.rs`:
+
+- **The bytes are the same.** Decoded, it is the identical JSONL: one zstd
+  frame at level 3, no checksum. The modification time is the plain file's.
+  Offsets into a transcript are always offsets into the decoded bytes.
+- **Both files can be there for a moment.** The compressed one appears whole
+  (a rename), then the plain one is removed. Resuming a session does the
+  reverse: Codex restores the plain file to write to it, then removes the
+  compressed one. The plain file wins, as in Codex.
+- **A file cut short is an error.** With no checksum, only the frame's end
+  tells a damaged file from a short transcript, so it is read to the end
+  before anything but its first line is believed.
+- **Unfinished files** end `.tmp` (`rollout-compress-locked-*.tmp`; older
+  builds wrote `rollout-….jsonl.zst.compress.*.tmp`) or are hidden
+  (`.rollout-materialize-*`). None is a session.
+- **`threads.rollout_path`** in `state_5.sqlite` keeps the `.jsonl` spelling
+  after the file is compressed.
+
+This Mac decodes with libzstd; a host decodes with its own `zstd` (ADR-067).
+0.179 also writes line types Temple has no use for (`world_state`,
+`token_usage_record`); unknown types are passed over.
 
 ### Subagents and forks — separate rollouts, with explicit parents
 

@@ -998,7 +998,8 @@ Primitives:
   `parseLocate`). The
   roots are the ones the session's latest run recorded (or the login
   environment's for a row with no run), Codex also matches reverts
-  (`rollout-*-<id>_*.jsonl`), links are unreadable, and the row's recorded
+  (`rollout-*-<id>_*.jsonl`) and the `.jsonl.zst` of either (ADR-067: read
+  with the host's own `zstd`), links are unreadable, and the row's recorded
   path is stat'ed as a hint inside its store. Paths compare by bytes
   (`RemotePath`).
   Candidates get roles from `TranscriptCandidates.assign`; `coverage` bumps

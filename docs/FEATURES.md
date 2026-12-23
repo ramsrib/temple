@@ -216,7 +216,10 @@ open tabs; any other session returns the next time it is opened
   transcript on the host, looked up by its id when Temple starts and when you
   open it. Temple never dims, tags or archives a session on a host because
   its transcript seems to be gone: over ssh it cannot prove that, so only
-  you archive one. History lists a host's sessions under In Temple and
+  you archive one. Codex compresses a session's file a week after its last
+  message; Temple reads those with the host's own `zstd`, and where there is
+  none it can't fill the session's title, folder or date from the file
+  (Open by ID says why). History lists a host's sessions under In Temple and
   nothing more: Temple does not list a host's other sessions and cannot
   import them. A session Temple is tracking on a host adds **Stop on
   <host>** to its context menu.

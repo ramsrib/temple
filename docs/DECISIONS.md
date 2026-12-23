@@ -4635,3 +4635,63 @@ still gets the click.
 **Rejected.** Turning off `copy-on-select` changes something people rely on.
 A menu (Copy, Paste, Open Link) is a feature to decide on its own; it would
 set this back.
+
+## ADR-067 — Temple reads the rollouts Codex compresses
+
+**Date:** 2026-12-23 · **Status:** Accepted; amends ADR-030 and ADR-032
+
+**Context.** Since 0.173 Codex compresses each rollout a week after its last
+write: `rollout-….jsonl` becomes `rollout-….jsonl.zst`, the same JSONL inside
+([SESSION-FORMATS.md](./SESSION-FORMATS.md#codex)). Temple looked for `.jsonl`
+only, so Codex sessions older than a week left History, search and Open by ID,
+and stopped filling their rows.
+
+Worse, the archive sweep took the rename for a deletion. A `.zst` was an
+ordinary file to the listing, which stayed exhaustive, and named no session,
+so `proveAbsent` proved the session gone. The two guards that bound the sweep
+did not help: the rename happens at seven days idle, which is when the sweep
+starts to look. On the Mac this was built on, all 13 Codex rows the sweep had
+ever archived as "transcript missing" have their rollout on disk, compressed.
+
+**Decision.**
+
+- **A compressed rollout is the session's file.** One rule says what a rollout
+  is called (`CodexFormat.isRollout`), used by the listing, the event filter,
+  the absence proof and the remote source, so none can know a form another
+  doesn't. The plain file wins while both are there; the compressed one stays
+  a candidate behind it, for a plain file that goes between the listing and
+  the read.
+- **A listing that meets a rollout it can't place proves nothing.** Any other
+  file named `rollout-*` makes the listing not exhaustive (ADR-032's rule, one
+  more row), except the two forms known to hold no session Temple could list:
+  `.json` (before 2026) and `.tmp` (unfinished). The next format Codex invents
+  will hide sessions until Temple learns it, but not archive them.
+- **Decoded on this Mac by libzstd**, streaming: Codex's files are tens of MB
+  decoded and a read wants their two ends. macOS ships no zstd, neither in
+  Compression nor as a command. The package is `facebook/zstd`, pinned exactly.
+- **Decoded on a host by its own `zstd`.** Temple installs nothing on a host.
+  Where there is none, the read fails with that reason; the session is still
+  found, and never reported missing.
+- **Cut short is an error, never a short transcript.** A read of a rollout's
+  facts or conversation goes to the end of the frame before it is believed. It
+  does not fall back to an older rollout, as for any unreadable selected file.
+- **Positions are decoded positions**, so a place `temple sessions send` took
+  in the plain file still holds in the other.
+
+**Rejected.**
+- *Run `zstd` on this Mac too.* It is there only with Homebrew, and the
+  sessions would vanish again for everyone else.
+- *Read Codex's `state_5.sqlite` instead.* It is Codex's private, versioned
+  store, and it still says `.jsonl` for a file that is `.jsonl.zst`.
+- *Bring back the rows the sweep archived.* ADR-030 decided against automatic
+  un-archiving, and a row archived for this can't be told from one a person has
+  since been content to leave. Restore in History brings each back.
+
+**Costs.** One dependency, in C. Reading a compressed rollout costs a decode
+of all of it, where a plain one costs two 64 KB reads; History keeps what it
+read (ADR-032), so each file costs that once, and the first History after this
+update reads every one (5,295 files here, 5.8 GB decoded: 3.5 s for the `zstd`
+command; Temple's own read was not timed). A read on a host decodes the file up to three times
+rather than write its contents to the host's disk. The question
+a pending Codex tab on a host asks still looks at plain rollouts only: it
+wants one begun with the tab.
