@@ -4852,3 +4852,82 @@ check". A Claude Code too old to keep process files is seen only by its command
 line, so one that was started plainly and then resumed the session inside is
 missed. It is a look, not a lock: a copy started elsewhere a moment later is
 not seen.
+
+## ADR-070 — A Claude tab on a host follows its process across `/clear` and `/restart`
+
+**Date:** 2026-12-23 · **Status:** Proposed (Mentes 551ca408, part 3). No code yet: it changes a rule of the run store (ADR-044)
+
+**Context.** Temple starts a Claude Code session on a host under an id it
+mints, and keeps that id for the run's life. Claude Code can leave it: `/clear`
+starts a new conversation, `/restart` can continue under a new id, `/resume`
+loads another. A tab started with id `b97f70a6`, and 19 seconds later,
+before the first message, the person typed `/restart`. Claude went on as
+`9ea4bbac` for five days and 1,931 lines. Temple's run stayed on the first
+id, unconfirmed, and after the host rebooted the tab said the session had
+stopped before it had a conversation and there was nothing to resume. The
+transcript was on the host the whole time.
+
+ADR-050 follows Antigravity on this Mac and left Claude out because there was
+"nothing to follow it by". There is: `~/.claude/sessions/<pid>.json`, one per
+live process, names the conversation the process is in now
+(SESSION-FORMATS.md), and ADR-069 already reads it. The run records its pane's
+pid. What is missing is a rule for moving a run to another session.
+
+**Why this is a decision and not a fix.** A run's `session_id` is what every
+reattach, stop, chip and "is it live" question is asked by, and ADR-044 fixes
+it once it is set. `remote-state.sqlite` is also shared by every Temple on this
+Mac, some older than this change. Moving the id under them could make one of
+them see the old session as free, or the new one as unclaimed, and start a
+second agent.
+
+**Proposed.**
+
+- **The evidence.** The process file of the run's own pane process, on the same
+  boot: tmux names the pid as the session's live pane before and after the
+  read, and the process's start time is the one the pane recorded, as ADR-044's
+  check for Antigravity does. The file must parse and name a session. Anything
+  else changes nothing.
+- **When.** On the identity schedule pending runs have (2, 5, 15, 60 s after
+  the launch, then each minute while attached), and once at the tab's exit and
+  close, before the end is written. In the incident the first check after the
+  first message would have moved the tab.
+- **Only once the new conversation has begun**: its transcript is on the host
+  with a prompt in it (ADR-050's rule), so a `/clear` followed by another
+  leaves no empty rows.
+- **The run keeps its id, and gains the one it is in.** A new column,
+  `current_session_id`, null until a move; `session_id` stays the id the run
+  was started with. A migration adds it, and a unique index allows one live run
+  per current session on a host. Reads that ask "which run serves this session"
+  use the current id when there is one; the history of a run uses the first.
+- **A move is a join, then the column, then the tab**, in ADR-050's order: the
+  new session's row is joined first (`created`, or `opened` when it is older
+  than the launch), the column is written in one transaction that refuses an id
+  another live run holds, and only then do the tab's id, title and saved tab
+  follow. The first session's row stays, with no tab. A refused move leaves the
+  tab where it was.
+- **An older Temple on the same store** ignores the column. It still sees the
+  run as serving the first id, so opening that one attaches to the live agent,
+  which is right. Opening the new one finds no run, and ADR-069's look is what
+  stops the second agent; a Temple older than that has no such look. That
+  window closes once the installed Temple has both.
+
+**The other way: rewrite `session_id`.** One column and no new index, and every
+query is already right. But an older Temple would see the first session as never
+run or ended and resume it, and the run's record would no longer say what it was
+started with. Rejected for the first reason.
+
+**To decide before building.**
+
+1. Is `current_session_id` beside a fixed `session_id` acceptable, against
+   ADR-044's one fixed id? Recommended: yes.
+2. Should the first session's row stay in the sidebar after a move when it never
+   had a conversation (the incident's)? Recommended: let it go, as a tab closed
+   unused does.
+3. Should Claude tabs on this Mac follow too, by the same file? Recommended: yes,
+   as a separate change; nothing in the run store is involved.
+
+**Until then.** ADR-069 finds such a process by its own word, so opening the new
+session from History, or the old one after `/clear`, no longer starts a second
+agent or refuses a free one. A tab whose Claude moved still names the first
+session. After its agent ends, the conversation is opened by its new id (File ▸
+Open Session by ID).
