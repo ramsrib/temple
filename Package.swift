@@ -39,7 +39,9 @@ let package = Package(
         .package(url: "https://github.com/groue/GRDB.swift", from: "6.29.3"),
         // Decodes the rollouts Codex compresses (ADR-067); macOS has no zstd
         // of its own. Exact: it parses files, so it moves only on purpose.
-        .package(url: "https://github.com/facebook/zstd", exact: "1.5.7"),
+        // Not below 1.6.0, which fixes the streaming decoder this uses
+        // (CVE-2026-124851).
+        .package(url: "https://github.com/facebook/zstd", exact: "1.6.0"),
     ],
     targets: [
         // Pure logic — no AppKit/SwiftUI (ADR-006).
