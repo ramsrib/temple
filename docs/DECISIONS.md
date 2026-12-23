@@ -4824,8 +4824,8 @@ looks for one that already runs it, on the machine it is about to start on.
   conversation and files.", or "Temple couldn't check whether this session is already
   running on mac-work." with the reason. Check again looks again (so does
   opening the tab), Open anyway starts it, Close Tab leaves it alone. Where it
-  runs is read from the process's parents: another Temple (or Temple's own
-  tmux server there), an app by name, tmux, ssh.
+  runs is read from the process's parents: another tab of this Temple, another
+  Temple (or Temple's own tmux server there), an app by name, tmux, ssh.
 - **`temple sessions open` refuses** with the same words (reason
   `already_running`), leaves the tab asking, and `--force` opens it. This is
   how the incident would have happened: an agent asked for the open.
@@ -4835,10 +4835,11 @@ looks for one that already runs it, on the machine it is about to start on.
   session. Resume anyway already says the original may be running, so it is
   not asked twice.
 - **Temple's own agents are not a second copy.** On this Mac an agent in an
-  open tab counts by what it is in now, never by its command line; one whose
-  tab was closed is on its way out and doesn't count. On a host, a run Temple
-  ended in the last 15 seconds may still be exiting, so what is found then is
-  looked at twice more, 1.5 s apart.
+  open tab counts by what it is in now, never by its command line, and the
+  question then says "in another tab of this Temple"; one whose tab was closed
+  is on its way out and doesn't count. On a host, a run Temple ended in the
+  last 15 seconds may still be exiting, so what is found then is looked at
+  twice more, 1.5 s apart.
 
 **Rejected.** Asking the other Temple: it needs one running there, of a
 version that answers, and says nothing of a terminal. A lock file of Temple's

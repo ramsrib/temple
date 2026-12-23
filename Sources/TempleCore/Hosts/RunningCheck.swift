@@ -2,7 +2,9 @@ import Foundation
 
 /// Where a session is running already, as a person would look for it.
 public enum RunningPlace: Equatable, Sendable {
-    /// A Temple other than the one asking.
+    /// Another tab of the Temple asking, whose agent went into the session.
+    case ownTab
+    /// A Temple: on this Mac, another than the one asking.
     case temple
     /// An app by its name ("Ghostty", "Visual Studio Code").
     case app(String)
@@ -88,7 +90,7 @@ public struct RunningFacts: Equatable, Sendable {
                     runs = started && !elsewhere.contains(entry.pid)
                 }
             }
-            if runs { return .running(Self.place(line)) }
+            if runs { return .running(inOwnTab ? .ownTab : Self.place(line)) }
         }
         if let reason = unread.first { return .unknown(reason: reason) }
         return .notSeen

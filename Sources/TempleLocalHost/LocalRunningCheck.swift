@@ -2,9 +2,10 @@ import Darwin
 import Foundation
 import TempleCore
 
-/// Whether a session is already running on this Mac (ADR-069): in another
-/// Temple, a terminal, another app. Read from the kernel and Claude Code's
-/// own process files, in a few milliseconds, just before a resume starts.
+/// Whether a session is already running on this Mac (ADR-069): in
+/// another tab, another Temple, a terminal, another app. Read from the kernel
+/// and Claude Code's own process files, in a few milliseconds, just before a
+/// resume starts.
 public enum LocalRunningCheck {
     public struct Roots: Sendable {
         /// Claude Code's folder, the one with `projects` and `sessions`.

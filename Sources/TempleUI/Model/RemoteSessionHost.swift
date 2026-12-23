@@ -495,6 +495,7 @@ public enum RemoteCopy {
     public static func alreadyRunning(_ place: RunningPlace, host: HostID) -> String {
         let on = host.isLocal ? "this Mac" : displayHost(host.rawValue)
         let place = switch place {
+        case .ownTab: "in another tab of this Temple"
         case .temple: host.isLocal ? "in another Temple on \(on)" : "in Temple on \(on)"
         case .app(let name): "in \(name) on \(on)"
         case .tmux: "in tmux on \(on)"

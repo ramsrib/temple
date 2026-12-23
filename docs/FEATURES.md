@@ -718,12 +718,14 @@ it. What follows appears for an enabled host only.
   row's menu, or a tab you close), going away when none is left.
 - **A session that is already running.** Before Temple resumes a session, on
   this Mac or a host, it looks whether one of that machine's processes is
-  already in it: another Temple's tab, a terminal, another app. If so the tab
-  says where, and nothing starts: "This session is already running in Temple
-  on <host>. Opening it in this tab too starts a second agent on the same
-  conversation and files." **Check again** looks again, **Open anyway** opens
-  it, **Close Tab** leaves it alone. If Temple couldn't look (the host didn't
-  answer, or can't list its processes) it says so, with the reason, and asks
+  already in it: another tab, another Temple, a terminal, another app. If so
+  the tab says where, and nothing starts: "This session is already running in
+  Temple on <host>. Opening it in this tab too starts a second agent on the
+  same conversation and files." On this Mac it can also be running "in another
+  tab of this Temple", when the agent there went into it with `/resume`.
+  **Check again** looks again, **Open anyway** opens it, **Close Tab** leaves
+  it alone. If Temple couldn't look (the host didn't answer, or can't list its
+  processes) it says so, with the reason, and asks
   the same. `temple sessions open` refuses with the same words; `--force`
   opens it. A host that asks for a password on every connection can't be
   looked at before its tab connects, so the first resume there asks

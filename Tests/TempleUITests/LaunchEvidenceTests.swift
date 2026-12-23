@@ -71,6 +71,27 @@ final class LaunchEvidenceTests: XCTestCase {
                        + "A tab for it is open in Temple, where you can choose; --force opens it anyway.")
     }
 
+    /// A tab's Claude went into this session with `/resume`, and then the
+    /// session is opened: it runs in this Temple, not in another one.
+    func testASessionRunningInThisTemplesOtherTabIsSaidToBeThere() throws {
+        let id = "a9ae6380-1111-4222-8333-444455556666"
+        let facts = RunningFacts(table: [
+            ProcessEntry(pid: 10, parent: 1, arguments: ["/Applications/Temple.app/Contents/MacOS/Temple"]),
+            ProcessEntry(pid: 20, parent: 10, arguments: ["claude"]),
+        ], claimed: [20: .some(id)])
+        let (model, factory) = model(ScriptedLauncher(reports: false))
+        model.runningHere = { agent, id, _ in facts.check(agent: agent, sessionID: id, own: .init(app: 10, tabs: [20])) }
+        model.openSession(Fixture.session(id, project: "/p"))
+        let check = try XCTUnwrap(model.activeTab?.alreadyRunning?.check)
+        XCTAssertTrue(factory.created.isEmpty)
+        guard case .running(let place) = check else { return XCTFail("\(check)") }
+        let said = "This session is already running in another tab of this Temple. "
+            + "Opening it in this tab too starts a second agent on the same conversation and files."
+        XCTAssertEqual(RemoteCopy.alreadyRunning(place, host: .local), said)
+        XCTAssertEqual(RemoteCopy.alreadyRunningCLIRefusal(check, host: .local),
+                       said + " A tab for it is open in Temple, where you can choose; --force opens it anyway.")
+    }
+
     func testAHostThatCannotReportRecordsNothingEvenAfterASuccessfulStart() throws {
         let launcher = ScriptedLauncher(reports: false)
         let (model, factory) = model(launcher)

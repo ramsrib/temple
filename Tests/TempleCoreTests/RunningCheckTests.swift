@@ -101,7 +101,7 @@ final class RunningCheckTests: XCTestCase {
         // A tab that started on this session and has left it.
         XCTAssertEqual(check(.claude, [app, entry(20, 10, "claude --resume \(id)")], own: own), .notSeen)
         // A tab whose agent went into it (`/resume` typed there).
-        XCTAssertEqual(check(.claude, [app, entry(20, 10, "claude")], claimed: [20: .some(id)], own: own), .running(.temple))
+        XCTAssertEqual(check(.claude, [app, entry(20, 10, "claude")], claimed: [20: .some(id)], own: own), .running(.ownTab))
     }
 
     // MARK: Read from this Mac
