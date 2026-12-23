@@ -102,6 +102,8 @@ final class FakeTerminalSurface: TerminalSurface {
     /// Input other than a plain Return (keypad Enter, a key, a paste, IME
     /// text, a drop): what the real view reports for it.
     func simulateInput() { delegate?.surfaceDidReceiveInput(self) }
+    /// ⌃Z, as the real view reports it.
+    func simulateSuspendKey() { delegate?.surfaceDidReceiveInput(self); delegate?.surfaceDidReceiveSuspendKey(self) }
     /// A click: input only when the program captures the mouse, as the
     /// real view reports it.
     func simulateClick(captured: Bool) { if captured { delegate?.surfaceDidReceiveInput(self) } }

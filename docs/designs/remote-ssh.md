@@ -534,6 +534,8 @@ create)
     set -g detach-on-destroy on \; set -g destroy-unattached off \; \
     set -g mode-keys emacs \; \
     bind -T copy-mode Any if -F '#{!=:#{mouse_pane},}' '' 'send-keys -X cancel' \; \
+    bind -n C-z if -F '#{==:#{@temple_suspend},#{client_activity}}' 'send-keys C-z' \
+      'send-keys C-z ; set -pF @temple_suspend "#{client_activity}" ; run-shell -b "<resume script>"' \; \
     new-session -s "$s" -c "$HOME" -e PATH="$PATH" "$pane" \
     2>"$mdir/$m.err"
   st=$?
@@ -685,6 +687,15 @@ natural:
   moved the cursor instead.
   Not explained anywhere in the app: the Shortcuts card lists shortcuts
   only, no notes (owner, 2026-12-13).
+- `bind -n C-z …` (and `C-S-z`, `C-S-Z`, which tmux before 3.5 drops, since it
+  can type the key's name instead): the key still goes to the agent,
+  and an agent that suspends itself on it is continued (ADR-064), since the
+  pane has no shell to type `fg` in. For three seconds, whenever the pane's
+  terminal is in line mode with the agent in its foreground group, the script
+  sends that group SIGCONT. At most one script a second starts, however long
+  the key is held. It ends in success, or tmux would show its status over the
+  agent. A running server takes the binding with the next session created on
+  it.
 - Drag-select is tmux's: the release copies to tmux's buffer and, with
   `set-clipboard on` and libghostty's `clipboard-write = allow` for remote
   tabs, to the Mac clipboard through OSC 52. ⇧-drag selects in Temple's own

@@ -1328,6 +1328,14 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     /// when the process table couldn't be read.
     var runningCommandsHere: (Int32) -> [String]? = { LocalHostLauncher.runningCommands(under: $0) }
 
+    /// Continues an agent here that suspended itself; true when it had
+    /// (tests stand in for it).
+    var resumeSuspendedHere: (Int32) -> Bool = { LocalHostLauncher.resumeSuspended($0) }
+    var suspendCheckInterval: TimeInterval = 0.1
+    /// The agents being watched after a ⌃Z, by pid, and the looks each has
+    /// left: one watch each, and every press starts its count again.
+    private var suspendLooksLeft: [Int32: Int] = [:]
+
     /// A tab whose agent runs now, with a session id: it can stop and
     /// resume the same session in place, under a fresh environment (a new
     /// login token, for one). A tab still learning its id cannot.
@@ -2044,6 +2052,35 @@ extension OpenSessionsModel: TerminalSurfaceDelegate {
         guard let tab = tab(for: surface) else { return }
         inputSinceSpawn.insert(tab.id)
         unsettledReattach.remove(tab.id)
+    }
+
+    /// ⌃Z: an agent that suspends itself is brought back, since a tab has no
+    /// shell to type `fg` in (ADR-064). Looked at for a moment, not once: the
+    /// agent takes some time to let go of the terminal, and a signal sent
+    /// before it waits for one is lost. A tab on a host has no pid here; its
+    /// tmux does the same (`TmuxChain`).
+    public func surfaceDidReceiveSuspendKey(_ surface: TerminalSurface) {
+        guard let tab = tab(for: surface), tab.host.isLocal, let pid = tab.agentPID else { return }
+        let watched = suspendLooksLeft[pid] != nil
+        suspendLooksLeft[pid] = 20
+        guard !watched else { return }
+        Task { @MainActor [weak self, weak tab] in
+            defer { self?.suspendLooksLeft[pid] = nil }
+            var signalled = false
+            while let interval = self?.suspendCheckInterval {
+                try? await Task.sleep(for: .seconds(interval))
+                // The pid is the agent's only while this launch lives, and an
+                // agent on its way out is left to go.
+                guard let self, let tab, tab.agentPID == pid, tab.hasLiveProcess, !self.isQuitting,
+                      !self.closingTabIDs.contains(tab.id), !self.restartingTabIDs.contains(tab.id),
+                      let left = self.suspendLooksLeft[pid], left > 0 else { return }
+                self.suspendLooksLeft[pid] = left - 1
+                if self.resumeSuspendedHere(pid), !signalled {
+                    signalled = true
+                    TempleUILog.launch.notice("agent suspended itself; sent SIGCONT (pid \(pid, privacy: .public))")
+                }
+            }
+        }
     }
 
     /// Adopt a new local Codex tab's id from the rollout begun around `startedAt`.

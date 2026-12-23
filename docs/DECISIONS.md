@@ -4523,3 +4523,44 @@ microphone is declared; the camera and the rest of Ghostty's list wait for a
 use. A session on a host is not covered, since ssh carries no audio. A
 recorder that detaches from the tab may be judged by macOS as its own app
 rather than Temple; ordinary foreground sessions are not.
+
+## ADR-064 — ⌃Z brings the agent back, since a tab has no shell
+
+**Date:** 2026-12-23 · **Status:** Accepted
+
+**Context.** Pressing ⌃Z in a Claude Code tab left "Claude Code is suspended.
+Run `fg` to bring it back" and a terminal that only echoed what was typed. A
+tab runs the agent directly, so nothing there understands `fg`; closing the
+tab was the only way out. Measured with Claude Code 2.1.357, under the chain a
+tab launches (login, the wrapper, `exec`): it puts the terminal back in line
+mode, sends itself SIGTSTP and draws again on SIGCONT. The stop never happens:
+the system drops SIGTSTP for a process group with no parent in its session to
+continue it, so the agent runs on, waiting. Ignoring SIGTSTP in the wrapper
+changes nothing. Antigravity does the same. Codex 0.179 redraws by itself.
+
+**Decision.** Temple sends the signal `fg` would. The key still goes to the
+agent (ADR-037: Temple takes no ⌃ key), and for two seconds after each press
+(⌃⇧Z too, on which Claude Code also suspends) Temple looks at the agent's
+terminal every 0.1 s; whenever it is in line mode and the agent's process
+group has its foreground, that group gets SIGCONT (`SuspendedAgent`). It looks
+more than once because the agent takes a moment to let go, and a signal that
+arrives before its handler is lost. An agent being closed or restarted is left
+alone. On a host the launch chain binds the key in Temple's own tmux server to
+the same check, so nothing depends on the connection; tmux before 3.5 cannot
+pass ⌃⇧Z on reliably, so there it is dropped.
+
+**Rejected.** Swallowing ⌃Z breaks ADR-037 and takes the key from whatever
+else runs in the tab. Running the agent under an interactive shell would make
+`fg` work, but puts a shell between Temple and the agent's pid, exit status
+and folder (ADR-029, ADR-043), and leaves people at a prompt Temple doesn't
+otherwise have. Signalling only the agent's pid would spare a program it is
+running, but leaves the tab stuck when the command is a script that runs the
+agent.
+
+**Costs.** ⌃Z cannot be used to suspend an agent. The screen flickers once as
+it redraws. An editor the agent opened, itself running a line-mode command,
+may redraw early if ⌃Z is pressed then. Someone who moves an agent's suspend to another key gets the old
+behaviour there. A tmux server already running on a host has the binding only
+once another session is created on it. The host half was measured on tmux
+3.2a, 3.6 and 3.8, with and without the binding
+(`testAnAgentSuspendedByControlZComesBackOnEachHost`).

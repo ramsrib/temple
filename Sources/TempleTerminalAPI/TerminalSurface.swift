@@ -193,6 +193,11 @@ public protocol TerminalSurfaceDelegate: AnyObject {
     /// activity. Default no-op.
     func surfaceDidReceiveInput(_ surface: TerminalSurface)
 
+    /// ⌃Z was pressed. The key goes to the program as always; a program that
+    /// suspends itself on it has no shell here to resume it (ADR-064).
+    /// Default no-op.
+    func surfaceDidReceiveSuspendKey(_ surface: TerminalSurface)
+
     /// Files from this Mac handed to the terminal: dropped on it, or pasted
     /// with ⌘V (a copied file, or an image with no text, such as a
     /// screenshot taken to the clipboard). Answers the paths to type, in
@@ -221,6 +226,7 @@ public extension TerminalSurfaceDelegate {
     func surfaceDidSubmitInput(_ surface: TerminalSurface) {}
     func surface(_ surface: TerminalSurface, didUpdateStandInTitle title: String) {}
     func surfaceDidReceiveInput(_ surface: TerminalSurface) {}
+    func surfaceDidReceiveSuspendKey(_ surface: TerminalSurface) {}
     func surface(_ surface: TerminalSurface, pathsToType files: [URL]) async -> [String]? { files.map(\.path) }
     func surface(_ surface: TerminalSurface, couldNotSaveImage error: String) {}
     func surface(_ surface: TerminalSurface, didStartSearch needle: String?) {}

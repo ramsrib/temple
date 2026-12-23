@@ -29,6 +29,8 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
     /// dropped text). Reported even before a surface exists: over-reporting
     /// only costs an early close its shortcut.
     var onInput: (() -> Void)?
+    /// ⌃Z was pressed; the key still goes to the program (ADR-064).
+    var onSuspendKey: (() -> Void)?
     /// Files from this Mac to hand to the program (a drop, a ⌘V of a file
     /// or an image): the paths to type, or nil to type nothing. Unset, their
     /// paths here.
@@ -531,8 +533,16 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
 
     // MARK: Keyboard
 
+    /// ⌃Z, by the control character it types, or by the letter where the
+    /// event carries that instead. With ⇧ too: Claude Code suspends on both.
+    static func isSuspendKey(_ event: NSEvent) -> Bool {
+        event.modifierFlags.intersection([.command, .control, .option]) == .control
+            && (event.characters == "\u{1a}" || event.charactersIgnoringModifiers?.lowercased() == "z")
+    }
+
     public override func keyDown(with event: NSEvent) {
         onInput?()
+        if Self.isSuspendKey(event) { onSuspendKey?() }
         guard let surface else { super.keyDown(with: event); return }
 
         // Item E: a plain Return (keyCode 36, no modifiers) is a submit — the

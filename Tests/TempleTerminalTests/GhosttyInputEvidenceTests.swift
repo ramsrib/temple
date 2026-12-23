@@ -13,13 +13,14 @@ import TempleTerminalAPI
 @MainActor
 final class GhosttyInputEvidenceTests: XCTestCase {
     private final class Recorder: TerminalSurfaceDelegate {
-        var inputs = 0, submits = 0
+        var inputs = 0, submits = 0, suspends = 0
         func surface(_ surface: TerminalSurface, didChangeState state: TerminalProcessState) {}
         func surface(_ surface: TerminalSurface, didUpdateTitle title: String) {}
         func surfaceDidRing(_ surface: TerminalSurface) {}
         func surface(_ surface: TerminalSurface, didPostNotification title: String, body: String) {}
         func surfaceDidSubmitInput(_ surface: TerminalSurface) { submits += 1 }
         func surfaceDidReceiveInput(_ surface: TerminalSurface) { inputs += 1 }
+        func surfaceDidReceiveSuspendKey(_ surface: TerminalSurface) { suspends += 1 }
     }
 
     private func key(_ code: UInt16, _ characters: String, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
@@ -43,6 +44,26 @@ final class GhosttyInputEvidenceTests: XCTestCase {
         XCTAssertEqual(recorder.inputs, 5)
         view.keyDown(with: key(36, "\r"))                     // a plain Return is input too
         XCTAssertEqual(recorder.inputs, 6)
+    }
+
+    /// ⌃Z is reported (ADR-064) and nothing near it is: ⌘Z, a plain z,
+    /// ⌃⌥Z, another ⌃ letter. ⌃⇧Z is: Claude Code suspends on it. A layout whose key is not "z" still types the
+    /// control character.
+    func testOnlyControlZIsTheSuspendKey() {
+        let surface = GhosttyTerminalSurface(app: GhosttyApp.shared, appearance: .default)
+        let recorder = Recorder()
+        surface.delegate = recorder
+        let view = try! XCTUnwrap(surface.view as? GhosttySurfaceView)
+        view.keyDown(with: key(6, "z"))
+        view.keyDown(with: key(6, "z", .command))
+        view.keyDown(with: key(6, "z", [.control, .option]))
+        view.keyDown(with: key(7, "x", .control))
+        XCTAssertEqual(recorder.suspends, 0)
+        view.keyDown(with: key(6, "z", .control))
+        view.keyDown(with: key(6, "\u{1a}", .control))
+        view.keyDown(with: key(6, "Z", [.control, .shift]))
+        XCTAssertEqual(recorder.suspends, 3)
+        XCTAssertEqual(recorder.inputs, 7, "⌃Z is input like any key")
     }
 
     private func mouse(_ type: NSEvent.EventType) -> NSEvent {

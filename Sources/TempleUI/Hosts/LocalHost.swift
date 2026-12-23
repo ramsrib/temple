@@ -23,6 +23,12 @@ extension LocalHostLauncher {
         ProcessTree.descendants(of: pid).map { BackgroundCommands.under(pid, in: $0) }
     }
 
+    /// Continues an agent on this Mac that suspended itself (⌃Z); true when
+    /// it was found suspended (ADR-064).
+    public nonisolated static func resumeSuspended(_ pid: Int32) -> Bool {
+        SuspendedAgent.resume(pid)
+    }
+
     /// This Mac's folder evidence, the one implementation the local session
     /// source also uses (`LocalFolderEvidence`): `.missing` only for a folder
     /// provably gone on a mounted volume; an unplugged drive, a leftover

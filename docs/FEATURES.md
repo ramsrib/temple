@@ -459,6 +459,11 @@ Settings tab is the one agent-less exception.
   exception: they all keep running ([Sessions on a host](#sessions-on-a-host)).
 - `Ctrl+D` passes through unchanged. If the agent exits on EOF, Temple handles it
   as an ordinary process exit.
+- `Ctrl+Z` passes through too. Claude Code and Antigravity suspend themselves on
+  it and wait for a shell's `fg`, which a tab doesn't have, so Temple brings them
+  straight back: the agent redraws and the session goes on. The same holds in a
+  tab on a host, from the first session started there with this version. (Codex
+  redraws by itself.)
 
 New sessions are empty agent sessions, ready for terminal input. Temple can
 start one from the launcher, a project-header `+` menu, the tab-bar `+` menu, or

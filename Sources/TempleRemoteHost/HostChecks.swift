@@ -129,7 +129,40 @@ public enum TmuxChain {
         // `mouse_pane` is set only for a mouse event (3.2 has it). Measured
         // on tmux 3.4 and 3.8, 2026-11-28.
         ("copy-mode Any", "bind -T copy-mode Any if -F '#{!=:#{mouse_pane},}' '' 'send-keys -X cancel'"),
+        // ⌃Z goes to the agent, and an agent that suspends itself on it
+        // (Claude, Antigravity) is continued: the pane has no shell to type
+        // `fg` in (ADR-064). Claude does so with ⇧ too, which tmux takes for
+        // another key, by either case of the letter as the terminal sends it.
+        ("resume after C-z", resumeBinding("C-z", forward: "send-keys C-z")),
+        ("resume after C-S-z", resumeBinding("C-S-z", forward: forwardShifted("C-S-z"))),
+        ("resume after C-S-Z", resumeBinding("C-S-Z", forward: forwardShifted("C-S-Z"))),
     ]
+
+    /// The key, then a watch on the pane. One watch a second at most, however
+    /// long the key is held (`client_activity` is the key's own second): each
+    /// lasts three, so every press is watched for two.
+    static func resumeBinding(_ key: String, forward: String) -> String {
+        "bind -n \(key) if -F '#{==:#{@temple_suspend},#{client_activity}}' '\(forward)' "
+            + "'\(forward) ; set -pF @temple_suspend \"#{client_activity}\" ; run-shell -b \"\(resumeScript)\"'"
+    }
+
+    /// Before 3.5 a shifted ⌃ key a pane can't be sent is typed as its name
+    /// ("C-S-Z", measured on 3.2a); unbound, it reached the pane as nothing,
+    /// or as a sequence Claude ignores. So there it is not sent.
+    static func forwardShifted(_ key: String) -> String {
+        "if -F \"#{m/r:^3[.][2-4],#{version}}\" \"\" \"send-keys \(key)\""
+    }
+
+    /// While the pane's terminal is in line mode, the agent's group gets
+    /// SIGCONT, as `SuspendedAgent` sends it on this Mac, unless `ps` says
+    /// the agent is not in the foreground group (no `+`). BusyBox's `ps`
+    /// can't say, and that must not leave the agent stuck. No quotes, `$` or `%`: it sits
+    /// inside tmux's double quotes inside sh's single ones, and `run-shell`
+    /// expands formats in it. It must end in success, or tmux shows its
+    /// status over the agent.
+    static let resumeScript = "for i in \((1...30).map(String.init).joined(separator: " ")); do sleep 0.1; "
+        + "if stty -a < #{pane_tty} | grep -q -e ^icanon -e [^-]icanon && ! ps -o stat= -p #{pane_pid} | grep -q -v [+]; "
+        + "then kill -CONT -#{pane_pid}; fi; done 2>/dev/null; true"
 
     /// The outer title tmux sets: the pane's title, empty while it is still
     /// tmux's default, the host's name (`host` or `host_short`). Measured on

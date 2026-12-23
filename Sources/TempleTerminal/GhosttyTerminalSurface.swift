@@ -59,6 +59,10 @@ public final class GhosttyTerminalSurface: TerminalSurface {
             guard let self else { return }
             self.delegate?.surfaceDidReceiveInput(self)
         }
+        ghosttyView.onSuspendKey = { [weak self] in
+            guard let self else { return }
+            self.delegate?.surfaceDidReceiveSuspendKey(self)
+        }
         ghosttyView.onFiles = { [weak self] files in
             guard let self else { return nil }
             guard let delegate = self.delegate else { return files.map(\.path) }
