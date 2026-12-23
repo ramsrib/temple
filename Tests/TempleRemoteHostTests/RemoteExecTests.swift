@@ -30,26 +30,27 @@ final class RemoteExecTests: XCTestCase {
     func testADescendantHoldingAStreamDoesNotHoldTheAnswerOrItsDescriptors() async throws {
         let tree = TempTree("descendant")
         let pidFile = tree.path + "/pid"
-        let before = openDescriptors()
+        let answered = RunPipes()
         let started = Date()
-        let output = try await ProcessRunner.run("/bin/sh", ["-c", "sleep 30 >&2 & echo $! > \(pidFile); echo out; exit 5"],
-                                                 deadline: 20)
+        let output = try await answered.follow {
+            try await ProcessRunner.run("/bin/sh", ["-c", "sleep 30 >&2 & echo $! > \(pidFile); echo out; exit 5"], deadline: 20)
+        }
         XCTAssertEqual(output.status, 5)
         XCTAssertEqual(output.stdout, "out\n")
         XCTAssertLessThan(Date().timeIntervalSince(started), 3)
-        try await Task.sleep(for: .milliseconds(200))
-        XCTAssertLessThanOrEqual(openDescriptors(), before, "both read ends closed")
+        await answered.assertClosed(count: 4, "every descriptor closed, a descendant still holding stderr")
         if let pid = Int32(try String(contentsOfFile: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)) {
             kill(pid, SIGKILL)
         }
         // And at a deadline, with the child itself hung.
-        let hung = openDescriptors()
+        let hung = RunPipes()
         do {
-            _ = try await ProcessRunner.run("/bin/sh", ["-c", "sleep 30 >&2 & exec sleep 30"], deadline: 0.3)
+            _ = try await hung.follow {
+                try await ProcessRunner.run("/bin/sh", ["-c", "sleep 30 >&2 & exec sleep 30"], deadline: 0.3)
+            }
             XCTFail("hung")
         } catch RemoteExecError.deadline {}
-        try await Task.sleep(for: .milliseconds(200))
-        XCTAssertLessThanOrEqual(openDescriptors(), hung, "torn down at the deadline too")
+        await hung.assertClosed(count: 4, "torn down at the deadline too")
     }
 
     /// The stdin writer is the run's own: a pipe-sized upload to a process
@@ -59,37 +60,32 @@ final class RemoteExecTests: XCTestCase {
     func testAnUploadToAStdinNobodyReadsIsTornDownWithTheRun() async throws {
         let tree = TempTree("stdin-holder")
         let pidFile = tree.path + "/pid"
-        let before = openDescriptors()
+        let answered = RunPipes()
         let payload = Data(repeating: 0x78, count: 4 << 20)
         let started = Date()
         // The shell exits at once; its child keeps stdin (and the output
         // streams) open and never reads.
-        let output = try await ProcessRunner.run("/bin/sh", ["-c", "sleep 30 & echo $! > \(pidFile); exit 0"],
-                                                 input: payload, deadline: 10)
+        let output = try await answered.follow {
+            try await ProcessRunner.run("/bin/sh", ["-c", "sleep 30 & echo $! > \(pidFile); exit 0"], input: payload, deadline: 10)
+        }
         XCTAssertEqual(output.status, 0)
         XCTAssertLessThan(Date().timeIntervalSince(started), 3, "answered after the drain grace, not the deadline")
-        try await Task.sleep(for: .milliseconds(200))
-        // At most as many: a leak only adds, and in a full run an earlier
-        // test's leftover work may close one of its own meanwhile (as 71e1c60).
-        XCTAssertLessThanOrEqual(openDescriptors(), before, "the writer's descriptor closed with the readers")
+        await answered.assertClosed(count: 6, "the writer's descriptor closed with the readers")
         if let pid = Int32(try String(contentsOfFile: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)) {
             kill(pid, SIGKILL)
         }
         // And at a deadline, with the reader alive and not reading.
-        let hung = openDescriptors()
+        let hung = RunPipes()
         do {
-            _ = try await ProcessRunner.run("/bin/sh", ["-c", "exec sleep 30"], input: payload, deadline: 0.3)
+            _ = try await hung.follow {
+                try await ProcessRunner.run("/bin/sh", ["-c", "exec sleep 30"], input: payload, deadline: 0.3)
+            }
             XCTFail("hung")
         } catch RemoteExecError.deadline {}
-        try await Task.sleep(for: .milliseconds(200))
-        XCTAssertLessThanOrEqual(openDescriptors(), hung, "torn down at the deadline too")
+        await hung.assertClosed(count: 6, "torn down at the deadline too")
         // A reader that does read gets every byte.
         let read = try await ProcessRunner.run("/bin/sh", ["-c", "wc -c | tr -d ' '"], input: payload, deadline: 10)
         XCTAssertEqual(read.stdout.trimmingCharacters(in: .whitespacesAndNewlines), String(payload.count))
-    }
-
-    private func openDescriptors() -> Int {
-        (try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count) ?? -1
     }
 
     func testCancellationKillsTheProcess() async throws {
@@ -110,35 +106,31 @@ final class RemoteExecTests: XCTestCase {
     /// CancellationError, starts no process, and leaves no descriptor open,
     /// readers registered after the answer included.
     func testCancellationDuringSetupLeavesNothingBehind() async throws {
-        defer { ProcessRunner.setupHook = nil }
-        for stage in [ProcessRunner.SetupStage.pipesCreated, .readersAttached] {
-            let before = openDescriptors()
-            let launches = RemoteProcessCounter.launches
-            // The hook runs inside the run's own task, so cancelling the
-            // current task lands exactly at this stage.
-            ProcessRunner.setupHook = { reached in
-                guard reached == stage else { return }
-                withUnsafeCurrentTask { $0?.cancel() }
+        for readersAttached in [false, true] {
+            let stage = readersAttached ? "readers attached" : "pipes created"
+            let pipes = RunPipes { reached in
+                switch reached {
+                // The hook runs inside the run's own task, so cancelling the
+                // current task lands exactly at this stage.
+                case .pipesCreated: if !readersAttached { withUnsafeCurrentTask { $0?.cancel() } }
+                case .readersAttached: if readersAttached { withUnsafeCurrentTask { $0?.cancel() } }
+                case .launching: XCTFail("\(stage): a process was started")
+                }
             }
-            let task = Task { try await ProcessRunner.run("/bin/sleep", ["30"], deadline: 60) }
+            let task = Task { try await pipes.follow { try await ProcessRunner.run("/bin/sleep", ["30"], deadline: 60) } }
             do { _ = try await task.value; XCTFail("cancelled at \(stage)") } catch is CancellationError {}
-            XCTAssertEqual(RemoteProcessCounter.launches, launches, "\(stage): nothing started")
-            try await Task.sleep(for: .milliseconds(200))
-            // At most as many: a leak only adds, and in a full run an
-            // earlier test's leftover work may close one of its own meanwhile.
-            XCTAssertLessThanOrEqual(openDescriptors(), before, "\(stage): every descriptor closed")
+            await pipes.assertClosed(count: 4, "\(stage): every descriptor closed")
         }
     }
 
     /// Cancelled before it starts: nothing is started at all.
     func testACancelledRunStartsNothing() async throws {
-        let launches = RemoteProcessCounter.launches
+        let pipes = RunPipes { if case .launching = $0 { XCTFail("a process was started") } }
         let task = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            return try await ProcessRunner.run("/bin/sleep", ["30"], deadline: 60)
+            return try await pipes.follow { try await ProcessRunner.run("/bin/sleep", ["30"], deadline: 60) }
         }
         do { _ = try await task.value; XCTFail("cancelled") } catch is CancellationError {}
-        XCTAssertEqual(RemoteProcessCounter.launches, launches)
     }
 
     func testALaunchFailureSaysWhy() async {
@@ -193,6 +185,66 @@ final class RemoteExecTests: XCTestCase {
         let output = try await exec.run(script: #"echo "$PATH|$1""#, args: ["x y"], deadline: 5)
         XCTAssertEqual(output.stdout, "/custom/bin:/usr/bin:/bin|x y\n")
         XCTAssertEqual(output.status, 0)
+    }
+}
+
+/// One run's own pipes, followed by what they are rather than by how many
+/// descriptors the test process has open: the rest of a full run opens and
+/// closes its own meanwhile, and a closed number is soon another file's.
+///
+/// While the run has its descriptors open, each is duplicated here. The
+/// duplicate keeps that end of the pipe alive, so the kernel's identity for
+/// it can't pass to a new pipe, and any other descriptor of this process
+/// with that identity is the run's, still open.
+final class RunPipes: @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: [Int32] = []
+    private let onStage: @Sendable (ProcessRunner.SetupStage) -> Void
+
+    init(onStage: @escaping @Sendable (ProcessRunner.SetupStage) -> Void = { _ in }) { self.onStage = onStage }
+    deinit { held.forEach { close($0) } }
+
+    func follow<T: Sendable>(_ run: @Sendable () async throws -> T) async rethrows -> T {
+        try await ProcessRunner.$setupHook.withValue({ [self] stage in
+            if case .pipesCreated(let descriptors) = stage {
+                let copies = descriptors.map { fcntl($0, F_DUPFD_CLOEXEC, 0) }
+                lock.withLock { held += copies }
+            }
+            onStage(stage)
+        }, operation: run)
+    }
+
+    /// Waits for the run's `count` descriptors to be closed: each is closed
+    /// on the run's own queue, a moment after the answer. One that is never
+    /// closed fails here.
+    func assertClosed(count: Int, _ message: String, file: StaticString = #filePath, line: UInt = #line) async {
+        let copies = lock.withLock { held }
+        XCTAssertEqual(copies.count, count, "the run's descriptors", file: file, line: line)
+        let ends = Set(copies.compactMap(Self.pipeEnd))
+        XCTAssertEqual(ends.count, count, "each a pipe's end of its own", file: file, line: line)
+        let deadline = Date().addingTimeInterval(10)
+        while true {
+            let open = Self.descriptors().filter { !copies.contains($0) && Self.pipeEnd($0).map(ends.contains) == true }
+            if open.isEmpty { return }
+            guard Date() < deadline else {
+                XCTFail("\(message): \(open.count) still open", file: file, line: line)
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    /// The kernel's identity for the pipe end behind a descriptor; nil when
+    /// it is not a pipe (or is closed).
+    private static func pipeEnd(_ descriptor: Int32) -> UInt64? {
+        var info = pipe_fdinfo()
+        let size = Int32(MemoryLayout<pipe_fdinfo>.size)
+        guard proc_pidfdinfo(getpid(), descriptor, PROC_PIDFDPIPEINFO, &info, size) == size else { return nil }
+        return info.pipeinfo.pipe_handle
+    }
+
+    private static func descriptors() -> [Int32] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd")) ?? []).compactMap { Int32($0) }
     }
 }
 

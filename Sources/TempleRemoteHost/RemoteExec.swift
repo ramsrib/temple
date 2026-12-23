@@ -194,10 +194,14 @@ public enum ProcessRunner {
     /// How long the streams may stay open after the process has exited.
     static let drainGrace: TimeInterval = 0.5
 
-    /// Points in a run's setup, for tests that cancel at exactly one.
-    enum SetupStage: Sendable { case pipesCreated, readersAttached }
-    /// Called at each setup stage; tests only.
-    nonisolated(unsafe) static var setupHook: (@Sendable (SetupStage) -> Void)?
+    /// Points in a run's setup, for tests that cancel at exactly one or
+    /// follow the run's own pipes. `pipesCreated` names every descriptor the
+    /// run has opened, all of them open; `launching` comes right before the
+    /// process starts.
+    enum SetupStage: Sendable { case pipesCreated([Int32]), readersAttached, launching }
+    /// Called at each setup stage; tests only. Task-local, so a test hears
+    /// its own runs and no other's in the process.
+    @TaskLocal static var setupHook: (@Sendable (SetupStage) -> Void)?
 
     /// `input`: written to the process's stdin by the run's own writer (a
     /// nonblocking write source on the run's queue, owned like the
@@ -250,12 +254,14 @@ public enum ProcessRunner {
                 process.standardOutput = outWrite
                 process.standardError = errWrite
                 process.terminationHandler = { finished in run.terminated(status: finished.terminationStatus) }
-                setupHook?(.pipesCreated)
+                setupHook?(.pipesCreated([out.read, out.write, err.read, err.write]
+                    + (stdin.map { [$0.read.fileDescriptor, $0.write] } ?? [])))
                 run.attach(stdout: out.read, stderr: err.read)
                 setupHook?(.readersAttached)
                 do {
                     // Cancelled before the process existed: start nothing.
                     guard !run.isCancelled else { throw CancellationError() }
+                    setupHook?(.launching)
                     RemoteProcessCounter.increment()
                     try process.run()
                 } catch {
