@@ -266,6 +266,17 @@ final class RemoteEnvironmentTests: XCTestCase {
         XCTAssertEqual(environment.path?.hasPrefix("/custom/bin:"), true, String(describing: environment.path))
     }
 
+    /// A stand-in host's login shell answers with the PATH the test gave,
+    /// so a stub is what runs. `/etc/profile` alone would put this Mac's
+    /// `/etc/paths` and `/etc/paths.d` first, and with Homebrew listed
+    /// there the real tmux answered in place of the stub.
+    func testAStandInHostsLoginShellHasTheTestsPATH() async {
+        let host = RemoteScriptsTests.StandIn()
+        let environment = await RemoteEnvironment.resolve(using: host.exec)
+        XCTAssertNil(environment.problem)
+        XCTAssertEqual(environment.path, host.path)
+    }
+
     func testAShellThatGivesNoPATHIsAProblemNotAGuess() async throws {
         let tree = TempTree("env-none")
         let shell = tree.write("noshell", "#!/bin/sh\necho 'I print nothing useful'\n", executable: true)

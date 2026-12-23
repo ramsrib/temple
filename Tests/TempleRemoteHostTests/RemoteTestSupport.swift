@@ -45,10 +45,18 @@ final class RecordingExec: RemoteExec, @unchecked Sendable {
 }
 
 /// The base environment for a local stand-in host: a temp HOME and a PATH
-/// of the test's choosing.
+/// of the test's choosing. The product asks the login shell for the PATH,
+/// and a login shell reads `/etc/profile` first, which on a Mac puts
+/// `/etc/paths` and `/etc/paths.d` (Homebrew's, on some) ahead of the
+/// PATH it was given. So the temp HOME has a `.profile` that sets the
+/// test's PATH again, unless the test wrote its own.
 func hostEnvironment(home: String, path: String, extra: [String: String] = [:]) -> [String: String] {
     var environment = ["HOME": home, "PATH": path, "TMPDIR": home + "/tmp", "SHELL": "/bin/sh", "LANG": "C"]
     try? FileManager.default.createDirectory(atPath: home + "/tmp", withIntermediateDirectories: true)
+    let profile = home + "/.profile"
+    if !FileManager.default.fileExists(atPath: profile) {
+        try! "PATH=\(RemoteQuoting.quote(path)); export PATH\n".write(toFile: profile, atomically: true, encoding: .utf8)
+    }
     environment.merge(extra) { $1 }
     return environment
 }
