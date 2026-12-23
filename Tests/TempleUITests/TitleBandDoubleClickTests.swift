@@ -111,8 +111,11 @@ final class TitleBandDoubleClickTests: XCTestCase {
         window.contentViewController = controller
         window.setContentSize(NSSize(width: 1328, height: 785))
         // On screen for AppKit's title-bar handling, invisible to whoever is
-        // at the machine.
+        // at the machine, and out of the way of their clicks: the window
+        // server hands a click to a window at alpha 0 as to any other, and
+        // one of theirs, delivered between the test's two, ends the gesture.
         window.alphaValue = 0
+        window.ignoresMouseEvents = true
         window.orderFront(nil)
         pump(1.0)
     }
@@ -157,7 +160,12 @@ final class TitleBandDoubleClickTests: XCTestCase {
 
     /// Down/up twice at one point, through the application as real input
     /// is, each up queued before its down so a tracking loop finds it.
+    /// The queue is emptied of mouse events first: a real click on a window
+    /// an earlier test class left waits there, and would be delivered
+    /// between the two clicks, ending the gesture.
     private func doubleClick(at point: NSPoint, clicks: Int = 2) {
+        let mouse: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseUp, .leftMouseDragged]
+        while NSApp.nextEvent(matching: mouse, until: .distantPast, inMode: .default, dequeue: true) != nil {}
         let start = ProcessInfo.processInfo.systemUptime
         for count in 1...clicks {
             let time = start + Double(count) * 0.05
@@ -201,6 +209,7 @@ final class TitleBandDoubleClickTests: XCTestCase {
                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
         extra.isReleasedWhenClosed = false
         extra.alphaValue = 0
+        extra.ignoresMouseEvents = true
         extraWindows.append(extra)
         return extra
     }
