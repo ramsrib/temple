@@ -539,7 +539,8 @@ public enum CodexUsageReader {
         else { return nil }
 
         var files: [(url: URL, mtime: Date)] = []
-        for case let url as URL in enumerator where url.pathExtension == "jsonl" {
+        for case let url as URL in enumerator
+        where url.pathExtension == "jsonl" || CodexFormat.isCompressed(path: url.path) {
             let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
                 .contentModificationDate ?? .distantPast
             files.append((url, mtime))
@@ -547,12 +548,19 @@ public enum CodexUsageReader {
         files.sort { $0.mtime > $1.mtime }
 
         for (url, mtime) in files.prefix(25) {
-            guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+            guard let text = text(of: url) else { continue }
             if let usage = latestSnapshot(inFileText: text, capturedAt: mtime) {
                 return usage
             }
         }
         return nil
+    }
+
+    /// A rollout's text; nil when it can't be read whole. After a week
+    /// without Codex every rollout is a compressed one.
+    private static func text(of url: URL) -> String? {
+        guard CodexFormat.isCompressed(path: url.path) else { return try? String(contentsOf: url, encoding: .utf8) }
+        return (try? ZstdFile.contents(of: url)).flatMap { String(data: $0, encoding: .utf8) }
     }
 
     /// The LAST rate-limits record in the file (the most recent turn) — pure.

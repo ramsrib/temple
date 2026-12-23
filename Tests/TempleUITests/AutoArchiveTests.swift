@@ -2,6 +2,7 @@ import XCTest
 import AppKit
 import GRDB
 import TempleCore
+import TempleTestSupport
 @testable import TempleUI
 @testable import TempleLocalHost
 
@@ -747,7 +748,9 @@ final class AutoArchiveTests: XCTestCase {
         try queue.close()
     }
 
-    private func liveModel(storeRoot: URL) throws -> (AppModel, TempleDB, SessionEngine) {
+    /// `compressed`: a Codex session idle as long as the rest, whose recorded
+    /// rollout Codex has since compressed.
+    private func liveModel(storeRoot: URL, compressed: String? = nil) throws -> (AppModel, TempleDB, SessionEngine) {
         root = URL(fileURLWithPath: "/private/tmp/temple-autoarchive-\(UUID().uuidString)")
         let folder = root.appendingPathComponent("project")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -759,6 +762,18 @@ final class AutoArchiveTests: XCTestCase {
         // Both agents' stores: a row with no agent recorded needs both proofs.
         let codex = root.appendingPathComponent("codex")
         try FileManager.default.createDirectory(at: codex.appendingPathComponent("sessions"), withIntermediateDirectories: true)
+        if let compressed {
+            let rollout = codex.appendingPathComponent("sessions/rollout-2026-10-01T10-00-00-\(compressed).jsonl")
+            let header = #"{"type":"session_meta","payload":{"id":"\#(compressed)","cwd":"\#(folder.path)","timestamp":"2026-10-01T10:00:00Z"}}"#
+            try ZstdFixture.compress(Data((header + "\n").utf8)).write(to: URL(fileURLWithPath: rollout.path + ".zst"))
+            let queue = try DatabaseQueue(path: path.path)
+            try queue.write { raw in
+                try raw.execute(sql: """
+                    INSERT INTO session_state (id, agent, transcript_path, directory, last_active_at) VALUES (?, 'codex', ?, ?, ?)
+                    """, arguments: [compressed, rollout.path, folder.path, Date().addingTimeInterval(-60 * day)])
+            }
+            try queue.close()
+        }
         let source = LocalSessionSource(stores: [ClaudeSessionStore(root: storeRoot), CodexSessionStore(root: codex)],
                                         debounceInterval: 0.01)
         let engine = SessionEngine(source: source, database: db)
@@ -820,6 +835,25 @@ final class AutoArchiveTests: XCTestCase {
             return XCTFail("restored row not resolved: \(String(describing: app.engineSet.latest?.resolutions["legacy"]))")
         }
         XCTAssertNotNil(try db.sessionState("legacy")?.keptAt)
+        app.engineSet.stop()
+    }
+
+    /// Codex renames a rollout a week after its last write, just when the
+    /// sweep begins to look at its session (ADR-067). The sweep that archives
+    /// the row with no transcript leaves this one, and it still opens.
+    func testASessionWhoseRolloutCodexCompressedIsNotArchived() async throws {
+        let store = URL(fileURLWithPath: "/private/tmp").appendingPathComponent("claude-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: store) }
+        let id = UUID().uuidString.lowercased()
+        let (app, db, _) = try liveModel(storeRoot: store, compressed: id)
+        try await settle { try db.sessionState("legacy")?.archived == true }
+        XCTAssertEqual(try db.sessionState("legacy")?.archiveReason, .transcriptMissing, "the sweep ran, and proved something gone")
+        XCTAssertEqual(try db.sessionState(id)?.archived, false)
+        guard case .loaded(let locator)? = app.engineSet.latest?.resolutions[SessionKey(id: id, host: .local)] else {
+            return XCTFail("not resolved: \(String(describing: app.engineSet.latest?.resolutions[SessionKey(id: id, host: .local)]))")
+        }
+        XCTAssertTrue(locator.path.hasSuffix("\(id).jsonl.zst"))
         app.engineSet.stop()
     }
 

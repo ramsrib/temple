@@ -46,7 +46,7 @@ public enum TranscriptCandidates {
                 if selected != nil {
                     // Codex: the order the CLI would fall back through.
                     let l = lhs.name.selectionKey ?? "", r = rhs.name.selectionKey ?? ""
-                    return l == r ? lhs.path > rhs.path : l > r
+                    return l == r ? format.select([lhs, rhs]) == lhs.path : l > r
                 }
                 return lhs.path < rhs.path
             }

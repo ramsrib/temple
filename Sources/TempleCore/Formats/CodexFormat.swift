@@ -1,7 +1,8 @@
 import Foundation
 
 /// Codex rollouts: `<codex root>/sessions/**/rollout-<stamp>-<thread>[_<rollout>].jsonl`,
-/// titled from the shared `history.jsonl` and `session_index.jsonl`. See
+/// or the same name ending `.jsonl.zst` once Codex has compressed it (a week
+/// after its last write), titled from the shared `history.jsonl` and `session_index.jsonl`. See
 /// SESSION-FORMATS.md.
 public struct CodexFormat: TranscriptFormat {
     public let agent: Agent = .codex
@@ -14,12 +15,31 @@ public struct CodexFormat: TranscriptFormat {
     public static let sessionIndexInput = "session_index.jsonl"
     public init() {}
 
+    private static let plainSuffix = ".jsonl"
+    private static let compressedSuffix = ".jsonl.zst"
+
+    /// Whether a file name is a rollout's, plain or compressed: the one
+    /// spelling of it, for every listing and event on this Mac and on a host.
+    public static func isRollout(fileName name: some StringProtocol) -> Bool {
+        name.hasPrefix("rollout-") && (name.hasSuffix(plainSuffix) || name.hasSuffix(compressedSuffix))
+    }
+
+    /// Whether a rollout's bytes are zstd, to be decoded before anything
+    /// here reads them.
+    public static func isCompressed(path: some StringProtocol) -> Bool { path.hasSuffix(compressedSuffix) }
+
+    /// The path a compressed rollout had before Codex compressed it.
+    public static func plainPath(_ path: String) -> String {
+        isCompressed(path: path) ? String(path.dropLast(compressedSuffix.count - plainSuffix.count)) : path
+    }
+
     /// Mirrors upstream rollout_file_name.rs: timestamp, stable thread ID,
     /// and an optional distinct rollout ID for thread/revert.
     public func name(path: String) -> TranscriptName? {
         let name = TranscriptText.lastComponent(path)
-        guard name.hasPrefix("rollout-"), name.hasSuffix(".jsonl") else { return nil }
-        let core = name.dropFirst(8).dropLast(6)
+        guard Self.isRollout(fileName: name) else { return nil }
+        let suffix = Self.isCompressed(path: name) ? Self.compressedSuffix : Self.plainSuffix
+        let core = name.dropFirst(8).dropLast(suffix.count)
         guard core.count >= 20 else { return nil }
         let stamp = Array(core.prefix(20).utf8)
         guard stamp.count == 20, stamp[4] == 45, stamp[7] == 45, stamp[10] == 84,
@@ -39,17 +59,24 @@ public struct CodexFormat: TranscriptFormat {
                               selectionKey: String(core.prefix(19)) + "-" + rollout.uuidString.lowercased())
     }
 
-    /// The thread's active rollout: the highest selection key, ties broken by
-    /// the path that sorts last — the CLI's own resume pick, so a revert is
-    /// what loads, never the older canonical file it replaced.
+    /// The thread's active rollout: the highest selection key, so a revert is
+    /// what loads, never the older canonical file it replaced. Ties go to a
+    /// plain file over a compressed one (Codex has both for a moment, while
+    /// it compresses a rollout or restores one to write to it), then to the
+    /// path that sorts last: the CLI's own resume pick.
     public func select(_ names: [(path: String, name: TranscriptName)]) -> String? {
         var best: (path: String, key: String)?
         for (path, name) in names {
             guard let key = name.selectionKey else { continue }
-            if let current = best, key < current.key || (key == current.key && path <= current.path) { continue }
+            if let current = best, key < current.key || (key == current.key && !Self.prefers(path, over: current.path)) { continue }
             best = (path, key)
         }
         return best?.path
+    }
+
+    private static func prefers(_ path: String, over other: String) -> Bool {
+        let compressed = isCompressed(path: path)
+        return compressed == isCompressed(path: other) ? path > other : !compressed
     }
 
     public var identityScan: IdentityScan { .firstLine(maxBytes: Self.headerLineBytes) }

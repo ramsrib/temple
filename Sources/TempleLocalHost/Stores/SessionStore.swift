@@ -47,6 +47,8 @@ struct EntryInspector: Sendable {
 /// | any symbolic link: to a file or a directory,      | no         |
 /// |   hidden or not, dangling or not                  |            |
 /// | an error reading an entry's metadata              | no         |
+/// | a file named like a rollout, in no form this      | no         |
+/// |   build knows (Codex; ADR-067)                    |            |
 /// | an error from the enumerator                      | no (the listing fails) |
 ///
 /// Scope: exactly the entries the store's candidate listing walks — every
@@ -81,6 +83,9 @@ struct ListingAudit {
         if values.isHidden != false && !Self.allowedHidden.contains(url.lastPathComponent) { exhaustive = false }
         return values
     }
+
+    /// The store met a file that may be a transcript in a form it can't read.
+    mutating func metUnknownForm() { exhaustive = false }
 }
 
 /// Path-level capabilities required by the live engine. Full-disk catalogs
@@ -237,7 +242,7 @@ extension IncrementalSessionStore {
         guard facts, identity.verdict == .verified else {
             return StoreTranscriptRead(verdict: identity.verdict, summary: nil, bytesRead: identity.bytesRead)
         }
-        let result = StoreIO.facts(at: url, format: format, shared: shared())
+        let result = try StoreIO.facts(at: url, format: format, shared: shared())
         return StoreTranscriptRead(verdict: identity.verdict, summary: result.summary,
                                    bytesRead: identity.bytesRead + result.bytesRead, widerRead: result.widerRead)
     }
@@ -271,8 +276,22 @@ enum SessionPaths {
 
 // MARK: - Shared file/JSON helpers
 
+/// Every size, offset and window here is in transcript bytes: for a rollout
+/// Codex has compressed (`CodexFormat.isCompressed`), the decoded ones. Only
+/// a file's signature is the file's own.
 enum StoreIO {
     static let readWindowBytes = TranscriptBytes.defaultWindow
+
+    /// The head and tail of a compressed rollout, in one pass over all of
+    /// it: one that is cut short or damaged throws, and is never a short
+    /// transcript.
+    static func compressedBytes(_ url: URL, maxBytes: Int) throws -> TranscriptBytes {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let ends = try ZstdFile.ends(handle.fileDescriptor, head: maxBytes, tail: maxBytes)
+        let tail = ends.size > maxBytes ? Data(ends.tail.suffix(ends.size - maxBytes)) : nil
+        return TranscriptBytes(head: ends.head, tail: tail, fileSize: ends.size, window: maxBytes)
+    }
 
     /// Read only the first `maxBytes` of a file — enough for metadata + the
     /// first prompt, without loading multi-MB session logs into memory.
@@ -283,6 +302,7 @@ enum StoreIO {
     static func readHeadData(_ url: URL, maxBytes: Int = readWindowBytes) -> Data? {
         guard let fh = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? fh.close() }
+        if CodexFormat.isCompressed(path: url.path) { return try? ZstdFile.head(fh.fileDescriptor, maxBytes: maxBytes) }
         return (try? fh.read(upToCount: maxBytes)) ?? Data()
     }
 
@@ -293,6 +313,18 @@ enum StoreIO {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var line = Data()
+        if CodexFormat.isCompressed(path: url.path) {
+            var ended = false
+            try ZstdFile.decode(handle.fileDescriptor) { piece in
+                let room = piece.prefix(maxBytes - line.count)
+                let newline = room.firstIndex(of: 0x0a)
+                line.append(contentsOf: room[..<(newline ?? room.endIndex)])
+                ended = newline != nil
+                return !ended && line.count < maxBytes
+            }
+            guard ended || line.count < maxBytes else { throw CocoaError(.fileReadCorruptFile) }
+            return line
+        }
         while line.count < maxBytes {
             let chunk = try handle.read(upToCount: min(4096, maxBytes - line.count)) ?? Data()
             if chunk.isEmpty { return line }
@@ -325,8 +357,10 @@ enum StoreIO {
 
     /// The bytes a format reads: a head and, only for files larger than the
     /// head window, a non-overlapping tail (for files between one and two
-    /// windows, just the remainder). Nil when the file cannot be opened.
+    /// windows, just the remainder). Nil when the file cannot be opened, or
+    /// is a compressed one that cannot be read whole.
     static func transcriptBytes(_ url: URL, fileSize: Int? = nil, maxBytes: Int = readWindowBytes) -> TranscriptBytes? {
+        if maxBytes > 0, CodexFormat.isCompressed(path: url.path) { return try? compressedBytes(url, maxBytes: maxBytes) }
         guard maxBytes > 0, let head = readHeadData(url, maxBytes: maxBytes) else { return nil }
         let size = fileSize ?? ((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? head.count)
         guard size > maxBytes else { return TranscriptBytes(head: head, tail: nil, fileSize: size, window: maxBytes) }
@@ -364,6 +398,7 @@ enum StoreIO {
             head: { url, maxBytes in
                 let handle = try FileHandle(forReadingFrom: url)
                 defer { try? handle.close() }
+                if CodexFormat.isCompressed(path: url.path) { return try ZstdFile.head(handle.fileDescriptor, maxBytes: maxBytes) }
                 return try handle.read(upToCount: maxBytes) ?? Data()
             },
             tail: { url, maxBytes in
@@ -386,17 +421,22 @@ enum StoreIO {
         let maxBytes = readWindowBytes
         let signature = reads.signature(url)
         var whole = signature != nil
-        let head: Data
-        do { head = try reads.head(url, maxBytes) } catch { return .failed }
-        let size = signature?.fileSize ?? ((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? head.count)
-        var tail: Data?
-        if size > maxBytes {
-            let tailBytes = min(maxBytes, max(0, size - maxBytes))
-            if tailBytes > 0 {
-                do { tail = try reads.tail(url, tailBytes) } catch { whole = false }
+        let bytes: TranscriptBytes
+        if CodexFormat.isCompressed(path: url.path) {
+            do { bytes = try compressedBytes(url, maxBytes: maxBytes) } catch { return .failed }
+        } else {
+            let head: Data
+            do { head = try reads.head(url, maxBytes) } catch { return .failed }
+            let size = signature?.fileSize ?? ((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? head.count)
+            var tail: Data?
+            if size > maxBytes {
+                let tailBytes = min(maxBytes, max(0, size - maxBytes))
+                if tailBytes > 0 {
+                    do { tail = try reads.tail(url, tailBytes) } catch { whole = false }
+                }
             }
+            bytes = TranscriptBytes(head: head, tail: tail, fileSize: size, window: maxBytes)
         }
-        let bytes = TranscriptBytes(head: head, tail: tail, fileSize: size, window: maxBytes)
         let name = format.name(path: url.path)
         let locator = TranscriptLocator(localURL: url)
         let modifiedAt = signature?.modificationDate ?? modificationDate(url)
@@ -415,11 +455,18 @@ enum StoreIO {
     }
 
     /// `summary(at:)` with what it cost: bytes read, and whether a wider
-    /// head was needed. Nil summary for bytes that state no session.
-    static func facts(at url: URL, format: any TranscriptFormat, shared: SharedFacts)
+    /// head was needed. Nil summary for bytes that state no session. Throws
+    /// only for a compressed rollout that can't be read whole.
+    static func facts(at url: URL, format: any TranscriptFormat, shared: SharedFacts) throws
         -> (summary: TranscriptSummary?, bytesRead: Int, widerRead: Bool) {
         let signature = fileSignature(url)
-        guard let bytes = transcriptBytes(url, fileSize: signature?.fileSize) else { return (nil, 0, false) }
+        let bytes: TranscriptBytes
+        if CodexFormat.isCompressed(path: url.path) {
+            bytes = try compressedBytes(url, maxBytes: readWindowBytes)
+        } else {
+            guard let read = transcriptBytes(url, fileSize: signature?.fileSize) else { return (nil, 0, false) }
+            bytes = read
+        }
         var read = bytes.head.count + (bytes.tail?.count ?? 0)
         let name = format.name(path: url.path)
         let locator = TranscriptLocator(localURL: url)

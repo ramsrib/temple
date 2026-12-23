@@ -37,10 +37,16 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/groue/GRDB.swift", from: "6.29.3"),
+        // Decodes the rollouts Codex compresses (ADR-067); macOS has no zstd
+        // of its own. Exact: it parses files, so it moves only on purpose.
+        .package(url: "https://github.com/facebook/zstd", exact: "1.5.7"),
     ],
     targets: [
         // Pure logic — no AppKit/SwiftUI (ADR-006).
-        .target(name: "TempleCore", dependencies: [.product(name: "GRDB", package: "GRDB.swift")]),
+        .target(name: "TempleCore", dependencies: [
+            .product(name: "GRDB", package: "GRDB.swift"),
+            .product(name: "libzstd", package: "zstd"),
+        ]),
 
         // This Mac's transcripts: the local stores, byte reads, FSEvents and
         // the shared-facts cache behind `LocalSessionSource`, its one public
@@ -121,11 +127,11 @@ let package = Package(
 
         // Test doubles shared by test targets (FakeHostSource, SQL tracing).
         // Nothing in a product links it.
-        .target(name: "TempleTestSupport", dependencies: ["TempleCore"]),
+        .target(name: "TempleTestSupport", dependencies: ["TempleCore", .product(name: "libzstd", package: "zstd")]),
 
         .testTarget(name: "TempleCoreTests", dependencies: ["TempleCore", "TempleLocalHost", "TempleRemoteHost", "TempleTestSupport"], exclude: ["Fixtures/session-state-v8.json", "Fixtures/session-state-v9.json", "Fixtures/session-state-v11.json", "Fixtures/format-golden.json"]),
         .testTarget(name: "TempleUITests", dependencies: ["TempleUI", "TempleLocalHost", "TempleRemoteHost", "TempleTestSupport"]),
-        .testTarget(name: "TempleRemoteHostTests", dependencies: ["TempleRemoteHost", "TempleCore"]),
+        .testTarget(name: "TempleRemoteHostTests", dependencies: ["TempleRemoteHost", "TempleCore", "TempleTestSupport"]),
         .testTarget(name: "TempleTerminalTests", dependencies: ["TempleTerminal", "TempleUI", "TempleRemoteHost"]),
         .testTarget(name: "TempleCLITests", dependencies: ["TempleCLIKit", "TempleUI", "TempleCore"]),
     ]

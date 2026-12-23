@@ -2,8 +2,9 @@ import Dispatch
 import Foundation
 import TempleCore
 
-/// Reads Codex sessions from `~/.codex/sessions/**/rollout-*.jsonl`, titling them
-/// from `~/.codex/history.jsonl`. See SESSION-FORMATS.md.
+/// Reads Codex sessions from `~/.codex/sessions/**/rollout-*.jsonl`, and the
+/// `.jsonl.zst` Codex turns each into, titling them from
+/// `~/.codex/history.jsonl`. See SESSION-FORMATS.md.
 struct CodexSessionStore: TranscriptSummaryStore {
     let agent: Agent = .codex
     let sessionsRoot: URL
@@ -35,7 +36,10 @@ struct CodexSessionStore: TranscriptSummaryStore {
     var catalogRoot: URL? { sessionsRoot }
     func loadSummaries() -> [TranscriptSummary] {
         let shared = sharedFacts()
-        let files = sessionFileURLs()
+        let listed = sessionFileURLs()
+        let paths = Set(listed.map(\.path))
+        // A compressed file whose plain one is still there is the same session.
+        let files = listed.filter { !CodexFormat.isCompressed(path: $0.path) || !paths.contains(CodexFormat.plainPath($0.path)) }
         let collector = TranscriptSummaryCollector()
         DispatchQueue.concurrentPerform(iterations: files.count) { index in
             if let summary = StoreIO.summary(at: files[index], format: CodexFormat(), shared: shared) {
@@ -103,6 +107,9 @@ struct CodexSessionStore: TranscriptSummaryStore {
 
     /// Rollouts under `directory`, hidden entries passed over and links not
     /// followed, as always; every entry met goes through `ListingAudit`.
+    /// A file named like a rollout in a form this build doesn't know may be a
+    /// session's only file, as every compressed one was to the builds before
+    /// ADR-067: it is not listed, and the listing proves nothing gone.
     private func enumerateRollouts(in directory: URL) throws -> (files: [URL], exhaustive: Bool) {
         let fm = FileManager.default
         let physicalRoot = directory.resolvingSymlinksInPath()
@@ -129,11 +136,18 @@ struct CodexSessionStore: TranscriptSummaryStore {
                 if values?.isDirectory == true { enumerator.skipDescendants() }
                 continue
             }
-            if url.pathExtension == "jsonl" && url.lastPathComponent.hasPrefix("rollout-") { files.append(url) }
+            let name = url.lastPathComponent
+            if CodexFormat.isRollout(fileName: name) { files.append(url) }
+            else if values?.isDirectory != true, name.hasPrefix("rollout-"), !Self.isKnownNonRollout(name) { audit.metUnknownForm() }
         }
         if let failure { throw failure }
         return (files, audit.exhaustive)
     }
+
+    /// Files named like rollouts that hold no session Temple could list: the
+    /// `.json` ones Codex wrote before 2026 (never listed), and the `.tmp`
+    /// ones it is still writing, beside the file they will replace.
+    private static func isKnownNonRollout(_ name: String) -> Bool { name.hasSuffix(".json") || name.hasSuffix(".tmp") }
 
     func rootAvailable() -> Bool { StoreRootMissing.isDirectory(sessionsRoot) }
 
@@ -141,7 +155,7 @@ struct CodexSessionStore: TranscriptSummaryStore {
     func inAuditScope(_ path: String) -> Bool { path.hasPrefix(sessionsPrefix) }
 
     func acceptsTranscript(_ url: URL) -> Bool {
-        url.pathExtension == "jsonl" && url.lastPathComponent.hasPrefix("rollout-") &&
+        CodexFormat.isRollout(fileName: url.lastPathComponent) &&
             SessionPaths.normalized(url.path).hasPrefix(sessionsPrefix)
     }
 }

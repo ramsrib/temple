@@ -39,6 +39,9 @@ enum LocalConversation {
         guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
             throw TranscriptReadError.unreadable("not a regular file")
         }
+        if CodexFormat.isCompressed(path: url.path) {
+            return try compressed(fd, agent: agent, from: from, maxBytes: maxBytes)
+        }
         let size = Int64(info.st_size)
         let wanted = min(max(from ?? 0, 0), size)
         let start = max(wanted, size - Int64(maxBytes))
@@ -65,6 +68,25 @@ enum LocalConversation {
         if failure != 0 { throw TranscriptReadError.unreadable(String(cString: strerror(failure))) }
         if count < length { throw TranscriptReadError.unreadable("the transcript changed while it was read") }
         data.count = count
+        return read(data, agent: agent, readFrom: readFrom, start: start, size: size)
+    }
+
+    /// The same read of a rollout Codex has compressed. Positions are the
+    /// decoded bytes', so a place taken before Codex compressed the file, or
+    /// restored it to write to it, is still that place.
+    private static func compressed(_ fd: Int32, agent: Agent, from: Int64?, maxBytes: Int) throws -> ConversationRead {
+        let ends: ZstdFile.Ends
+        do { ends = try ZstdFile.ends(fd, head: 0, tail: max(maxBytes, 0) + 1) } catch {
+            throw TranscriptReadError.unreadable(error.localizedDescription)
+        }
+        let size = Int64(ends.size)
+        let start = max(min(max(from ?? 0, 0), size), size - Int64(maxBytes))
+        let readFrom = max(start - 1, 0)
+        return read(Data(ends.tail.suffix(Int(size - readFrom))), agent: agent, readFrom: readFrom, start: start, size: size)
+    }
+
+    /// The events in `data`, a transcript's bytes from `readFrom` to its end.
+    private static func read(_ data: Data, agent: Agent, readFrom: Int64, start: Int64, size: Int64) -> ConversationRead {
         let lines: Data
         let base: Int64
         if readFrom == 0 {
@@ -75,7 +97,7 @@ enum LocalConversation {
             (lines, base) = (Data(), size)
         }
         return ConversationRead(events: ConversationFormat.events(agent: agent, jsonl: lines, base: base),
-                                start: base == 0 ? 0 : start, end: readFrom + Int64(count))
+                                start: base == 0 ? 0 : start, end: readFrom + Int64(data.count))
     }
 
     /// The most steps one read takes, newest first.
