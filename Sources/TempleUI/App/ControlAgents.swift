@@ -191,7 +191,7 @@ extension AppModel {
             return false
         }
         switch remote.phase {
-        case .exitedEarly, .failedToStart, .needsDecision, .endedPending: return true
+        case .hostRestarted, .exitedEarly, .failedToStart, .needsDecision, .endedPending: return true
         default: return false
         }
     }

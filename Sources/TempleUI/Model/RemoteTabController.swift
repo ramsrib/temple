@@ -106,7 +106,7 @@ public final class RemoteTabController {
 
     static func reconnectable(_ state: RemoteTabState) -> Bool {
         switch state.phase {
-        case .disconnected, .unknown: true
+        case .disconnected, .unknown, .hostRestarted: true
         default: false
         }
     }
@@ -654,7 +654,9 @@ public final class RemoteTabController {
                 // The host could not say (unreachable, or its server
                 // gone): it is asked again for a while.
                 if mayReattach { self.scheduleRecheck(tab, host: host, handle: handle, delays: self.recheckDelays) }
-            case .absent:
+            case .hostRestarted where !early || creating || state.resumedAfterAbsence:
+                self.hostRestarted(tab, host: host, handle: handle)
+            case .absent, .hostRestarted:
                 if !creating, !state.resumedAfterAbsence, early, tab.sessionID != nil {
                     // The attach found nothing there: the end is proven, so
                     // the session resumes from its transcript, once.
@@ -740,6 +742,16 @@ public final class RemoteTabController {
         }
     }
 
+    /// The host restarted under the session, which ended it: nobody closed
+    /// it, so its tab stays, with what it showed. Nothing is resumed on
+    /// Temple's own: Resume, or any open of the tab, does (`reconnect`
+    /// finds the run ended and takes the ordinary open). A pending tab has
+    /// no id to resume: it ends as any pending tab does.
+    private func hostRestarted(_ tab: SessionTab, host: RemoteSessionHost, handle: String) {
+        if isPending(tab) { return agentFinished(tab, host: host, handle: handle) }
+        tab.remote?.phase = .hostRestarted
+    }
+
     /// A session found gone by Temple's own doing (a reattach, a later
     /// check), not by an agent ending under the person's eyes: the tab
     /// closes as a finished agent's does, and one notice says so.
@@ -792,6 +804,11 @@ public final class RemoteTabController {
                     RemoteLog.notice("\(host.hostName) \(handle): recheck found the run ended; closing the tab")
                     tab.remote?.recheckOperation = nil
                     self.agentFinished(tab, host: host, handle: handle, say: true)
+                    return
+                case .hostRestarted:
+                    RemoteLog.notice("\(host.hostName) \(handle): recheck found the host restarted")
+                    tab.remote?.recheckOperation = nil
+                    self.hostRestarted(tab, host: host, handle: handle)
                     return
                 case .unknown(let reason):
                     RemoteLog.notice("\(host.hostName) \(handle): recheck still can't tell: \(reason)")
@@ -1370,7 +1387,7 @@ public final class RemoteTabController {
         guard let remote else { return .open }
         switch remote.phase {
         case .connected, .disconnected, .unknown, .checking, .stopping, .opening: return .reconnect
-        case .needsDecision, .endedPending, .failedToStart, .exitedEarly, .stopFailed: return .other
+        case .hostRestarted, .needsDecision, .endedPending, .failedToStart, .exitedEarly, .stopFailed: return .other
         }
     }
 

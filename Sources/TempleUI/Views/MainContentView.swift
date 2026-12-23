@@ -334,6 +334,7 @@ private struct SessionTerminalView: View {
     private enum RemoteHeader {
         case disconnected
         case unknown(String)
+        case hostRestarted
         case stopFailed(String)
         case failure
         case exitedEarly
@@ -345,6 +346,7 @@ private struct SessionTerminalView: View {
             case .opening, .connected, .checking, .stopping: nil
             case .disconnected: .disconnected
             case .unknown(let reason): .unknown(reason)
+            case .hostRestarted: .hostRestarted
             case .stopFailed(let message): .stopFailed(message)
             case .failedToStart: .failure
             case .exitedEarly: .exitedEarly
@@ -385,6 +387,12 @@ private struct SessionTerminalView: View {
         case .disconnected:
             notice(symbol: "bolt.horizontal.circle", text: RemoteCopy.disconnected(host)) {
                 Button("Reconnect") { model.openSessions.remoteTabs.reconnect(tab) }
+            } dismiss: {
+                EmptyView()
+            }
+        case .hostRestarted:
+            notice(symbol: "arrow.clockwise.circle", text: RemoteCopy.hostRestarted(host)) {
+                Button(RemoteCopy.resumeButton) { model.openSessions.remoteTabs.reconnect(tab) }
             } dismiss: {
                 EmptyView()
             }

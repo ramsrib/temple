@@ -194,7 +194,8 @@ final class RemoteHostLauncher: RemoteSessionHost {
         switch liveness {
         case .present: return .present
         case .absent: return .absent
-        case .unknown(let reason, _): return .unknown(reason: reason)
+        case .hostRestarted: return .hostRestarted
+        case .unknown(let reason, _), .unreachable(let reason): return .unknown(reason: reason)
         }
     }
 

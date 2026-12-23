@@ -88,11 +88,14 @@ public enum RemoteLaunchOutcome: Equatable {
     case storage(String)
 }
 
-/// The liveness contract's three answers.
+/// The liveness contract's answers.
 public enum RemoteLiveness: Equatable {
     case present
     /// Positively absent: the run is Ended (written by the host side).
     case absent
+    /// The host has restarted since the run started, so it is Ended too
+    /// (written), and nobody ended it: the tab stays, to be resumed.
+    case hostRestarted
     case unknown(reason: String)
 }
 
@@ -359,6 +362,9 @@ public struct RemoteTabState: Equatable {
         case disconnected
         /// The client ended and Temple can't tell whether the agent runs.
         case unknown(reason: String)
+        /// The host restarted, which ended the session (its run is Ended):
+        /// the tab stays, and opening it resumes the session (ADR-068).
+        case hostRestarted
         /// The agent ended seconds after it was started: the tab stays, so
         /// what it printed can be read (as for a local tab).
         case exitedEarly
@@ -450,7 +456,7 @@ public struct RemoteTabState: Equatable {
     var mayBeRunning: Bool {
         switch phase {
         case .connected, .checking, .disconnected, .unknown, .stopping, .stopFailed: handle != nil
-        case .opening, .failedToStart, .exitedEarly, .needsDecision, .endedPending: false
+        case .opening, .hostRestarted, .failedToStart, .exitedEarly, .needsDecision, .endedPending: false
         }
     }
 }
@@ -466,6 +472,12 @@ public enum RemoteCopy {
     public static func disconnected(_ host: String) -> String {
         "Disconnected from \(host). The session is still running there."
     }
+
+    /// The host restarted under the session. Resume continues it.
+    public static func hostRestarted(_ host: String) -> String {
+        "\(host) restarted, so this session's agent stopped. Resume continues the conversation."
+    }
+    public static let resumeButton = "Resume"
 
     public static func unknown(_ host: String, agent: Agent, reason: String) -> String {
         "Disconnected from \(host). Temple can't tell whether \(agent.displayName) is still running there: \(sentence(reason))"

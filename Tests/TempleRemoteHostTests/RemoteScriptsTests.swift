@@ -952,7 +952,63 @@ final class RemoteScriptsTests: XCTestCase {
                        .unknown(reason: "can't find session: temple-h10", socketMissing: false))
         XCTAssertEqual(Liveness.classify(out(127, ""), session: "temple-h1"), .unknown(reason: "tmux is not on PATH", socketMissing: false))
         XCTAssertEqual(Liveness.classify(out(255, "ssh: connect to host x port 22: Connection refused", reached: false), session: "temple-h1"),
-                       .unknown(reason: "ssh: connect to host x port 22: Connection refused", socketMissing: false))
+                       .unreachable(reason: "ssh: connect to host x port 22: Connection refused"))
+    }
+
+    // MARK: Which boot (ADR-068)
+
+    /// A host's boot files under a folder.
+    private func bootFiles(_ tree: TempTree, machine: String?, boot: String) {
+        tree.write("proc/sys/kernel/random/boot_id", boot + "\n")
+        if let machine { tree.write("etc/machine-id", machine + "\n") }
+    }
+
+    func testABootIsReadFromLinuxsFiles() async throws {
+        let exec = LocalShellExec(path: nil, environment: ["PATH": "/usr/bin:/bin", "HOME": "/tmp"])
+        let tree = TempTree("boot")
+        bootFiles(tree, machine: "0123abcd", boot: "11111111-2222-3333-4444-555555555555")
+        let first = await HostBoot.read(root: tree.path, using: exec)
+        let boot = try XCTUnwrap(first)
+        XCTAssertEqual(boot.boot, "11111111-2222-3333-4444-555555555555")
+        XCTAssertTrue(boot.machine.hasPrefix("0123abcd."), "with the node name: a cloned disk keeps the id (\(boot.machine))")
+        // Half an identity is none.
+        let nameless = TempTree("boot-nameless")
+        bootFiles(nameless, machine: nil, boot: "b1")
+        let half = await HostBoot.read(root: nameless.path, using: exec)
+        XCTAssertNil(half)
+        bootFiles(nameless, machine: "", boot: "b1")
+        let empty = await HostBoot.read(root: nameless.path, using: exec)
+        XCTAssertNil(empty)
+    }
+
+    func testThisMacHasABootThatDoesNotChange() async throws {
+        // ssh's PATH on a Mac has no /usr/sbin.
+        let exec = LocalShellExec(path: nil, environment: ["PATH": "/usr/bin:/bin", "HOME": "/tmp"])
+        let first = await HostBoot.read(using: exec), second = await HostBoot.read(using: exec)
+        XCTAssertNotNil(first)
+        XCTAssertEqual(first, second)
+    }
+
+    func testOnlyTheSameMachineOnAnotherBootHasRestarted() throws {
+        let a1 = try XCTUnwrap(HostBoot(machine: "a", boot: "1")), a2 = try XCTUnwrap(HostBoot(machine: "a", boot: "2"))
+        let b2 = try XCTUnwrap(HostBoot(machine: "b", boot: "2"))
+        XCTAssertTrue(a2.isRestart(of: a1))
+        XCTAssertFalse(a1.isRestart(of: a1))
+        XCTAssertFalse(b2.isRestart(of: a1), "another machine is not a restart")
+        for (machine, boot) in [("", "1"), ("a", ""), ("a b", "1"), ("a", "1\t2")] {
+            XCTAssertNil(HostBoot(machine: machine, boot: boot))
+        }
+    }
+
+    func testTheRecordsBootIsOptionalAndStrict() {
+        func boot(_ line: String) -> HostBoot?? {
+            guard case .ok(let evidence) = LaunchRecords.parsePane("ok\nepoch\t1\npane\t2\t\nsocket\t/s\n\(line)dir\t/d\n") else { return nil }
+            return .some(evidence.boot)
+        }
+        XCTAssertEqual(boot("boot\tm\tb\n"), .some(HostBoot(machine: "m", boot: "b")))
+        for line in ["", "boot\t\tb\n", "boot\tm\t\n", "boot\tm\n", "boot\tm\tb\tc\n"] {
+            XCTAssertEqual(boot(line), .some(nil), "no boot, and the rest of the record stands: \(line.debugDescription)")
+        }
     }
 
     func testOneDecodedStopOutcome() {
@@ -993,6 +1049,9 @@ final class RemoteScriptsTests: XCTestCase {
         XCTAssertTrue(try waitFor { host.record("ma") != nil })
         guard case .ok(let evidence)? = host.record("ma").map(LaunchRecords.parsePane) else { return XCTFail() }
         XCTAssertEqual(evidence.socketPath, host.tmuxDir + "/tmux-\(getuid())/temple")
+        let boot = await HostBoot.read(using: host.exec)
+        XCTAssertNotNil(boot)
+        XCTAssertEqual(evidence.boot, boot, "the pane recorded this Mac's boot")
         XCTAssertEqual(try attachedCount(host, "temple-ha"), 1)
         // The chain's configuration took.
         XCTAssertEqual(try host.tmux(["-L", "temple", "show", "-gv", "status"]).stdout.trimmingCharacters(in: .whitespacesAndNewlines), "off")

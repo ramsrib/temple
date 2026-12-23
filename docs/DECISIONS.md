@@ -4706,3 +4706,51 @@ sessions History could not see before. A read on a host decodes the file up to t
 rather than write its contents to the host's disk. The question
 a pending Codex tab on a host asks still looks at plain rollouts only: it
 wants one begun with the tab.
+
+## ADR-068 — A restarted host and a silent one are told apart
+
+**Date:** 2026-12-23 · **Status:** Accepted (Mentes 551ca408)
+
+**Context.** When a host reboots, Temple's tmux server there goes with it,
+and tmux then says "no server running". That is not proof on its own: tmux
+can lose its socket while its server lives. So every tab of a rebooted host
+said Temple couldn't tell whether the agent was running, and offered Resume
+anyway with a command to stop an original that no longer existed.
+
+**Decision: a restart is proven by the host's boot.** Record which boot an
+agent runs under, and read it again when tmux can't answer. An agent never outlives its boot, so the same machine on
+another boot proves the agent ended.
+
+- **Two halves, both required** (`HostBoot`). The machine: `/etc/machine-id`
+  with the node name on Linux (a cloned disk keeps the id), `IOPlatformUUID`
+  on macOS. The boot: `/proc/sys/kernel/random/boot_id`, or
+  `kern.bootsessionuuid`. Another machine behind the same name (an alias
+  pointed elsewhere, login nodes that share a home) is another boot too, and
+  the agent may be running where it was, so that stays unknown.
+- **Recorded by the pane** in its launch record, before the agent starts, and
+  kept with the run (`machine_id`, `boot_id`; migration `r6-boot`). A run
+  from before this takes its boot from the next check that finds its session
+  there, read after that answer, so a reboot in between can only record a
+  later boot, which proves nothing.
+- **Asked only when tmux can't say.** tmux naming the session wins over
+  anything the boot says. Half an identity, an unreadable one, or no answer
+  leaves the run unknown, as before.
+- **The run is Ended** (`end_evidence = restarted`), for the tab's checks, a
+  Stop, Running sessions and the launch's contact alike.
+- **The tab stays.** Nobody ended the session, and closing every tab of a
+  host because it rebooted would lose the person's place. The tab says
+  "<host> restarted, so this session's agent stopped. Resume continues the
+  conversation." with Resume; opening it from the sidebar or the command line resumes it too. An attach that finds the
+  restart as it opens resumes at once, as it does when tmux says the session
+  is gone. Temple resumes nothing nobody opened.
+
+**Rejected.** `kern.boottime`, `btime` and the record's own clock all move
+when a host's clock is set, which would read as a restart. Comparing the tmux
+server's pid and start time needs `/proc`, and says nothing on a Mac.
+
+**Costs.** A run started by an older Temple and not checked before the reboot
+still can't tell. A host with no machine id (some minimal Linux images) never
+proves a restart. A new launch reads one or two more files on the host
+(about 20 ms on a Mac), and a check that tmux can't answer asks one more
+question. A pending Codex or Antigravity tab has no id to resume, so it ends
+as it does today.

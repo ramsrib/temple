@@ -909,6 +909,7 @@ public final class RemoteSessions {
                         row.serverStart = evidence.serverStart
                         row.claudeConfig = evidence.claudeConfig
                         row.codexHome = evidence.codexHome
+                        row.boot = evidence.boot
                         row.creation = .proven
                     }
                 }
@@ -1093,28 +1094,54 @@ public final class RemoteSessions {
     // MARK: Exit check
 
     /// `has-session` on the pinned socket. Only a positive absence ends the
-    /// run, and only once that is written; the caller drops the answer if
-    /// the attachment moved on.
+    /// run (tmux's word, or a host proven restarted since it started), and
+    /// only once that is written; the caller drops the answer if the
+    /// attachment moved on.
     public func exitCheck(_ handle: String) async -> Liveness {
         guard let found = await run(handle) else { return .unknown(reason: "Temple has no record of this session", socketMissing: false) }
         let run = await pinned(found)
         let exec: RemoteExec
         do { exec = try await queryExec() } catch {
-            return .unknown(reason: error.localizedDescription, socketMissing: false)
+            return .unreachable(reason: error.localizedDescription)
         }
-        let liveness = await keepAlive.liveness(session: run.sessionName, socket: run.socketPath, using: exec)
+        var liveness = await keepAlive.liveness(session: run.sessionName, socket: run.socketPath, using: exec)
+        if case .unknown = liveness, await hostRestarted(since: run, using: exec) { liveness = .hostRestarted }
         switch liveness {
-        case .absent:
-            do { try await markEnded(handle, evidence: .absent) } catch {
+        case .present:
+            await rememberBoot(run, using: exec)
+        case .absent, .hostRestarted:
+            do { try await markEnded(handle, evidence: liveness == .absent ? .absent : .restarted) } catch {
                 return .unknown(reason: "Temple couldn't record that it ended: \(error.localizedDescription)", socketMissing: false)
             }
             if !retired { endedOutput[handle] = await LaunchStage.discardAll(marker: marker(run), using: exec) }
-        case .unknown(_, false):
+        case .unknown(_, false), .unreachable:
             transportFailed()
-        default:
+        case .unknown:
             break
         }
         return liveness
+    }
+
+    /// Whether the host is the machine the run was started on, on another
+    /// boot: its agent, and the tmux server that kept it, ended with the
+    /// boot. False whenever that is not proven (no boot on record, another
+    /// machine, no answer). Asked only of a host whose tmux could not say.
+    private func hostRestarted(since run: RemoteRun, using exec: RemoteExec) async -> Bool {
+        guard let started = run.boot, let now = await HostBoot.read(root: bootRoot, using: exec) else { return false }
+        return now.isRestart(of: started)
+    }
+
+    /// A run with no boot on record (from before Temple kept it) takes the
+    /// one its session was just found under. Read after that answer, so a
+    /// restart in between can only record a later boot, which proves
+    /// nothing about it.
+    private func rememberBoot(_ run: RemoteRun, using exec: RemoteExec) async {
+        guard run.boot == nil, !retired, let boot = await HostBoot.read(root: bootRoot, using: exec) else { return }
+        do {
+            try await write { try $0.update(run.handle) { row in if row.boot == nil, !row.isEnded { row.boot = boot } } }
+        } catch {
+            RemoteLog.error("\(record.name) \(run.handle): boot not recorded: \(error.localizedDescription)")
+        }
     }
 
     /// The processes under a run's agent on the host (Restart's question).
@@ -1172,6 +1199,14 @@ public final class RemoteSessions {
             throw CancellationError()
         } catch {
             outcome = .unconfirmed(reason: error.localizedDescription, reachedHost: false)
+        }
+        // Nothing to stop on a host that has restarted since.
+        if case .unconfirmed(_, true) = outcome, let stopExec, await hostRestarted(since: run, using: stopExec) {
+            do { try await markEnded(handle, evidence: .restarted) } catch {
+                return StopRecord(outcome: .absent, storageError: error.localizedDescription)
+            }
+            if !retired { await LaunchStage.discardAll(marker: marker(run), using: stopExec) }
+            return StopRecord(outcome: .absent)
         }
         do {
             try await record(outcome, for: handle)
@@ -1268,6 +1303,7 @@ public final class RemoteSessions {
             case .present(let attached):
                 reached = true
                 tracked.append(Tracked(run: run, state: .present(attached: attached)))
+                await rememberBoot(run, using: exec)
             case .absent:
                 reached = true
                 if (try? await markEnded(run.handle, evidence: .absent)) == nil {
@@ -1277,6 +1313,11 @@ public final class RemoteSessions {
                 }
             case .unknown(let reason, let reachedHost):
                 reached = reached || reachedHost
+                if reachedHost, await hostRestarted(since: run, using: exec),
+                   (try? await markEnded(run.handle, evidence: .restarted)) != nil {
+                    if !retired { await LaunchStage.discardAll(marker: marker(run), using: exec) }
+                    continue
+                }
                 tracked.append(Tracked(run: run, state: .unknown(reason)))
             }
         }
@@ -1320,12 +1361,18 @@ public final class RemoteSessions {
             case .present:
                 reached = true
                 present.insert(run.handle)
+                await rememberBoot(run, using: exec)
             case .absent:
                 reached = true
                 if (try? await markEnded(run.handle, evidence: .absent)) != nil, !retired {
                     await LaunchStage.discardAll(marker: marker(run), using: exec)
                 }
-            case .unknown(_, let reachedHost): reached = reached || reachedHost
+            case .unknown(_, let reachedHost):
+                reached = reached || reachedHost
+                if reachedHost, await hostRestarted(since: run, using: exec),
+                   (try? await markEnded(run.handle, evidence: .restarted)) != nil, !retired {
+                    await LaunchStage.discardAll(marker: marker(run), using: exec)
+                }
             }
         }
         return reached ? present : nil
@@ -1450,6 +1497,9 @@ public final class RemoteSessions {
     /// prove the suggestion path) point it elsewhere: a host without
     /// `/proc` is suggest-only.
     public var procRoot = "/proc"
+
+    /// The root the boot identity is read under (tests point it at a folder).
+    var bootRoot = ""
 
     /// Identity checks for one host run one at a time.
     private var identityTail: Task<Void, Never>?

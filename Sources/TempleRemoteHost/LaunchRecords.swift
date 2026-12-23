@@ -20,13 +20,16 @@ public struct LaunchEvidence: Sendable, Equatable {
     /// Codex's home as the agent was started with it; nil when the record
     /// did not say.
     public var codexHome: RemoteEnvironment.CodexHome?
+    /// The machine and the boot the agent was started under; nil when the
+    /// record did not say (an older pane, or a host that has no such thing).
+    public var boot: HostBoot?
 
     public init(epoch: Int, directory: String, panePID: Int, paneStart: String?, socketPath: String,
                 serverPID: Int?, serverStart: String?, claudeConfig: RemoteEnvironment.ClaudeConfig? = nil,
-                codexHome: RemoteEnvironment.CodexHome? = nil) {
+                codexHome: RemoteEnvironment.CodexHome? = nil, boot: HostBoot? = nil) {
         self.epoch = epoch; self.directory = directory; self.panePID = panePID; self.paneStart = paneStart
         self.socketPath = socketPath; self.serverPID = serverPID; self.serverStart = serverStart
-        self.claudeConfig = claudeConfig; self.codexHome = codexHome
+        self.claudeConfig = claudeConfig; self.codexHome = codexHome; self.boot = boot
     }
 }
 
@@ -235,7 +238,8 @@ public enum LaunchRecords {
                                   paneStart: nonEmpty(pane.count > 1 ? pane[1] : nil),
                                   socketPath: socket, serverPID: server.first.flatMap { Int($0) },
                                   serverStart: nonEmpty(server.count > 1 ? server[1] : nil),
-                                  claudeConfig: variable(values["cfg"]), codexHome: variable(values["cdx"])))
+                                  claudeConfig: variable(values["cfg"]), codexHome: variable(values["cdx"]),
+                                  boot: values["boot"].flatMap(HostBoot.parse)))
     }
 
     /// Hex as `od -An -tx1` prints it, spaces and newlines removed: only

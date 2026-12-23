@@ -311,7 +311,7 @@ is attached. The user-visible states and every transition:
 | **Running** | known or pending | present | attached | `ok` evidence (remote epoch, canonical dir, pane pid and start time, the server's socket path from `$TMUX`) written before the record is acknowledged; row directory `tab`-sourced (Claude, or Codex once verified); an `open_tabs` row as for any tab (id known; its host comes from the `session_state` row on restore) or nothing in core (pending) | ssh exits → exit check; Close idle → Stop now: one attached-checked kill, acknowledged → Ended, not acknowledged → **left running** (Detached or Unknown with the flag); Close working → Detach (Detached) or Stop; verified id → id known (same state) |
 | **Detached** | known or pending | present (last established) | none; a chip, or a kept tab with the "Disconnected" header | run row; `open_tabs` (id known) or the run row alone (pending, restored as a chip) | Open → Attaching; Stop → kill then exit check; closing the kept "Disconnected" tab → Stop now if the host answers, otherwise **left running** (flag set, listed); Discard (pending) → run row `dismissed_at` |
 | **Left running** (a flag on Detached or Unknown: `left_running_at`, `left_running_reason`) | known or pending | last established | none | run row: when and why (`host did not answer`, `stop not acknowledged`, `another client attached`, `quit deadline`) | nothing automatic, ever: listed in "Sessions on <host>" with the notice, **Stop** and **Keep** (Keep clears the flag: an ordinary Detached session); Open → Attaching (attaches if it survived; a positive `can't find session` → Ended → new run with `resume`), which clears the flag; the user's Stop → the same one-command kill → acknowledged → Ended |
-| **Ended** | known or pending | absent, **proven** by either: the pinned server answered `can't find session`, or Temple's own targeted `kill-session` for this run was **acknowledged** (exit 0) | closed (id known) or a chip saying it ended (pending) | run row `ended_at` and `end_evidence` (`absent` or `killed`); row untouched | Open with id → a new run (Creating with `resume`), automatic because the end was proven; pending: **Start a new session** (new handle, a new Codex session) or Discard |
+| **Ended** | known or pending | absent, **proven** by any of: the pinned server answered `can't find session`; Temple's own targeted `kill-session` for this run was **acknowledged** (exit 0); the host is the same machine on another boot (ADR-068) | closed (id known), kept saying the host restarted, or a chip saying it ended (pending) | run row `ended_at` and `end_evidence` (`absent`, `killed` or `restarted`); row untouched | Open with id → a new run (Creating with `resume`), automatic because the end was proven; pending: **Start a new session** (new handle, a new Codex session) or Discard |
 | **Unknown** | known or pending | unknown, or `creation unproven` | kept tab with the uncertainty header, or a chip | run row unchanged | Open → Attaching only, never a creation; **Resume anyway** (id known) or **Start a new session** (pending) are explicit buttons whose copy says the original may still be running (section 5); Stop → exit check |
 | **Failed** | known or pending | absent (never created: the pane's own `cd` failed, which only a created pane can report) | kept tab with the launch-failure header | run row with the failure record, `ended_at` | Open → a new run (Creating); close → gone (pending: Discard) |
 
@@ -732,6 +732,11 @@ that asked:
 | exit 1, stderr `can't find session` | **positively absent**: the pinned server answered and does not have it | automatic close of a tab that was running; `ended_at`; the next Open with an id creates a new run with `resume` |
 | exit 1, stderr `no server running on <socket>` or (tmux 3.2a) `error connecting to <socket> (No such file or directory)` | **unknown** in v1: tmux can lose its socket while the server lives (it documents `SIGUSR1` to recreate it), so a missing socket is not proof that the agent is gone | no automatic attach, creation or resume; after a connection failure the question is asked again on a bounded schedule (ADR-036, revised 2026-10-26); attach-only plus the explicit button. A repair path (pin the server pid and start time, send `SIGUSR1`, retry, auto-resume when the pid is gone) is designed but **deferred** until acceptance shows the case occurs in practice |
 | anything else: 127 (no tmux on PATH), ssh 255, deadline, `protocol version mismatch`, `error connecting to … (Permission denied)`, an unreadable `/proc` | **unknown** | as above; the tab is kept with "Disconnected from <host>. Temple can't tell whether <agent> is still running there: <first stderr line>." |
+
+Before any **unknown** answer from a host that did answer is believed, the
+host's boot is compared with the one the run was started under (ADR-068): the
+same machine on another boot is **ended by a restart**, `ended_at` with
+`end_evidence = restarted`, and the tab is kept with Resume.
 
 Only a positive absence closes a tab or marks a run Ended; unknown never
 does, and from Unknown every Open is attach-only. The launch wrapper never
@@ -1566,7 +1571,7 @@ use per the memory rule; no synthetic input):
    attach fails, the tab offers Resume anyway with the stop instruction;
    `kill -USR1` the server by hand on the host; Open: attached. Then kill
    the tmux server on the host; Open: `can't find session` is impossible
-   now (no server), so the tab stays Unknown; choose Resume anyway: a new
+   now (no server, same boot), so the tab stays Unknown; choose Resume anyway: a new
    `--resume` under a new handle; the old row remains and Stop on it
    reports uncertainty.
 9. `jetson-mentes`: steps 2, 4, 6; timeouts read right on the slower box.

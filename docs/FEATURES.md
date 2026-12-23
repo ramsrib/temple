@@ -627,10 +627,14 @@ it. What follows appears for an enabled host only.
   gone, or a later check confirms it ended, Temple closes the tab and says
   why in the sidebar; a line for one session offers Open session while the
   session is still there (opening it can resume the conversation from its
-  transcript), and lines for several sessions are grouped by host. After a host
-  reboot the missing tmux server leaves Temple unable to tell: the tab
-  stays disconnected with Reconnect and Resume anyway, never resumed on
-  its own.
+  transcript), and lines for several sessions are grouped by host. When the
+  host itself restarted, which ended everything on it, the tab stays and
+  says "<host> restarted, so this session's agent stopped. Resume continues
+  the conversation."; **Resume**, or opening
+  the session any other way, continues it from its transcript. Temple knows
+  by the host's boot, so a session started by an older Temple and not checked
+  since says it can't tell instead
+  ([ADR-068](./DECISIONS.md#adr-068--a-restarted-host-and-a-silent-one-are-told-apart)).
 - **A new tab gets the host's environment as it is now.** Each new tab on a
   host starts with what your login shell there exports at that moment, not
   what Temple's tmux server on the host started with, so a variable you

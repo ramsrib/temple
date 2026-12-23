@@ -31,7 +31,7 @@ final class RemoteStateStoreTests: XCTestCase {
     }
 
     func testItsOwnMigratorAndFile() throws {
-        XCTAssertEqual(RemoteStateStore.migrationIdentifiers, ["r1-runs", "r2-conversation", "r3-config", "r4-codex-identity", "r5-input"])
+        XCTAssertEqual(RemoteStateStore.migrationIdentifiers, ["r1-runs", "r2-conversation", "r3-config", "r4-codex-identity", "r5-input", "r6-boot"])
         let tree = TempTree("remote-store")
         _ = try RemoteStateStore(directory: tree.url)
         XCTAssertTrue(FileManager.default.fileExists(atPath: tree.path + "/remote-state.sqlite"))
@@ -84,8 +84,12 @@ final class RemoteStateStoreTests: XCTestCase {
         original.conversation = .confirmed
         original.claudeConfig = .set("rel dir\nx")
         original.attachment = 3
+        original.boot = HostBoot(machine: "m", boot: "b")
         try store.insert(original)
         XCTAssertEqual(try store.run("h1"), original)
+        let updated = try store.update("h1") { $0.boot = HostBoot(machine: "m", boot: "c"); $0.endEvidence = .restarted }
+        XCTAssertEqual(updated?.boot?.boot, "c")
+        XCTAssertEqual(try store.run("h1"), updated)
     }
 
     /// Implementation note 1: a session keeps several run records; the

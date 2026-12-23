@@ -91,6 +91,93 @@ final class RemoteSessionsTests: XCTestCase {
         try store.insert(run)
     }
 
+    // MARK: A host that restarted (ADR-068)
+
+    private func bootFiles(_ tree: TempTree, machine: String = "m1", boot: String) {
+        tree.write("proc/sys/kernel/random/boot_id", boot + "\n")
+        tree.write("etc/machine-id", machine + "\n")
+    }
+
+    /// tmux's server is gone with the reboot, so it can't say; the host's
+    /// boot can. Only the same machine on another boot ends the run.
+    func testOnlyAProvenRestartEndsARunWhoseServerIsGone() async throws {
+        let host = StandIn()
+        try host.installRealTmux()
+        let store = try RemoteStateStore()
+        let sessions = controller(host, store: store)
+        let files = TempTree("boot")
+        sessions.bootRoot = files.path
+        bootFiles(files, boot: "b1")
+        let read = await HostBoot.read(root: files.path, using: host.exec)
+        let started = try XCTUnwrap(read)
+        for handle in ["h1", "h2", "h3"] {
+            try insertRun(store, handle: handle) { $0.socketPath = host.tmuxDir + "/gone"; $0.boot = started }
+        }
+        try insertRun(store, handle: "old") { $0.socketPath = host.tmuxDir + "/gone" }
+
+        // Same boot: the server's socket is missing, which proves nothing.
+        guard case .unknown(_, true) = await sessions.exitCheck("h1") else { return XCTFail("the same boot stays unknown") }
+        // Another machine behind the same name: never a restart.
+        bootFiles(files, machine: "m2", boot: "b2")
+        guard case .unknown = await sessions.exitCheck("h1") else { return XCTFail("another machine stays unknown") }
+        // An identity that can't be read: unknown.
+        bootFiles(files, machine: "", boot: "b2")
+        guard case .unknown = await sessions.exitCheck("h1") else { return XCTFail("an unreadable boot stays unknown") }
+        XCTAssertNil(try store.run("h1")?.endedAt)
+
+        bootFiles(files, boot: "b2")
+        let restarted = await sessions.exitCheck("h1")
+        XCTAssertEqual(restarted, .hostRestarted)
+        XCTAssertEqual(try store.run("h1")?.endEvidence, .restarted)
+        XCTAssertNotNil(try store.run("h1")?.endedAt)
+        // Asked again (the tab's later check), the answer is the same.
+        let again = await sessions.exitCheck("h1")
+        XCTAssertEqual(again, .hostRestarted)
+
+        // A Stop has nothing left to stop.
+        let stopped = try await sessions.stop("h2", fromAttachedTab: false)
+        XCTAssertEqual(stopped, RemoteSessions.StopRecord(outcome: .absent))
+        XCTAssertEqual(try store.run("h2")?.endEvidence, .restarted)
+
+        // Running sessions lists only the run no boot was recorded for.
+        let tracked = await sessions.trackedSessions()
+        XCTAssertEqual(tracked.sessions.map(\.run.handle), ["old"])
+        XCTAssertEqual(try store.run("h3")?.endEvidence, .restarted)
+        XCTAssertNil(try store.run("old")?.endedAt, "no boot on record proves nothing")
+    }
+
+    /// tmux naming the session wins over anything the boot says, and gives
+    /// a run from before Temple kept boots the one it is running under.
+    func testASessionThatIsThereRecordsItsBootAndNeverEndsByOne() async throws {
+        let host = StandIn()
+        try host.installRealTmux()
+        defer { _ = try? host.tmux(["-L", "temple", "kill-server"]) }
+        _ = try host.tmux(["-L", "temple", "-f", "/dev/null", "new-session", "-d", "-s", "temple-h1", "sleep 60"])
+        let store = try RemoteStateStore()
+        let sessions = controller(host, store: store)
+        let files = TempTree("boot")
+        sessions.bootRoot = files.path
+        bootFiles(files, boot: "b1")
+        try insertRun(store) { $0.socketPath = host.tmuxDir + "/tmux-\(getuid())/temple" }
+        let present = await sessions.exitCheck("h1")
+        XCTAssertEqual(present, .present)
+        XCTAssertEqual(try store.run("h1")?.boot?.boot, "b1")
+        bootFiles(files, boot: "b2")
+        let still = await sessions.exitCheck("h1")
+        XCTAssertEqual(still, .present)
+        XCTAssertNil(try store.run("h1")?.endedAt)
+        XCTAssertEqual(try store.run("h1")?.boot?.boot, "b1", "recorded once")
+    }
+
+    /// The host didn't answer: no question about its boot either.
+    func testAHostThatDoesNotAnswerIsUnreachable() async throws {
+        let store = try RemoteStateStore()
+        let sessions = controller(StandIn(), store: store, failing: true)
+        try insertRun(store) { $0.socketPath = "/s"; $0.boot = HostBoot(machine: "m", boot: "b") }
+        guard case .unreachable = await sessions.exitCheck("h1") else { return XCTFail("nothing is known") }
+        XCTAssertNil(try store.run("h1")?.endedAt)
+    }
+
     func testCreateCollectAttachStopResume() async throws {
         let host = StandIn()
         try host.installRealTmux()

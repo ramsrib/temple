@@ -211,8 +211,9 @@ final class FakeRemoteHost: RemoteSessionHost {
         exitChecks += 1
         if let exitGate { await exitGate() }
         let liveness = livenessAnswers.isEmpty ? self.liveness : livenessAnswers.removeFirst()
-        if liveness == .absent, let index = runs.firstIndex(where: { $0.handle == handle }) { runs[index].ended = true }
-        if liveness == .absent, let index = pending.firstIndex(where: { $0.handle == handle }) { pending[index].ended = true }
+        let ended = liveness == .absent || liveness == .hostRestarted
+        if ended, let index = runs.firstIndex(where: { $0.handle == handle }) { runs[index].ended = true }
+        if ended, let index = pending.firstIndex(where: { $0.handle == handle }) { pending[index].ended = true }
         return liveness
     }
 
@@ -1492,6 +1493,65 @@ final class RemoteLifecycleTests: XCTestCase {
         factory.created.last?.simulateExit(status: 1)
         await settle(tab.remote?.phase == .exitedEarly)
         XCTAssertEqual(factory.created.count, 2)
+    }
+
+    // MARK: A host that restarted (ADR-068)
+
+    /// The connection drops as the host goes down; once it is back, its
+    /// boot proves the session ended. The tab stays and says so, resumes
+    /// nothing on its own, and Resume (or any open) resumes the session.
+    func testAHostThatRestartedKeepsTheTabWhichResumesWhenOpened() async throws {
+        var gone = 0
+        model.remoteTabs.sessionGoneHandler = { _, _ in gone += 1 }
+        model.remoteTabs.recheckDelays = Array(repeating: 0.05, count: 20)
+        let tab = await openRow()
+        try await Task.sleep(for: .milliseconds(600))
+        remote.liveness = .unknown(reason: "deadline")
+        remote.clientExitStatus = 255
+        factory.created.last?.simulateExit(status: 0)
+        await settle(self.remote.exitChecks >= 2)
+        remote.liveness = .hostRestarted
+        await settle(tab.remote?.phase == .hostRestarted)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertTrue(model.tabs.contains { $0 === tab })
+        XCTAssertEqual(factory.created.count, 1, "nothing resumed on Temple's own")
+        XCTAssertEqual(gone, 0)
+        XCTAssertEqual(tab.remote?.mayBeRunning, false)
+        XCTAssertEqual(RemoteCopy.hostRestarted("box"), "box restarted, so this session's agent stopped. Resume continues the conversation.")
+        // The sidebar's click, as the band's Resume.
+        model.openSession(rows[SessionKey(id: "s1", host: hostID)]!)
+        await settle(self.factory.created.count == 2 && tab.hasLiveProcess)
+        XCTAssertEqual(factory.created.last?.startedCommand?.argv, ["ssh", "create", "h2"])
+        XCTAssertEqual(remote.opens.last?.resume, true)
+        XCTAssertEqual(remote.opens.last?.resumeAnyway, false, "an ordinary open: the run is Ended")
+    }
+
+    /// A restored tab opened after the restart: the attach finds no server,
+    /// the boot proves the end, and the session resumes in place, once.
+    func testAnAttachToARestartedHostResumesOnce() async throws {
+        remote.runs = [.init(handle: "old", sessionID: "s1", resume: false)]
+        let tab = await openRow()
+        remote.liveness = .hostRestarted
+        factory.created.last?.simulateExit(status: 1)
+        await settle(self.factory.created.count == 2 && tab.hasLiveProcess, "resumed")
+        XCTAssertEqual(factory.created.last?.startedCommand?.argv, ["ssh", "create", "h1"])
+        XCTAssertEqual(remote.opens.last?.resume, true)
+        factory.created.last?.simulateExit(status: 1)
+        await settle(tab.remote?.phase == .hostRestarted, "never twice on its own")
+        XCTAssertEqual(factory.created.count, 2)
+    }
+
+    /// Closing such a tab stops nothing: there is nothing to stop.
+    func testClosingATabOfARestartedHostAsksTheHostNothing() async throws {
+        let tab = await openRow()
+        try await Task.sleep(for: .milliseconds(600))
+        remote.liveness = .hostRestarted
+        factory.created.last?.simulateExit(status: 0)
+        await settle(tab.remote?.phase == .hostRestarted)
+        model.closeTab(tab.id)
+        await settle(!self.model.tabs.contains { $0 === tab })
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(remote.stops.isEmpty)
     }
 
     func testAPaneThatCouldNotEnterItsFolderShowsTheFailure() async throws {

@@ -109,18 +109,24 @@ enum TmuxDiagnostic {
 public enum Liveness: Sendable, Equatable {
     /// The server has the session.
     case present
-    /// The pinned server answered and does not have it: the only answer
-    /// that ends a run.
+    /// The pinned server answered and does not have it: the only answer of
+    /// tmux's that ends a run.
     case absent
+    /// Not tmux's answer but the host's: it has restarted since the session
+    /// was started, which ended it (`HostBoot`, ADR-068).
+    case hostRestarted
     /// Anything else. `socketMissing`: tmux said there is no server at the
     /// socket (`no server running on`, or `error connecting to … (No such
     /// file or directory)`), which in v1 is not proof: tmux can lose its
     /// socket while the server lives.
     case unknown(reason: String, socketMissing: Bool)
+    /// The host did not answer (ssh failed, or no answer in time): nothing
+    /// is known about the session, and asking again later may tell.
+    case unreachable(reason: String)
 
     public static func classify(_ output: RemoteOutput, session: String) -> Liveness {
         guard output.reachedCommand else {
-            return .unknown(reason: output.firstErrorLine ?? "ssh exited with status \(output.status)", socketMissing: false)
+            return .unreachable(reason: output.firstErrorLine ?? "ssh exited with status \(output.status)")
         }
         if output.status == 0 { return .present }
         if TmuxDiagnostic.isMissing(output, session: session) { return .absent }
@@ -382,12 +388,14 @@ public struct TmuxKeepAlive: KeepAlive {
     /// the agent will have it, hex-encoded: the transcript check inspects
     /// exactly that root. Codex's home is handed over and recorded the same
     /// way (`TEMPLE_CDX`, `cdx`, `failed<TAB>cdx`): the identity check and
-    /// the suggestions look exactly there. A `GPG_TTY` the login files
+    /// the suggestions look exactly there. The host's machine and boot are
+    /// recorded too (`boot`, `HostBoot`): a later boot proves the agent
+    /// ended. A `GPG_TTY` the login files
     /// exported is re-read here, where there is a terminal: `export
     /// GPG_TTY=$(tty)` asked with no terminal said "not a tty", which
     /// sends pinentry nowhere and fails a signed commit.
     public static var paneScript: String {
-        RecordDirectory.functions + "\n" + #"""
+        RecordDirectory.functions + "\n" + HostBoot.function + "\n" + #"""
         d=$1; shift
         r=$TEMPLE_RECORD
         unset TEMPLE_RECORD
@@ -440,7 +448,7 @@ public struct TmuxKeepAlive: KeepAlive {
         fi
         w=$(pwd -P; printf x); w=${w%x}; w=${w%"$NL"}
         t=${TMUX%,*}; sp=${t##*,}; so=${t%,*}
-        rec "ok${NL}epoch${T}$(date +%s)${NL}pane${T}$$${T}$(pst $$)${NL}server${T}${sp}${T}$(pst "$sp")${NL}socket${T}${so}${NL}cfg${T}${cfg}${NL}cdx${T}${cdx}${NL}dir${T}${w}"
+        rec "ok${NL}epoch${T}$(date +%s)${NL}pane${T}$$${T}$(pst $$)${NL}server${T}${sp}${T}$(pst "$sp")${NL}socket${T}${so}${NL}cfg${T}${cfg}${NL}cdx${T}${cdx}${NL}boot${T}$(temple_boot "")${NL}dir${T}${w}"
         exec "$@"
         """#
     }
@@ -518,7 +526,7 @@ public struct TmuxKeepAlive: KeepAlive {
             if socket == nil, liveness == .absent { return .unknown(reason: Self.unpinned, socketMissing: false) }
             return liveness
         } catch {
-            return .unknown(reason: error.localizedDescription, socketMissing: false)
+            return .unreachable(reason: error.localizedDescription)
         }
     }
 
@@ -533,7 +541,9 @@ public struct TmuxKeepAlive: KeepAlive {
             switch Liveness.classify(output, session: session) {
             case .absent: return socket == nil ? .unknown(reason: Self.unpinned, reachedHost: true) : .absent
             case .present: return .unknown(reason: "tmux answered without a count", reachedHost: true)
-            case .unknown(let reason, _): return .unknown(reason: reason, reachedHost: output.reachedCommand)
+            case .hostRestarted: return .absent
+            case .unknown(let reason, _): return .unknown(reason: reason, reachedHost: true)
+            case .unreachable(let reason): return .unknown(reason: reason, reachedHost: false)
             }
         } catch {
             return .unknown(reason: error.localizedDescription, reachedHost: false)

@@ -29,6 +29,8 @@ public struct RemoteRun: Equatable, Sendable {
         case absent
         /// Temple's own targeted kill was acknowledged.
         case killed
+        /// The host has restarted since the run was started (ADR-068).
+        case restarted
     }
 
     /// Why a stop Temple could not carry out and confirm left the session
@@ -90,6 +92,10 @@ public struct RemoteRun: Equatable, Sendable {
     /// Codex's home the agent was started with, from its pane's record:
     /// where the identity check and the suggestions look.
     public var codexHome: RemoteEnvironment.CodexHome?
+    /// The machine and boot the agent runs under, from its pane's record,
+    /// or read while its session was there (a run from before Temple kept
+    /// it): the same machine on another boot proves it ended.
+    public var boot: HostBoot?
     /// How a Codex run that started without an id came to have one. Only
     /// a claimed run counts against the uniqueness of claims: two runs can
     /// never both claim one id on a host (`runs_claim`).
@@ -242,6 +248,12 @@ public final class RemoteStateStore: @unchecked Sendable {
             try database.execute(sql: "ALTER TABLE runs ADD COLUMN input_seen_at DOUBLE")
             try database.execute(sql: "UPDATE runs SET input_seen_at = \(RemoteRun.inputBeforeRecorded.timeIntervalSince1970)")
         }
+        // ADR-068: which boot the agent runs under. A run from before it has
+        // none until a check finds its session there.
+        migrator.registerMigration("r6-boot") { database in
+            try database.execute(sql: "ALTER TABLE runs ADD COLUMN machine_id TEXT")
+            try database.execute(sql: "ALTER TABLE runs ADD COLUMN boot_id TEXT")
+        }
         return migrator
     }
 
@@ -261,8 +273,8 @@ public final class RemoteStateStore: @unchecked Sendable {
                     attachment, record_path, started_at, ok_at, pane_pid, pane_start, socket_path, server_pid,
                     server_start, creation, ended_at, end_evidence, left_running_at, left_running_reason,
                     left_running_noticed_at, dismissed_at, failure, conversation, config_state, config_dir,
-                    codex_home_state, codex_home_dir, claim, joined_at, tab_closed_at, input_seen_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    codex_home_state, codex_home_dir, claim, joined_at, tab_closed_at, input_seen_at, machine_id, boot_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, arguments: StatementArguments(Self.values(run)))
     }
 
@@ -329,7 +341,7 @@ public final class RemoteStateStore: @unchecked Sendable {
                     end_evidence = ?, left_running_at = ?, left_running_reason = ?, left_running_noticed_at = ?,
                     dismissed_at = ?, failure = ?, conversation = ?, config_state = ?, config_dir = ?,
                     codex_home_state = ?, codex_home_dir = ?, claim = ?, joined_at = ?, tab_closed_at = ?,
-                    input_seen_at = ?
+                    input_seen_at = ?, machine_id = ?, boot_id = ?
                 WHERE handle = ?
                 """, arguments: StatementArguments(Array(Self.values(run).dropFirst()) + [handle]))
             return run
@@ -350,7 +362,8 @@ public final class RemoteStateStore: @unchecked Sendable {
          run.leftRunningNoticedAt?.timeIntervalSince1970, run.dismissedAt?.timeIntervalSince1970, run.failure,
          run.conversation?.rawValue, Self.configState(run.claudeConfig), Self.configDir(run.claudeConfig),
          Self.configState(run.codexHome), Self.configDir(run.codexHome), run.claim?.rawValue,
-         run.joinedAt?.timeIntervalSince1970, run.tabClosedAt?.timeIntervalSince1970, run.inputSeenAt?.timeIntervalSince1970]
+         run.joinedAt?.timeIntervalSince1970, run.tabClosedAt?.timeIntervalSince1970, run.inputSeenAt?.timeIntervalSince1970,
+         run.boot?.machine, run.boot?.boot]
     }
 
     private static func configState(_ config: RemoteEnvironment.ClaudeConfig?) -> String? {
@@ -405,6 +418,9 @@ public final class RemoteStateStore: @unchecked Sendable {
         run.joinedAt = date("joined_at")
         run.tabClosedAt = date("tab_closed_at")
         run.inputSeenAt = date("input_seen_at")
+        if let machine = row["machine_id"] as String?, let boot = row["boot_id"] as String? {
+            run.boot = HostBoot(machine: machine, boot: boot)
+        }
         return run
     }
 
