@@ -4668,7 +4668,9 @@ ever archived as "transcript missing" have their rollout on disk, compressed.
   will hide sessions until Temple learns it, but not archive them.
 - **Decoded on this Mac by libzstd**, streaming: Codex's files are tens of MB
   decoded and a read wants their two ends. macOS ships no zstd, neither in
-  Compression nor as a command. The package is `facebook/zstd`, pinned exactly.
+  Compression nor as a command. The package is `facebook/zstd`, pinned
+  exactly, and not below 1.6.0: earlier streaming decoders could expose
+  uninitialized memory on malformed data (CVE-2026-124851).
 - **Decoded on a host by its own `zstd`.** Temple installs nothing on a host.
   Where there is none, the read fails with that reason; the session is still
   found, and never reported missing.
@@ -4690,8 +4692,17 @@ ever archived as "transcript missing" have their rollout on disk, compressed.
 **Costs.** One dependency, in C. Reading a compressed rollout costs a decode
 of all of it, where a plain one costs two 64 KB reads; History keeps what it
 read (ADR-032), so each file costs that once, and the first History after this
-update reads every one (5,295 files here, 5.8 GB decoded: 3.5 s for the `zstd`
-command; Temple's own read was not timed). A read on a host decodes the file up to three times
+update reads every one. Measured 2026-12-23, release build, History's own
+catalog read with nothing kept:
+
+| Mac | rollouts | decoded | whole read | first 200 rows | read again |
+|---|---|---|---|---|---|
+| M6, 12 cores | 1,695 compressed | 1.65 GB | 1.3 s | 0.2 s | 0.05 s |
+| the same, stored plain | 1,695 plain | 1.65 GB | 1.1 s | | |
+| M2, 8 cores | 5,304 compressed, 84 plain | about 5.8 GB | 10.4 to 11.0 s | 0.7 s | 0.3 s |
+
+So decoding is about 15% of it. The rest is the parse any transcript gets, for
+sessions History could not see before. A read on a host decodes the file up to three times
 rather than write its contents to the host's disk. The question
 a pending Codex tab on a host asks still looks at plain rollouts only: it
 wants one begun with the tab.
