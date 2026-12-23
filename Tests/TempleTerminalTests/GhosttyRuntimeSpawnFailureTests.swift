@@ -25,7 +25,7 @@ final class GhosttyRuntimeSpawnFailureTests: XCTestCase {
         func surface(_ surface: TerminalSurface, didUpdateSearchSelected selected: Int?) {}
     }
 
-    private var app: GhosttyApp { GhosttyApp.shared }
+    private var app: GhosttyApp { GhosttyApp.underTest }
     private var creations = 0
 
     override func setUp() {
@@ -40,7 +40,7 @@ final class GhosttyRuntimeSpawnFailureTests: XCTestCase {
             var cfg = cfg
             return ghostty_surface_new(app, &cfg)
         }
-        app.drainMailbox = { [weak app = GhosttyApp.shared] in
+        app.drainMailbox = { [weak app = GhosttyApp.underTest] in
             guard let app, let handle = app.app else { return }
             ghostty_app_tick(handle)
         }

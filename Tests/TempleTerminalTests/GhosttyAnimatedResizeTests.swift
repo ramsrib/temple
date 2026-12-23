@@ -40,7 +40,7 @@ final class GhosttyAnimatedResizeTests: XCTestCase {
     }
 
     private func assertZoomPushesOnlyTheFinalSize(hosted: Bool, file: StaticString = #filePath, line: UInt = #line) throws {
-        let view = GhosttySurfaceView(app: GhosttyApp.shared, appearance: .default)
+        let view = GhosttySurfaceView(app: GhosttyApp.underTest, appearance: .default)
         let window = window(containing: view, hosted: hosted)
         defer { window.close() }
         let before = view.frame.size
@@ -80,7 +80,7 @@ final class GhosttyAnimatedResizeTests: XCTestCase {
     /// Outside a live resize (a sidebar toggle, a window moved by code),
     /// every size still goes straight through.
     func testAnUnanimatedResizeGoesStraightThrough() {
-        let view = GhosttySurfaceView(app: GhosttyApp.shared, appearance: .default)
+        let view = GhosttySurfaceView(app: GhosttyApp.underTest, appearance: .default)
         let window = window(containing: view, hosted: false)
         defer { window.close() }
         var pushes: [CGSize] = []

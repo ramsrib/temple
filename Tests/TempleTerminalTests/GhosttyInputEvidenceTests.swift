@@ -30,7 +30,7 @@ final class GhosttyInputEvidenceTests: XCTestCase {
     }
 
     func testEveryInputPathReportsItself() {
-        let surface = GhosttyTerminalSurface(app: GhosttyApp.shared, appearance: .default)
+        let surface = GhosttyTerminalSurface(app: GhosttyApp.underTest, appearance: .default)
         let recorder = Recorder()
         surface.delegate = recorder
         let view = try! XCTUnwrap(surface.view as? GhosttySurfaceView)
@@ -50,7 +50,7 @@ final class GhosttyInputEvidenceTests: XCTestCase {
     /// ⌃⌥Z, another ⌃ letter. ⌃⇧Z is: Claude Code suspends on it. A layout whose key is not "z" still types the
     /// control character.
     func testOnlyControlZIsTheSuspendKey() {
-        let surface = GhosttyTerminalSurface(app: GhosttyApp.shared, appearance: .default)
+        let surface = GhosttyTerminalSurface(app: GhosttyApp.underTest, appearance: .default)
         let recorder = Recorder()
         surface.delegate = recorder
         let view = try! XCTUnwrap(surface.view as? GhosttySurfaceView)
@@ -75,7 +75,7 @@ final class GhosttyInputEvidenceTests: XCTestCase {
     /// reaches the pty: a click can answer a prompt), and a focus click, a
     /// selection drag or a move does not when it hasn't.
     func testMouseInputCountsOnlyWhenTheProgramCapturesIt() {
-        let surface = GhosttyTerminalSurface(app: GhosttyApp.shared, appearance: .default)
+        let surface = GhosttyTerminalSurface(app: GhosttyApp.underTest, appearance: .default)
         let recorder = Recorder()
         surface.delegate = recorder
         let view = try! XCTUnwrap(surface.view as? GhosttySurfaceView)
@@ -109,7 +109,7 @@ final class GhosttyInputEvidenceTests: XCTestCase {
     /// for the clipboard): the click itself is not input, the paste is,
     /// at the one place every paste is handed over.
     func testAnUncapturedMiddleClickPasteIsInputWhereThePasteIsDelivered() {
-        let surface = GhosttyTerminalSurface(app: GhosttyApp.shared, appearance: .default)
+        let surface = GhosttyTerminalSurface(app: GhosttyApp.underTest, appearance: .default)
         let recorder = Recorder()
         surface.delegate = recorder
         let view = try! XCTUnwrap(surface.view as? GhosttySurfaceView)
@@ -140,7 +140,7 @@ final class GhosttyInputEvidenceTests: XCTestCase {
             func surfaceDidRing(_ surface: TerminalSurface) {}
             func surface(_ surface: TerminalSurface, didPostNotification title: String, body: String) {}
         }
-        let surface = GhosttyTerminalSurface(app: GhosttyApp.shared, appearance: .default)
+        let surface = GhosttyTerminalSurface(app: GhosttyApp.underTest, appearance: .default)
         let recorder = Titles()
         surface.delegate = recorder
         let view = try! XCTUnwrap(surface.view as? GhosttySurfaceView)
@@ -177,7 +177,7 @@ final class GhosttyImagePasteTests: XCTestCase {
         GhosttySurfaceView.clipboard = { pasteboard }
         defer { GhosttySurfaceView.clipboard = { .general } }
 
-        let surface = GhosttyTerminalSurface(app: GhosttyApp.shared, appearance: .default)
+        let surface = GhosttyTerminalSurface(app: GhosttyApp.underTest, appearance: .default)
         let view = try XCTUnwrap(surface.view as? GhosttySurfaceView)
         try surface.start(TerminalCommand(argv: ["/bin/cat"], cwd: "/"))
         defer { surface.terminate() }
@@ -238,7 +238,7 @@ final class GhosttyClipboardAndCompositionTests: XCTestCase {
         let out = dir.appendingPathComponent("in").path
         let script = #"stty raw -echo; printf '\033]52;c;?\007'; exec dd bs=1 count=65536 of="$1" 2>/dev/null"#
 
-        let surface = GhosttyTerminalSurface(app: GhosttyApp.shared, appearance: .default)
+        let surface = GhosttyTerminalSurface(app: GhosttyApp.underTest, appearance: .default)
         let view = try XCTUnwrap(surface.view as? GhosttySurfaceView)
         try surface.start(TerminalCommand(argv: ["/bin/sh", "-c", script, "sh", out], cwd: "/"))
         defer { surface.terminate() }
@@ -277,7 +277,7 @@ final class GhosttyClipboardAndCompositionTests: XCTestCase {
         let out = dir.appendingPathComponent("in").path
         let script = #"stty raw -echo; exec dd bs=1 count=65536 of="$1" 2>/dev/null"#
 
-        let surface = GhosttyTerminalSurface(app: GhosttyApp.shared, appearance: .default)
+        let surface = GhosttyTerminalSurface(app: GhosttyApp.underTest, appearance: .default)
         let view = try XCTUnwrap(surface.view as? GhosttySurfaceView)
         try surface.start(TerminalCommand(argv: ["/bin/sh", "-c", script, "sh", out], cwd: "/"))
         defer { surface.terminate() }
@@ -315,7 +315,7 @@ final class GhosttyClipboardAndCompositionTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let out = dir.appendingPathComponent("in").path
-        let surface = GhosttyTerminalSurface(app: GhosttyApp.shared, appearance: .default)
+        let surface = GhosttyTerminalSurface(app: GhosttyApp.underTest, appearance: .default)
         let view = try XCTUnwrap(surface.view as? GhosttySurfaceView)
         try surface.start(TerminalCommand(argv: ["/bin/sh", "-c", script, "sh", out], cwd: "/"))
         defer { surface.terminate() }

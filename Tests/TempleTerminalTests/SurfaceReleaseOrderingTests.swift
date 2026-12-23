@@ -12,7 +12,7 @@ final class SurfaceReleaseOrderingTests: XCTestCase {
     private enum Event: Equatable { case freed(Int), drained, spawned(Int) }
 
     private var events: [Event] = []
-    private var app: GhosttyApp { GhosttyApp.shared }
+    private var app: GhosttyApp { GhosttyApp.underTest }
 
     override func setUp() {
         super.setUp()
@@ -23,7 +23,7 @@ final class SurfaceReleaseOrderingTests: XCTestCase {
 
     override func tearDown() {
         app.freeSurface = { ghostty_surface_free($0) }
-        app.drainMailbox = { [weak app = GhosttyApp.shared] in
+        app.drainMailbox = { [weak app = GhosttyApp.underTest] in
             guard let app, let handle = app.app else { return }
             ghostty_app_tick(handle)
         }

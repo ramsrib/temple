@@ -31,7 +31,7 @@ final class GhosttyProgramStatusTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let out = dir.appendingPathComponent("in").path
-        let surface = GhosttyTerminalSurface(app: GhosttyApp.shared, appearance: .default)
+        let surface = GhosttyTerminalSurface(app: GhosttyApp.underTest, appearance: .default)
         surface.delegate = recorder
         let view = try XCTUnwrap(surface.view as? GhosttySurfaceView)
         try surface.start(TerminalCommand(argv: ["/bin/sh", "-c", script, "sh", out], cwd: "/"))
