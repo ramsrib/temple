@@ -1117,11 +1117,17 @@ private final class LocalFixture: SourceFixture {
     }
     func breakTransport() throws { throw XCTSkip("a local host has no transport") }
     func dropEvents() throws { local.reconcileEvent(path: root.path, flags: UInt32(kFSEventStreamEventFlagKernelDropped)) }
+    /// One change to the file, whole: staged outside the watched stores and
+    /// renamed into place with its date already set. Written in place and
+    /// dated after, it was two versions, and the live stream could report
+    /// the first as a revision of its own.
     func setCodexHistory(_ data: Data) throws {
         let path = codexRoot.appendingPathComponent("history.jsonl").path
-        try data.write(to: URL(fileURLWithPath: path))
+        let staged = root.appendingPathComponent("history-\(UUID().uuidString)").path
+        try data.write(to: URL(fileURLWithPath: staged))
         clock = clock.addingTimeInterval(1)
-        try FileManager.default.setAttributes([.modificationDate: clock], ofItemAtPath: path)
+        try FileManager.default.setAttributes([.modificationDate: clock], ofItemAtPath: staged)
+        guard rename(staged, path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         local.reconcileEvent(path: path, flags: UInt32(kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemIsFile))
     }
     func existingDirectory() throws -> String {
