@@ -212,6 +212,17 @@ public final class SessionTab: ObservableObject, Identifiable {
     /// Another Temple's name and colour for this session, written by the
     /// launch's join only if that join makes the row (a peer row's Open).
     var carriedMarks: CarriedMarks?
+    /// The session is running already, outside this Temple, or Temple
+    /// couldn't check: nothing was started, and the tab asks (ADR-069).
+    /// Opening the tab again looks again.
+    struct AlreadyRunning: Equatable {
+        /// `.running` or `.unknown`, never `.notSeen`.
+        var check: RunningCheck
+        /// What the open was for, kept for "Open anyway".
+        var freshEnvironment = false
+        var resumeUnconfirmed = false
+    }
+    @Published var alreadyRunning: AlreadyRunning?
     /// Said once in the launch header: the other Temple has a saved tab for
     /// this session too (a peer row's "In a tab on <host>").
     @Published public var peerTabNote: String?

@@ -104,17 +104,15 @@ extension AppModel {
                 guard let tab = controlTab(id, host: nil) else { return notOpenTab(id, host: nil) }
                 guard commit.commit() else { return Self.expired }
                 openSessions.focusOrReconnect(tab)
+                if let key = tab.sessionKey { return await opened(key, force: request.force == true) }
                 bringForward()
-                if let key = tab.sessionKey, let session = await controlDetail(tab, key: key) {
-                    return ControlResponse(session: session)
-                }
                 var session = controlSession(tab)
                 session.activity = await agentActivity(tab, read: false)
                 return ControlResponse(session: session)
             }
             if openSessions.openTab(for: SessionKey(id: id, host: Self.host(request))) == nil,
                let unknown = unknownHost(request.host) { return unknown }
-            return await openSession(id, host: Self.host(request), commit: commit)
+            return await openSession(id, host: Self.host(request), force: request.force == true, commit: commit)
         case .sessionsClose:
             guard let id = request.id else { return .failure(.invalid, "sessions close needs an id") }
             let host = Self.host(request)
@@ -473,17 +471,17 @@ extension AppModel {
     /// ADR-041). A host named for a session Temple has no row of there is
     /// asked directly, as Open Session by ID asks it: a host has no catalog
     /// for History to read.
-    private func openSession(_ id: String, host: HostID, commit: ControlCommit) async -> ControlResponse {
+    private func openSession(_ id: String, host: HostID, force: Bool, commit: ControlCommit) async -> ControlResponse {
         let key = SessionKey(id: id, host: host)
         if !host.isLocal, presentedByID[key] == nil, openSessions.openTab(for: key) == nil {
-            return await openOnHost(id, host: host, commit: commit)
+            return await openOnHost(id, host: host, force: force, commit: commit)
         }
         if let tab = openSessions.openTab(for: key) {
             guard commit.commit() else { return Self.expired }
             // As the sidebar's click: a tab on a host whose client ended
             // reconnects, not only comes forward.
             openSessions.focusOrReconnect(tab)
-            return await opened(key)
+            return await opened(key, force: force)
         }
         guard let lookup = await HistoryReader.lookup(id, hosts: hostRegistry, members: sessions) else {
             return Self.expired  // cancelled: the deadline has answered already
@@ -500,7 +498,7 @@ extension AppModel {
         if let tab = openSessions.openTab(for: key) {
             guard commit.commit() else { return Self.expired }
             openSessions.focusOrReconnect(tab)
-            return await opened(key)
+            return await opened(key, force: force)
         }
         let openTabs = Set(openSessions.tabs.compactMap(\.sessionKey))
         let rows = HistoryReader.rows(facts, members: members(id), archivedProjects: overlay.archivedProjectKeys,
@@ -524,14 +522,14 @@ extension AppModel {
         } else if let catalog = row.catalog {
             openSessions.openSession(catalog)
         }
-        return await opened(key, locatedTranscript: row.catalog?.locator)
+        return await opened(key, force: force, locatedTranscript: row.catalog?.locator)
     }
 
     /// Open on a named host Temple has no row for this id on: that host is
     /// asked for the session (`HostSessionSource.lookup`), and it opens in
     /// the folder its transcript records. "Not found" only when every store
     /// there was listed to the end.
-    private func openOnHost(_ id: String, host: HostID, commit: ControlCommit) async -> ControlResponse {
+    private func openOnHost(_ id: String, host: HostID, force: Bool, commit: ControlCommit) async -> ControlResponse {
         guard let source = hostRegistry.entry(for: host)?.source else {
             return .failure(.refused, "\(host.displayName) isn't connected.")
         }
@@ -566,7 +564,7 @@ extension AppModel {
                                                 title: agent.newSessionTitle, launchDirectory: directory)) else {
             return .failure(.refused, "Temple did not open it.")
         }
-        return await opened(SessionKey(id: id, host: host), locatedTranscript: locator)
+        return await opened(SessionKey(id: id, host: host), force: force, locatedTranscript: locator)
     }
 
     /// Temple's sessions with this id, by host.
@@ -578,14 +576,35 @@ extension AppModel {
         return found
     }
 
+    /// A host is asked whether the session already runs there before
+    /// anything starts, which can take longer than the tab's own report is
+    /// waited for. Kept inside the answer's grace after a commit.
+    private func launchDecided(_ tab: SessionTab) async {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while tab.remote?.phase == .opening, openSessions.tabs.contains(where: { $0 === tab }), ContinuousClock.now < deadline {
+            do { try await Task.sleep(for: .milliseconds(25)) } catch { return }
+        }
+    }
+
     /// The tab has to survive the observation window. Focus can move while
     /// we wait, but a reconnect can remove the tab altogether.
-    private func opened(_ key: SessionKey, locatedTranscript: TranscriptLocator? = nil) async -> ControlResponse {
+    ///
+    /// A session that is running already elsewhere was not started: its tab
+    /// asks, and the command is refused with what the tab says, or with
+    /// `force` answers it (ADR-069).
+    private func opened(_ key: SessionKey, force: Bool, locatedTranscript: TranscriptLocator? = nil) async -> ControlResponse {
         guard let tab = openSessions.activeTab, tab.sessionKey == key else {
             return .failure(.refused, "Temple did not open it.")
         }
         bringForward()
-        guard let session = await controlDetail(tab, key: key, waitForLaunch: true,
+        await launchDecided(tab)
+        // A host that is still deciding has had its wait.
+        let decided = tab.remote?.phase != .opening
+        if force, tab.alreadyRunning != nil { openSessions.openEvenIfRunning(tab) }
+        if let asked = tab.alreadyRunning {
+            return .failure(.refused, RemoteCopy.alreadyRunningCLIRefusal(asked.check, host: key.host), reason: .alreadyRunning)
+        }
+        guard let session = await controlDetail(tab, key: key, waitForLaunch: decided,
                                                 locatedTranscript: locatedTranscript) else {
             return notOpen(key.id, host: key.host, closedDuringOpen: true)
         }

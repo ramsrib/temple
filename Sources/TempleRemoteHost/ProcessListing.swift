@@ -55,11 +55,16 @@ public enum ProcessListing {
         }
         var table: [ProcessEntry] = []
         while let line = lines.next() {
-            let fields = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
-            guard fields.count >= 2, let pid = Int32(fields[0]), let parent = Int32(fields[1]) else { continue }
-            let args = fields.count > 2 ? fields[2].split(separator: " ").map(String.init) : []
-            table.append(ProcessEntry(pid: pid, parent: parent, arguments: args))
+            if let entry = entry(line) { table.append(entry) }
         }
         return .listed(root: root, table: table)
+    }
+
+    /// One line of the table; nil for one that isn't a process.
+    static func entry(_ line: Substring) -> ProcessEntry? {
+        let fields = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+        guard fields.count >= 2, let pid = Int32(fields[0]), let parent = Int32(fields[1]) else { return nil }
+        let args = fields.count > 2 ? fields[2].split(separator: " ").map(String.init) : []
+        return ProcessEntry(pid: pid, parent: parent, arguments: args)
     }
 }

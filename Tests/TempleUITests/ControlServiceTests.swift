@@ -446,10 +446,42 @@ final class ControlServiceTests: XCTestCase {
         let app = model(db, hosts: hosts)
         let start = ContinuousClock.now
         let opened = await ask(app, ControlRequest(.sessionsOpen, id: id, host: host.rawValue))
-        XCTAssertLessThan(start.duration(to: .now), .seconds(3))
+        XCTAssertLessThan(start.duration(to: .now), .seconds(8), "within the grace a committed answer gets (10 s)")
         XCTAssertEqual(opened.session?.title, "Slow session")
         XCTAssertEqual(opened.session?.state, .restored)
         XCTAssertEqual(app.openSessions.activeTab?.remote?.phase, .opening)
+    }
+
+    /// The open that would have put a second agent on a session running in
+    /// the host's own Temple (Mentes 2ab8cce1): refused with where it runs,
+    /// the tab asks, and `--force` is the person's yes.
+    func testOpenRefusesASessionAlreadyRunningThereUnlessForced() async throws {
+        let host = HostID(rawValue: "mac-work")
+        let id = "running-there"
+        let remote = FakeRemoteHost(host.rawValue)
+        remote.runningCheck = .running(.temple)
+        let hosts = HostRegistry(entries: Fixture.hostsWithoutFolderEvidence().entries + [
+            .init(source: FakeHostSource(host: host), launcher: remote),
+        ])
+        let db = try TempleDB.inMemory()
+        Fixture.join([Fixture.row(id, project: "/p", host: host)], to: db)
+        let app = model(db, hosts: hosts)
+
+        let refused = await ask(app, ControlRequest(.sessionsOpen, id: id, host: host.rawValue))
+        XCTAssertNil(refused.session)
+        XCTAssertEqual(refused.error?.code, .refused)
+        XCTAssertEqual(refused.error?.reason, .alreadyRunning)
+        XCTAssertEqual(refused.error?.message, "This session is already running in Temple on mac-work. Opening it in this tab too "
+            + "starts a second agent on the same conversation and files. A tab for it is open in Temple, where you can choose; --force opens it anyway.")
+        let tab = try XCTUnwrap(app.openSessions.openTab(for: SessionKey(id: id, host: host)))
+        XCTAssertEqual(tab.alreadyRunning?.check, .running(.temple))
+        XCTAssertNil(tab.surface)
+        XCTAssertTrue(remote.runs.isEmpty)
+
+        let forced = await ask(app, ControlRequest(.sessionsOpen, id: id, host: host.rawValue, force: true))
+        XCTAssertEqual(forced.session?.state, .running)
+        XCTAssertNil(tab.alreadyRunning)
+        XCTAssertEqual(remote.runs.count, 1)
     }
 
     private func runBuiltCLI(_ arguments: [String]) async throws -> String {

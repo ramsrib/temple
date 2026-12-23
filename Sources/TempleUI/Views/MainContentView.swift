@@ -115,12 +115,14 @@ private struct SessionTerminalView: View {
                         EmptyView()
                     }
                 }
+            } else if let asked = tab.alreadyRunning {
+                alreadyRunning(asked.check)
             } else if case .exited(let status) = tab.activity {
                 launchFailure(status: status)
             }
             // Opened from another Temple's row that has a tab for it there:
             // said once, never a gate (a session may run in two places).
-            if let note = tab.peerTabNote {
+            if let note = tab.peerTabNote, tab.alreadyRunning == nil {
                 notice(symbol: "rectangle.on.rectangle", text: note) {
                     EmptyView()
                 } dismiss: {
@@ -160,7 +162,7 @@ private struct SessionTerminalView: View {
                     }
             } else {
                 Color.clear.onAppear {
-                    guard tab.launchPreparationError == nil, tab.remote == nil else { return }
+                    guard tab.launchPreparationError == nil, tab.remote == nil, tab.alreadyRunning == nil else { return }
                     model.openSessions.activate(tabID: tab.id)
                 }
             }
@@ -180,6 +182,29 @@ private struct SessionTerminalView: View {
         .onChange(of: tab.remote?.phase) { _, phase in
             if case .unknown? = phase { return }
             confirmation = nil
+        }
+    }
+
+    /// The session runs already, or Temple couldn't tell: nothing was
+    /// started, and the person says (ADR-069).
+    private func alreadyRunning(_ check: RunningCheck) -> some View {
+        var text = RemoteCopy.runningUnchecked(tab.host)
+        var reason: String?
+        switch check {
+        case .running(let place): text = RemoteCopy.alreadyRunning(place, host: tab.host)
+        case .unknown(let why): reason = why
+        case .notSeen: break
+        }
+        return VStack(spacing: 0) {
+            notice(symbol: "questionmark.circle", text: text) {
+                Button(RemoteCopy.checkAgainButton) { model.openSessions.checkRunningAgain(tab) }
+                    .help(RemoteCopy.checkAgainHelp)
+                Button(RemoteCopy.openAnywayButton) { model.openSessions.openEvenIfRunning(tab) }
+            } dismiss: {
+                Button(RemoteCopy.cancelOpenButton) { model.openSessions.requestClose(tabID: tab.id) }
+                    .help(RemoteCopy.cancelOpenHelp)
+            }
+            if let reason { diagnosticLines([reason]) }
         }
     }
 

@@ -716,6 +716,18 @@ it. What follows appears for an enabled host only.
   at a time: a second host's line waits until the first is dismissed, and a
   line stops counting a session the moment you stop it (from the sheet, a
   row's menu, or a tab you close), going away when none is left.
+- **A session that is already running.** Before Temple resumes a session, on
+  this Mac or a host, it looks whether one of that machine's processes is
+  already in it: another Temple's tab, a terminal, another app. If so the tab
+  says where, and nothing starts: "This session is already running in Temple
+  on <host>. Opening it in this tab too starts a second agent on the same
+  conversation and files." **Check again** looks again, **Open anyway** opens
+  it, **Close Tab** leaves it alone. If Temple couldn't look (the host didn't
+  answer, or can't list its processes) it says so, with the reason, and asks
+  the same. `temple sessions open` refuses with the same words; `--force`
+  opens it. A host that asks for a password on every connection can't be
+  looked at before its tab connects, so the first resume there asks
+  ([ADR-069](./DECISIONS.md#adr-069--before-resuming-a-session-temple-looks-whether-it-is-already-running)).
 - **When Temple can't tell.** If a host answers and Temple still cannot tell
   whether a session is running there, opening it only tries to attach. **Resume
   anyway…** starts it again from its transcript; the sheet says that the
@@ -1372,7 +1384,7 @@ It ships inside the app at `Temple.app/Contents/Helpers/temple`.
 temple projects ls | get <dir>
 temple sessions ls [--project DIR] [--cli NAME] | search <term> | get <id> [--host NAME]
 temple sessions new [dir] [--cli NAME] [--host NAME] [--prompt TEXT | --prompt-file PATH] [--name TEXT] [--background]
-temple sessions open <id> [--host NAME] | close <id> [--force] [--host NAME]
+temple sessions open <id> [--force] [--host NAME] | close <id> [--force] [--host NAME]
 temple sessions send <id> [MESSAGE | --file PATH] | wait <id>... [--timeout SECONDS] | read <id> [--limit N] [--screen]
 temple history ls [--project DIR] [--cli NAME] | search <term> | get <id> [--host NAME]
 temple --version
@@ -1477,7 +1489,9 @@ it ships in, the same number About shows.
   opened, an archived one is restored. One that cannot resume is refused with
   the reason. A successful open prints the session's name and its state as
   it is now. It waits up to about two seconds after opening for the tab's
-  state and its transcript check.
+  state and its transcript check, and up to five more while a host is asked
+  whether the session already runs there. One that does is refused, with where;
+  `--force` opens it anyway.
 - **`sessions get --json` and `sessions open --json` use the same fields.**
   They report what Temple knows or the agent itself said, never Temple's
   reading of it. `state` is whether the session's process has launched, is
@@ -1527,7 +1541,7 @@ it ships in, the same number About shows.
   `{"error": {"code", "message", "reason"}}`, `reason` (left out when no
   other applies, such as a tab that moved to another session) one of
   `not_runnable`, `blocked`, `exited`, `not_launched`, `not_connected`,
-  `too_long`, `working`, `transcript_unavailable`, `quitting` or
+  `too_long`, `working`, `already_running`, `transcript_unavailable`, `quitting` or
   `outcome_unknown` (Temple may have acted, and its answer was lost; a
   Temple that speaks another protocol says so instead, having done
   nothing). A usage error is text on standard error, with or without

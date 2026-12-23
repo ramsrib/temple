@@ -16,6 +16,8 @@ final class ArgumentParserTests: XCTestCase {
         XCTAssertEqual(parse("sessions new"), .run(Invocation(noun: .sessions, verb: .new)))
         XCTAssertEqual(parse("sessions new ~/repo --cli CLAUDE"),
                        .run(Invocation(noun: .sessions, verb: .new, argument: "~/repo", cli: .claude)))
+        XCTAssertEqual(parse("sessions open abc --force --host box"),
+                       .run(Invocation(noun: .sessions, verb: .open, argument: "abc", host: "box", force: true)))
         XCTAssertEqual(parse("sessions close abc --force"),
                        .run(Invocation(noun: .sessions, verb: .close, argument: "abc", force: true)))
         XCTAssertEqual(parse("history search keychain --cli claude"),

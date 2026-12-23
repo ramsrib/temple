@@ -66,6 +66,9 @@ public enum RemoteOpenResult: Equatable {
     /// transcript found for it (`checked`), or none Temple could check: the
     /// tab offers Start a new session and Discard (and Resume, unchecked).
     case needsDecision(checked: Bool)
+    /// The session is running on the host outside this Temple, or Temple
+    /// couldn't check: nothing was started, and the tab asks (ADR-069).
+    case alreadyRunning(RunningCheck)
     /// A reattach's run has ended: nothing was reserved, created or resumed.
     case ended
     /// A reattach's run is not one to attach to (dismissed, no longer
@@ -321,6 +324,12 @@ public protocol RemoteSessionHost: HostLauncher {
     func open(agent: Agent, sessionID: String, resume: Bool, directory: String, resumeAnyway: Bool,
               startNew: Bool, resumeUnconfirmed: Bool, freshEnvironment: Bool,
               prompt: String?) async throws -> RemoteOpenResult
+    /// `open`, with the person's answer when the session is running there
+    /// already (`.alreadyRunning`): open it even so. Without it, a run is
+    /// never created beside one that is seen or can't be ruled out.
+    func open(agent: Agent, sessionID: String, resume: Bool, directory: String, resumeAnyway: Bool,
+              startNew: Bool, resumeUnconfirmed: Bool, freshEnvironment: Bool,
+              prompt: String?, evenIfRunning: Bool) async throws -> RemoteOpenResult
     /// The automatic check; claims before it answers `.adopted`.
     func identify(_ handle: String) async -> RemoteIdentity
     /// The candidates to ask about; never adopts.
@@ -479,6 +488,42 @@ public enum RemoteCopy {
 
     public static func disconnected(_ host: String) -> String {
         "Disconnected from \(host). The session is still running there."
+    }
+
+    /// The session runs already where it was about to be opened (ADR-069):
+    /// where, and what a second copy does. Said on this Mac and on a host.
+    public static func alreadyRunning(_ place: RunningPlace, host: HostID) -> String {
+        let on = host.isLocal ? "this Mac" : displayHost(host.rawValue)
+        let place = switch place {
+        case .temple: host.isLocal ? "in another Temple on \(on)" : "in Temple on \(on)"
+        case .app(let name): "in \(name) on \(on)"
+        case .tmux: "in tmux on \(on)"
+        case .ssh: "in an ssh shell on \(on)"
+        case .unnamed: "on \(on)"
+        }
+        return "This session is already running \(place). Opening it in this tab too starts a second agent on the same conversation and files."
+    }
+
+    /// The look failed: why goes on the line beneath.
+    public static func runningUnchecked(_ host: HostID) -> String {
+        "Temple couldn't check whether this session is already running on \(host.isLocal ? "this Mac" : displayHost(host.rawValue))."
+    }
+
+    public static let openAnywayButton = "Open anyway"
+    public static let checkAgainButton = "Check again"
+    public static let checkAgainHelp = "Look again, and open the session if nothing else is running it"
+    public static let cancelOpenButton = "Close Tab"
+    public static let cancelOpenHelp = "Nothing is stopped"
+
+    /// The command line's refusal for either.
+    public static func alreadyRunningCLIRefusal(_ check: RunningCheck, host: HostID) -> String {
+        let fact = switch check {
+        case .running(let place): alreadyRunning(place, host: host)
+        case .unknown(let reason): "\(runningUnchecked(host)) (\(trimmed(reason)))"
+        case .notSeen: ""
+        }
+        // The plain host name: this is read by scripts too.
+        return "\(fact) A tab for it is open in Temple, where you can choose; --force opens it anyway.".replacingOccurrences(of: "\u{2011}", with: "-")
     }
 
     /// The host isn't answering, or an attach to it failed on the way. The
@@ -1283,5 +1328,13 @@ public extension RemoteSessionHost {
               prompt: String?) async throws -> RemoteOpenResult {
         try await open(agent: agent, sessionID: sessionID, resume: resume, directory: directory, resumeAnyway: resumeAnyway,
                        startNew: startNew, resumeUnconfirmed: resumeUnconfirmed, freshEnvironment: freshEnvironment)
+    }
+
+    func open(agent: Agent, sessionID: String, resume: Bool, directory: String, resumeAnyway: Bool,
+              startNew: Bool, resumeUnconfirmed: Bool, freshEnvironment: Bool,
+              prompt: String?, evenIfRunning: Bool) async throws -> RemoteOpenResult {
+        try await open(agent: agent, sessionID: sessionID, resume: resume, directory: directory, resumeAnyway: resumeAnyway,
+                       startNew: startNew, resumeUnconfirmed: resumeUnconfirmed, freshEnvironment: freshEnvironment,
+                       prompt: prompt)
     }
 }

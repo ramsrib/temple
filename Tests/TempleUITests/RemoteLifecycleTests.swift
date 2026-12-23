@@ -85,6 +85,27 @@ final class FakeRemoteHost: RemoteSessionHost {
 
     /// Each open's `freshEnvironment` (Restart, ADR-049), by session.
     private(set) var freshOpens: [(sessionID: String, fresh: Bool)] = []
+    /// What the host says of a session about to be resumed there (ADR-069):
+    /// anything but `.notSeen` stops a creation, unless asked for anyway.
+    var runningCheck: RunningCheck = .notSeen
+    /// Each open's `evenIfRunning`.
+    private(set) var evenIfRunningOpens: [Bool] = []
+    func open(agent: Agent, sessionID: String, resume: Bool, directory: String, resumeAnyway: Bool,
+              startNew: Bool, resumeUnconfirmed: Bool, freshEnvironment: Bool,
+              prompt: String?, evenIfRunning: Bool) async throws -> RemoteOpenResult {
+        evenIfRunningOpens.append(evenIfRunning)
+        if resume, !startNew, !resumeAnyway, !evenIfRunning, live(sessionID) == nil, runningCheck != .notSeen,
+           !decision || resumeUnconfirmed {
+            opens.append((sessionID, resume, directory, resumeAnyway, startNew, resumeUnconfirmed))
+            freshOpens.append((sessionID, freshEnvironment))
+            if let openGate { await openGate() }
+            return .alreadyRunning(runningCheck)
+        }
+        return try await open(agent: agent, sessionID: sessionID, resume: resume, directory: directory, resumeAnyway: resumeAnyway,
+                              startNew: startNew, resumeUnconfirmed: resumeUnconfirmed, freshEnvironment: freshEnvironment,
+                              prompt: prompt)
+    }
+
     func open(agent: Agent, sessionID: String, resume: Bool, directory: String, resumeAnyway: Bool,
               startNew: Bool, resumeUnconfirmed: Bool, freshEnvironment: Bool) async throws -> RemoteOpenResult {
         opens.append((sessionID, resume, directory, resumeAnyway, startNew, resumeUnconfirmed))
@@ -1149,6 +1170,70 @@ final class RemoteLifecycleTests: XCTestCase {
         remote.liveness = .present
         await settle(self.factory.created.count == 2 && tab.hasLiveProcess, "reattached once the host answered")
         XCTAssertEqual(factory.created.last?.startedCommand?.argv, ["ssh", "attach", "h1"])
+    }
+
+    // MARK: A session that is running there already (ADR-069)
+
+    /// A row opened where the host won't start it.
+    private func askedRow() -> SessionTab {
+        let row = Fixture.row("s1", project: "/home/u/project", host: hostID)
+        rows[row.id] = row
+        model.openSession(row)
+        return model.activeTab!
+    }
+
+    func testASessionRunningThereAlreadyIsAskedAboutNotOpened() async throws {
+        remote.runningCheck = .running(.temple)
+        let tab = askedRow()
+        await settle(tab.alreadyRunning != nil)
+        XCTAssertEqual(tab.alreadyRunning?.check, .running(.temple))
+        XCTAssertNil(tab.remote)
+        XCTAssertTrue(factory.created.isEmpty)
+        XCTAssertTrue(remote.runs.isEmpty)
+        // Opening the tab again looks again, and still starts nothing.
+        model.activate(tabID: tab.id)
+        await settle(self.remote.opens.count == 2 && tab.alreadyRunning != nil)
+        XCTAssertTrue(remote.runs.isEmpty)
+        model.openEvenIfRunning(tab)
+        await settle(tab.hasLiveProcess)
+        XCTAssertNil(tab.alreadyRunning)
+        XCTAssertEqual(remote.evenIfRunningOpens, [false, false, true])
+        XCTAssertEqual(factory.created.last?.startedCommand?.argv, ["ssh", "create", "h1"])
+    }
+
+    func testOnceTheOtherCopyIsGoneCheckAgainOpensTheSession() async throws {
+        remote.runningCheck = .unknown(reason: "this host has neither /proc nor lsof")
+        let tab = askedRow()
+        await settle(tab.alreadyRunning != nil)
+        remote.runningCheck = .notSeen
+        model.checkRunningAgain(tab)
+        await settle(tab.hasLiveProcess)
+        XCTAssertNil(tab.alreadyRunning)
+        XCTAssertEqual(remote.evenIfRunningOpens, [false, false])
+    }
+
+    func testClosingTheAskingTabAsksTheHostNothing() async throws {
+        remote.runningCheck = .running(.app("Ghostty"))
+        let tab = askedRow()
+        await settle(tab.alreadyRunning != nil)
+        model.requestClose(tabID: tab.id)
+        XCTAssertTrue(model.tabs.isEmpty)
+        XCTAssertNil(model.pendingRemoteCloseTabID)
+        XCTAssertTrue(remote.stops.isEmpty)
+    }
+
+    /// "Open anyway" after "Try to resume" carries that answer: it does not
+    /// ask about the transcript again.
+    func testOpenAnywayKeepsWhatTheOpenWasFor() async throws {
+        remote.decision = true; remote.decisionChecked = false
+        remote.runningCheck = .running(.tmux)
+        let tab = askedRow()
+        await settle(tab.remote?.phase == .needsDecision(checked: false))
+        model.remoteTabs.resumeUnconfirmed(tab)
+        await settle(tab.alreadyRunning != nil)
+        model.openEvenIfRunning(tab)
+        await settle(tab.hasLiveProcess)
+        XCTAssertEqual(remote.opens.last?.resumeUnconfirmed, true)
     }
 
     // MARK: Waiting for a host that isn't answering (ADR-068)

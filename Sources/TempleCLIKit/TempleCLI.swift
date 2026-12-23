@@ -205,7 +205,8 @@ private struct Runner {
             request = ControlRequest(.sessionsSend, id: invocation.argument, host: invocation.host, text: text)
             acts = true
         case (.sessions, .open):
-            request = ControlRequest(.sessionsOpen, id: invocation.argument, host: invocation.host)
+            request = ControlRequest(.sessionsOpen, id: invocation.argument, host: invocation.host,
+                                     force: invocation.force ? true : nil)
             launches = true
         case (.sessions, .close):
             request = ControlRequest(.sessionsClose, id: invocation.argument, host: invocation.host, force: invocation.force)

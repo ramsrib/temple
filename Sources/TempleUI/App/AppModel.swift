@@ -1115,6 +1115,7 @@ public final class AppModel: ObservableObject {
         openSessions.titleHandler = { [weak self] key, title in
             self?.overlay.recordGeneratedTitle(title, for: key)
         }
+        openSessions.runningHere = { LocalHostLauncher.runningCheck($0, sessionID: $1, tabs: $2) }
         // Whatever a tab runs is a Temple session from then on — including one
         // resumed from elsewhere, which is how it joins the sidebar.
         openSessions.openedHandler = { [weak self] open in

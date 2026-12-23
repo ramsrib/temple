@@ -276,6 +276,7 @@ add `reason`:
 | `not_launched` | `send` |
 | `not_connected` | `send` |
 | `too_long` | `new`, `send` |
+| `already_running` | `open`: the session runs outside this Temple, or that couldn't be checked; `--force` opens it anyway (ADR-069) |
 | `quitting` | every action, `wait` |
 | `outcome_unknown` | `new`, `send`, `close`: Temple acted, and the answer was lost (the socket's committed-then-expired case, `ControlSocket`) |
 

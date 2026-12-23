@@ -319,6 +319,9 @@ public struct ControlError: Codable, Equatable, Sendable, Error {
         case outcomeUnknown = "outcome_unknown"
         /// `close`: its agent is working (`--force` closes it anyway).
         case working
+        /// `open`: the session is running already, outside this Temple, or
+        /// that couldn't be checked (`--force` opens it anyway).
+        case alreadyRunning = "already_running"
         /// The session's transcript exists but could not be read now, so
         /// what a message would answer could not be told apart: nothing was
         /// typed.

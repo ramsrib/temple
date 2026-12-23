@@ -4786,3 +4786,69 @@ proves a restart. A new launch reads one or two more files on the host
 (about 20 ms on a Mac), and a check that tmux can't answer asks one more
 question. A pending Codex or Antigravity tab has no id to resume, so it ends
 as it does today.
+
+## ADR-069 — Before resuming a session, Temple looks whether it is already running
+
+**Date:** 2026-12-23 · **Status:** Accepted (Mentes 2ab8cce1)
+
+**Context.** A session was open and idle in the work laptop's own Temple.
+Opening it there from another Mac would have started a second
+`claude --resume` on the same transcript with no warning: this Temple's run
+store knows only its own runs. Two copies fork the conversation and edit the
+same folder. A session resumed in a plain terminal is the same case, on a
+host and on this Mac.
+
+**Decision.** Just before Temple starts an agent that resumes a session, it
+looks for one that already runs it, on the machine it is about to start on.
+
+- **What counts as running** (`RunningFacts`, one judgement for this Mac and
+  hosts). The agent's own program, by the path it was started as, and one of:
+  - Claude Code: its process file (`sessions/<pid>.json`), which names the
+    conversation the process is in now and follows `/clear`, `/resume` and
+    `/restart`. It beats the command line. A process without one is judged by
+    its command line (`--resume <id>`, `--session-id <id>`).
+  - Codex and Antigravity: the rollout or presence lock the process has open,
+    else its command line, unless it has another session's file open.
+  - Not Codex's shared background server: a new `codex resume` joins it.
+- **How it is read.** On a host, one script over the ssh connection already
+  there: the process files, the open files (`/proc` or `lsof`), then `ps`. On
+  this Mac, the kernel and the same files, in process. Nothing is written, and
+  no Temple talks to another.
+- **There are three answers, and "not running" isn't one of them**: nothing
+  seen, running (and where), or couldn't check (and why). Only the first
+  starts an agent. A silent host, a folder that can't be read, a Claude Code
+  process whose file can't be read, or an answer cut short is "couldn't
+  check".
+- **The tab asks.** "This session is already running in Temple on
+  mac-work. Opening it in this tab too starts a second agent on the same
+  conversation and files.", or "Temple couldn't check whether this session is already
+  running on mac-work." with the reason. Check again looks again (so does
+  opening the tab), Open anyway starts it, Close Tab leaves it alone. Where it
+  runs is read from the process's parents: another Temple (or Temple's own
+  tmux server there), an app by name, tmux, ssh.
+- **`temple sessions open` refuses** with the same words (reason
+  `already_running`), leaves the tab asking, and `--force` opens it. This is
+  how the incident would have happened: an agent asked for the open.
+- **On a host, after the run is reserved**, so of two opens from this Mac only
+  one gets that far; the reservation is let go when nothing is started. An
+  attach to Temple's own run starts nothing and is not checked, nor is a new
+  session. Resume anyway already says the original may be running, so it is
+  not asked twice.
+- **Temple's own agents are not a second copy.** On this Mac an agent in an
+  open tab counts by what it is in now, never by its command line; one whose
+  tab was closed is on its way out and doesn't count. On a host, a run Temple
+  ended in the last 15 seconds may still be exiting, so what is found then is
+  looked at twice more, 1.5 s apart.
+
+**Rejected.** Asking the other Temple: it needs one running there, of a
+version that answers, and says nothing of a terminal. A lock file of Temple's
+own: the copy in a terminal would not hold it. Refusing outright: the person
+may know the other copy is dead weight.
+
+**Costs.** A resume on a host takes one more question (about 0.1 to 0.3 s on a
+live connection). A host that needs a password or a code for each connection
+can't be asked before its tab connects, so the first resume there asks "couldn't
+check". A Claude Code too old to keep process files is seen only by its command
+line, so one that was started plainly and then resumed the session inside is
+missed. It is a look, not a lock: a copy started elsewhere a moment later is
+not seen.

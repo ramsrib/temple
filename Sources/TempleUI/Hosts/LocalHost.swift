@@ -23,6 +23,12 @@ extension LocalHostLauncher {
         ProcessTree.descendants(of: pid).map { BackgroundCommands.under(pid, in: $0) }
     }
 
+    /// Whether a session is already running on this Mac outside `tabs`, this
+    /// Temple's own agents (ADR-069).
+    public nonisolated static func runningCheck(_ agent: Agent, sessionID: String, tabs: Set<Int32>) -> RunningCheck {
+        LocalRunningCheck.run(agent: agent, sessionID: sessionID, tabs: tabs)
+    }
+
     /// Continues an agent on this Mac that suspended itself (⌃Z); true when
     /// it was found suspended (ADR-064).
     public nonisolated static func resumeSuspended(_ pid: Int32) -> Bool {

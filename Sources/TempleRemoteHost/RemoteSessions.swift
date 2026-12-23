@@ -48,13 +48,17 @@ public final class RemoteSessions {
         /// The command line's `new --prompt`: the agent's first message, for
         /// a run this open creates new (never a resume or an attach).
         public var prompt: String?
+        /// The user chose to open a session that is running there already,
+        /// or that Temple couldn't check (ADR-069). Resume anyway says as
+        /// much and is not asked again.
+        public var evenIfRunning: Bool
         public init(agent: Agent, sessionID: String, mode: Mode, directory: String, extraArguments: [String] = [],
                     resumeAnyway: Bool = false, startNew: Bool = false, resumeUnconfirmed: Bool = false,
-                    freshEnvironment: Bool = false, prompt: String? = nil) {
+                    freshEnvironment: Bool = false, prompt: String? = nil, evenIfRunning: Bool = false) {
             self.agent = agent; self.sessionID = sessionID; self.mode = mode; self.directory = directory
             self.extraArguments = extraArguments; self.resumeAnyway = resumeAnyway; self.startNew = startNew
             self.resumeUnconfirmed = resumeUnconfirmed; self.freshEnvironment = freshEnvironment
-            self.prompt = prompt
+            self.prompt = prompt; self.evenIfRunning = evenIfRunning
         }
     }
 
@@ -104,6 +108,9 @@ public final class RemoteSessions {
         /// and the host has no transcript for it (`checked`), or Temple
         /// couldn't check (then Resume is offered too).
         case needsDecision(checked: Bool)
+        /// The session is running on the host outside this Temple, or
+        /// Temple couldn't check (never `.notSeen`): nothing was started.
+        case alreadyRunning(RunningCheck)
         /// A reattach's run has ended: nothing was reserved, created or
         /// resumed.
         case ended
@@ -569,6 +576,15 @@ public final class RemoteSessions {
                 return .needsDecision(checked: false)
             }
         case .created(let run):
+            // Asked once the reservation is written, so of two opens only
+            // one gets here; let go again when it must not start.
+            if run.mode == .resume, !request.evenIfRunning {
+                let check = await runningElsewhere(request, excluding: run.handle, verifiedRoot: verifiedRoot)
+                if check != .notSeen {
+                    try await failUnspawned(run.handle, creating: true, reason: "the session may be running there already")
+                    return .alreadyRunning(check)
+                }
+            }
             return .plan(try await createPlan(run, request: request, connection: connection, verifiedRoot: verifiedRoot))
         case .existing(var run):
             // An `ok` written but never collected is recovered before the attach.
@@ -595,6 +611,33 @@ public final class RemoteSessions {
             return .plan(try await attachPlan(run, connection: connection,
                                               agentArgv: agentArgv(run.agent, sessionID: request.sessionID,
                                                                    resume: run.mode == .resume, extra: request.extraArguments)))
+        }
+    }
+
+    /// How long after a run's end its agent may still be on its way out,
+    /// and how long that is given before it counts as running.
+    private static let exitWindow: TimeInterval = 15
+    var exitGrace: TimeInterval = 1.5
+
+    /// Whether the session runs on the host outside Temple's runs of it
+    /// (ADR-069). A run Temple ended a moment ago (Restart, a close and an
+    /// open) may still be exiting: what is found then is looked at again.
+    private func runningElsewhere(_ request: OpenRequest, excluding handle: String,
+                                  verifiedRoot: RemoteEnvironment.ClaudeConfig?) async -> RunningCheck {
+        let exec: RemoteExec
+        do { exec = try await queryExec() } catch { return .unknown(reason: error.localizedDescription) }
+        let latest = await latestRelevantRun(sessionID: request.sessionID, excluding: handle)
+        var roots: [String] = []
+        if request.agent == .claude {
+            for case .set(let root)? in [verifiedRoot, latest.flatMap(Self.effectiveRoot), launchConfig]
+            where root.hasPrefix("/") && !roots.contains(root) { roots.append(root) }
+        }
+        var looks = latest?.endedAt.map { now().timeIntervalSince($0) < Self.exitWindow } == true ? 3 : 1
+        while true {
+            let check = await HostRunningCheck.run(agent: request.agent, sessionID: request.sessionID, roots: roots, using: exec)
+            looks -= 1
+            guard case .running = check, looks > 0, !Task.isCancelled else { return check }
+            try? await Task.sleep(nanoseconds: UInt64(exitGrace * 1_000_000_000))
         }
     }
 

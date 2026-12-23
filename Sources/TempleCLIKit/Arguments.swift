@@ -70,8 +70,8 @@ public struct Invocation: Equatable, Sendable {
         case (.sessions, .search), (.history, .search): flags.insert("--cli")
         case (.sessions, .new):
             flags.formUnion(["--cli", "--host", "--prompt", "--prompt-file", "--name", "--background"])
-        case (.sessions, .close): flags.formUnion(["--force", "--host"])
-        case (.sessions, .get), (.sessions, .open), (.history, .get): flags.insert("--host")
+        case (.sessions, .close), (.sessions, .open): flags.formUnion(["--force", "--host"])
+        case (.sessions, .get), (.history, .get): flags.insert("--host")
         case (.sessions, .wait): flags.formUnion(["--host", "--timeout"])
         case (.sessions, .read): flags.formUnion(["--host", "--limit", "--screen"])
         case (.sessions, .send): flags.formUnion(["--host", "--file"])
@@ -294,7 +294,8 @@ public enum ArgumentParser {
               --limit <n>        read: how many messages, yours and its agent's
                                  (default 20)
               --screen           read: also what its terminal shows now
-              --force            close: even while its agent is working
+              --force            close: even while its agent is working;
+                                 open: even if it is already running elsewhere
               --host <name>      the machine an <id> is on (default: this Mac);
                                  new: start it there, in that machine's folder
               --json             Machine-readable output. A refusal is JSON on

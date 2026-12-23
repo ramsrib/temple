@@ -667,7 +667,9 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     }
 
     /// Spawn the surface for a session tab on first activation (lazy restore).
-    func ensureSurface(for tab: SessionTab) {
+    /// `evenIfRunning`: the person was told the session is running already
+    /// (or that Temple couldn't check) and chose to open it (ADR-069).
+    func ensureSurface(for tab: SessionTab, evenIfRunning: Bool = false) {
         guard !isQuitting, tab.kind == .session, tab.surface == nil else { return }
         guard let launcher = launcherForHost(tab.host) else {
             TempleUILog.launch.notice("host has no launcher: \(tab.host.rawValue, privacy: .public)")
@@ -694,8 +696,19 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
             return
         }
         if let remote = launcher as? RemoteSessionHost {
-            remoteTabs.ensureSurface(for: tab, on: remote, resumeAnyway: false)
+            remoteTabs.ensureSurface(for: tab, on: remote, resumeAnyway: false,
+                                     resumeUnconfirmed: evenIfRunning && tab.alreadyRunning?.resumeUnconfirmed == true,
+                                     evenIfRunning: evenIfRunning)
             return
+        }
+        tab.alreadyRunning = nil
+        if tab.isResume, !evenIfRunning, let sid = tab.sessionID {
+            let agents = Set(tabs.compactMap { $0.hasLiveProcess ? $0.agentPID : nil })
+            let check = runningHere(tab.agent, sid, agents)
+            if check != .notSeen {
+                tab.alreadyRunning = SessionTab.AlreadyRunning(check: check)
+                return
+            }
         }
         let spec = AgentLaunchSpec(agent: tab.agent,
             mode: tab.isResume ? .resume(sessionID: tab.sessionID!) : .new(sessionID: tab.sessionID),
@@ -1325,6 +1338,24 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
 
     /// Restart's command checks still out: one per tab at a time.
     var restartChecksInFlight: Set<SessionTab.ID> = []
+
+    /// Whether a session is already running on this Mac, given the agents of
+    /// this Temple's own tabs. `AppModel` sets the real one.
+    var runningHere: (Agent, String, Set<Int32>) -> RunningCheck = { _, _, _ in .notSeen }
+
+    /// Open anyway: the tab's question is answered, and it opens.
+    public func openEvenIfRunning(_ tab: SessionTab) {
+        guard tab.alreadyRunning != nil, !tab.hasSurface else { return }
+        ensureSurface(for: tab, evenIfRunning: true)
+        if activeTabID == tab.id { tab.surface?.focus() }
+    }
+
+    /// Looks again, as opening the tab does.
+    public func checkRunningAgain(_ tab: SessionTab) {
+        guard tab.alreadyRunning != nil else { return }
+        ensureSurface(for: tab)
+        if activeTabID == tab.id { tab.surface?.focus() }
+    }
 
     /// The commands an agent here has running (tests stand in for it); nil
     /// when the process table couldn't be read.

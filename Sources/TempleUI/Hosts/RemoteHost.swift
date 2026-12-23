@@ -97,13 +97,22 @@ final class RemoteHostLauncher: RemoteSessionHost {
     func open(agent: Agent, sessionID: String, resume: Bool, directory: String, resumeAnyway: Bool,
               startNew: Bool, resumeUnconfirmed: Bool, freshEnvironment: Bool,
               prompt: String?) async throws -> RemoteOpenResult {
+        try await open(agent: agent, sessionID: sessionID, resume: resume, directory: directory, resumeAnyway: resumeAnyway,
+                       startNew: startNew, resumeUnconfirmed: resumeUnconfirmed, freshEnvironment: freshEnvironment,
+                       prompt: prompt, evenIfRunning: false)
+    }
+
+    func open(agent: Agent, sessionID: String, resume: Bool, directory: String, resumeAnyway: Bool,
+              startNew: Bool, resumeUnconfirmed: Bool, freshEnvironment: Bool,
+              prompt: String?, evenIfRunning: Bool) async throws -> RemoteOpenResult {
         let outcome: RemoteSessions.OpenOutcome
         do {
             outcome = try await sessions.open(.init(agent: agent, sessionID: sessionID, mode: resume ? .resume : .new,
                                                     directory: directory, extraArguments: extraArgs(agent),
                                                     resumeAnyway: resumeAnyway, startNew: startNew,
                                                     resumeUnconfirmed: resumeUnconfirmed,
-                                                    freshEnvironment: freshEnvironment, prompt: prompt))
+                                                    freshEnvironment: freshEnvironment, prompt: prompt,
+                                                    evenIfRunning: evenIfRunning))
         } catch let failure as AttachPreparationFailed {
             // An ordinary open (a restored tab, the sidebar) that found the
             // session's run live and failed attaching: bound to that run all
@@ -131,6 +140,8 @@ final class RemoteHostLauncher: RemoteSessionHost {
         switch outcome {
         case .needsDecision(let checked):
             return .needsDecision(checked: checked)
+        case .alreadyRunning(let check):
+            return .alreadyRunning(check)
         case .ended:
             return .ended
         case .unavailable:

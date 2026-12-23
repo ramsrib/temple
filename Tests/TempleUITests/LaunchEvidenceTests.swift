@@ -21,6 +21,56 @@ final class LaunchEvidenceTests: XCTestCase {
         return (model, factory)
     }
 
+    /// A session running already on this Mac, in a terminal or another
+    /// Temple: nothing starts, nothing is recorded, and the tab asks
+    /// (ADR-069).
+    func testASessionRunningAlreadyIsAskedAboutBeforeItIsResumedHere() throws {
+        let (model, factory) = model(ScriptedLauncher(reports: false))
+        var opened = 0
+        model.openedHandler = { _ in opened += 1; return .joined }
+        var asked: [String] = []
+        var answer = RunningCheck.running(.app("Ghostty"))
+        model.runningHere = { agent, id, _ in asked.append("\(agent.rawValue) \(id)"); return answer }
+        model.openSession(Fixture.session("s", project: "/p"))
+        let tab = try XCTUnwrap(model.activeTab)
+        XCTAssertEqual(tab.alreadyRunning?.check, .running(.app("Ghostty")))
+        XCTAssertTrue(factory.created.isEmpty)
+        XCTAssertEqual(opened, 0)
+        XCTAssertEqual(asked, ["claude s"])
+
+        answer = .unknown(reason: "the process list couldn't be read")
+        model.checkRunningAgain(tab)
+        XCTAssertEqual(tab.alreadyRunning?.check, answer)
+        XCTAssertTrue(factory.created.isEmpty)
+
+        model.openEvenIfRunning(tab)
+        XCTAssertNil(tab.alreadyRunning)
+        XCTAssertEqual(factory.created.count, 1)
+        XCTAssertEqual(asked.count, 2, "the answer is not asked about again")
+    }
+
+    func testANewSessionIsNotLookedFor() {
+        let (model, factory) = model(ScriptedLauncher(reports: false))
+        model.runningHere = { _, _, _ in XCTFail("nothing can be running it"); return .notSeen }
+        model.newSession(agent: .claude, project: ProjectKey(host: .local, path: "/p"))
+        XCTAssertEqual(factory.created.count, 1)
+    }
+
+    /// What the band and the command line say, whole.
+    func testTheQuestionSaysWhereItRuns() {
+        let box = HostID(rawValue: "box")
+        let tail = " Opening it in this tab too starts a second agent on the same conversation and files."
+        XCTAssertEqual(RemoteCopy.alreadyRunning(.temple, host: .local), "This session is already running in another Temple on this Mac." + tail)
+        XCTAssertEqual(RemoteCopy.alreadyRunning(.app("Ghostty"), host: .local), "This session is already running in Ghostty on this Mac." + tail)
+        XCTAssertEqual(RemoteCopy.alreadyRunning(.temple, host: box), "This session is already running in Temple on box." + tail)
+        XCTAssertEqual(RemoteCopy.alreadyRunning(.tmux, host: box), "This session is already running in tmux on box." + tail)
+        XCTAssertEqual(RemoteCopy.alreadyRunning(.ssh, host: box), "This session is already running in an ssh shell on box." + tail)
+        XCTAssertEqual(RemoteCopy.alreadyRunning(.unnamed, host: box), "This session is already running on box." + tail)
+        XCTAssertEqual(RemoteCopy.alreadyRunningCLIRefusal(.unknown(reason: "timed out."), host: box),
+                       "Temple couldn't check whether this session is already running on box. (timed out) "
+                       + "A tab for it is open in Temple, where you can choose; --force opens it anyway.")
+    }
+
     func testAHostThatCannotReportRecordsNothingEvenAfterASuccessfulStart() throws {
         let launcher = ScriptedLauncher(reports: false)
         let (model, factory) = model(launcher)

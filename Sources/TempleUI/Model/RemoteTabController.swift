@@ -129,11 +129,14 @@ public final class RemoteTabController {
     /// resume; one no longer tracked leaves the tab Unknown. The explicit
     /// ways out (Resume anyway, Start a new session, Resume) are not bound.
     func ensureSurface(for tab: SessionTab, on host: RemoteSessionHost, resumeAnyway: Bool,
-                       startNew: Bool = false, resumeUnconfirmed: Bool = false, automatic: Bool = false) {
+                       startNew: Bool = false, resumeUnconfirmed: Bool = false, automatic: Bool = false,
+                       evenIfRunning: Bool = false) {
         // One open at a time: a second activation while the first decides
         // would race it for the same run.
         if tab.remote?.phase == .opening { return }
         endRecheck(tab)
+        let asked = tab.alreadyRunning
+        tab.alreadyRunning = nil
         guard let sid = tab.sessionID else {
             // A new Codex or Antigravity session: the agent mints the id, so
             // the run starts pending and is identified later (phase 1b,
@@ -168,7 +171,7 @@ public final class RemoteTabController {
         // Temple's own retries continue the schedule; a person's open starts it over.
         state.preparationFailures = automatic ? (tab.remote?.preparationFailures ?? 0) : 0
         state.recheckSpent = automatic ? (tab.remote?.recheckSpent ?? 0) : 0
-        state.freshEnvironment = tab.remote?.freshEnvironment ?? false
+        state.freshEnvironment = tab.remote?.freshEnvironment ?? asked?.freshEnvironment ?? false
         let fresh = state.freshEnvironment
         // The run a reattach is bound to is the tab's from the start, so a
         // Stop for it finds the tab while the open is out.
@@ -205,13 +208,13 @@ public final class RemoteTabController {
                         result = .success(try await host.open(agent: agent, sessionID: sid, resume: resume, directory: directory,
                                                               resumeAnyway: resumeAnyway, startNew: startNew,
                                                               resumeUnconfirmed: resumeUnconfirmed, freshEnvironment: fresh,
-                                                              prompt: prompt))
+                                                              prompt: prompt, evenIfRunning: evenIfRunning))
                     }
                 } else {
                     result = .success(try await host.open(agent: agent, sessionID: sid, resume: resume, directory: directory,
                                                           resumeAnyway: resumeAnyway, startNew: startNew,
                                                           resumeUnconfirmed: resumeUnconfirmed, freshEnvironment: fresh,
-                                                          prompt: prompt))
+                                                          prompt: prompt, evenIfRunning: evenIfRunning))
                 }
             } catch {
                 result = .failure(error)
@@ -253,6 +256,11 @@ public final class RemoteTabController {
                 tab.activity = .exited(status: -1)
             case .success(.needsDecision(let checked)):
                 tab.remote?.phase = .needsDecision(checked: checked)
+            case .success(.alreadyRunning(let check)):
+                // Nothing was started, so the tab has no run: it asks.
+                tab.remote = nil
+                tab.alreadyRunning = SessionTab.AlreadyRunning(check: check, freshEnvironment: fresh,
+                                                               resumeUnconfirmed: resumeUnconfirmed)
             case .success(.ended):
                 // The run ended between the host's "present" and this
                 // attach: the session is gone, and said so.

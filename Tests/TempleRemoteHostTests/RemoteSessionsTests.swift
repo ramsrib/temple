@@ -91,6 +91,113 @@ final class RemoteSessionsTests: XCTestCase {
         try store.insert(run)
     }
 
+    // MARK: A session that is running there already (ADR-069)
+
+    /// A process that is `name` as the host's `ps` shows it.
+    private func agent(_ host: StandIn, _ name: String, script: String = "sleep 30; :", _ arguments: [String] = []) throws -> Process {
+        let program = host.home + "/" + name
+        try? FileManager.default.createSymbolicLink(atPath: program, withDestinationPath: "/bin/bash")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: program)
+        process.arguments = ["-c", script, name] + arguments
+        try process.run()
+        return process
+    }
+
+    /// The incident (Mentes 2ab8cce1): the session is open in the host's own
+    /// Temple, and resuming it from here would start a second agent.
+    func testASessionRunningOnTheHostIsNotResumedUnlessAsked() async throws {
+        let host = StandIn()
+        let store = try RemoteStateStore()
+        let sessions = controller(host, store: store)
+        let other = try agent(host, "claude")
+        defer { other.terminate() }
+        host.tree.write("home/.claude/sessions/\(other.processIdentifier).json",
+                        #"{"pid":\#(other.processIdentifier),"sessionId":"sess-1","cwd":"/p"}"#)
+        let outcome = try await sessions.open(request(.resume))
+        guard case .alreadyRunning(.running) = outcome else { return XCTFail("\(outcome)") }
+        let run = try XCTUnwrap(try store.runs(host: record.host).first)
+        XCTAssertEqual(run.creation, .failed)
+        XCTAssertTrue(run.isEnded, "the reservation is let go")
+        let live = await sessions.liveRun(sessionID: "sess-1")
+        XCTAssertNil(live)
+
+        var anyway = request(.resume)
+        anyway.evenIfRunning = true
+        let plan = try plan(await sessions.open(anyway))
+        XCTAssertTrue(plan.creating)
+        XCTAssertEqual(plan.agentArgv.suffix(2), ["--resume", "sess-1"])
+        try await sessions.abandon(plan.handle, reason: "test")
+
+        // Its process moves to another conversation (`/clear`): free again.
+        host.tree.write("home/.claude/sessions/\(other.processIdentifier).json", #"{"sessionId":"sess-2"}"#)
+        let free = try self.plan(await sessions.open(request(.resume)))
+        XCTAssertTrue(free.creating)
+    }
+
+    /// A Claude started with another config root keeps its files there.
+    func testTheRootTheSessionRanWithIsLookedInToo() async throws {
+        let host = StandIn()
+        let store = try RemoteStateStore()
+        try insertRun(store) {
+            $0.conversation = .confirmed; $0.endedAt = Date().addingTimeInterval(-60); $0.endEvidence = .killed
+            $0.claudeConfig = .set("cfg dir"); $0.directory = host.home
+        }
+        let other = try agent(host, "claude")
+        defer { other.terminate() }
+        host.tree.write("home/cfg dir/sessions/\(other.processIdentifier).json", #"{"sessionId":"sess-1"}"#)
+        let outcome = try await controller(host, store: store).open(request(.resume))
+        guard case .alreadyRunning(.running) = outcome else { return XCTFail("\(outcome)") }
+    }
+
+    /// The agent of a run Temple ended a moment ago is given time to go.
+    func testAnAgentOnItsWayOutIsNotASecondCopy() async throws {
+        let host = StandIn()
+        let store = try RemoteStateStore()
+        try insertRun(store) { $0.conversation = .confirmed; $0.endedAt = Date(); $0.endEvidence = .killed }
+        let sessions = controller(host, store: store)
+        sessions.exitGrace = 1
+        let leaving = try agent(host, "claude", script: "sleep 0.7; :", ["--resume", "sess-1"])
+        defer { leaving.terminate() }
+        let plan = try plan(await sessions.open(request(.resume)))
+        XCTAssertTrue(plan.creating)
+    }
+
+    func testAHostThatCannotBeAskedIsNotTakenAsNotRunning() async throws {
+        let host = StandIn()
+        let store = try RemoteStateStore()
+        let silent = try await controller(host, store: store, failing: true).open(request(.resume))
+        XCTAssertEqual(silent, .alreadyRunning(.unknown(reason: "ssh: connect to host box port 22: Operation timed out")))
+        host.tree.write("bin/ps", "#!/bin/sh\necho 'ps: not here' >&2\nexit 1\n", executable: true)
+        let noTable = await HostRunningCheck.run(agent: .claude, sessionID: "sess-1", roots: [], using: host.exec)
+        XCTAssertEqual(noTable, .unknown(reason: "ps: not here"))
+        // A new session has no copy to look for, and nothing is asked.
+        let fresh = try plan(await controller(host, store: store, failing: true, masterFlag: Flag(false)).open(request(.new)))
+        XCTAssertTrue(fresh.creating)
+    }
+
+    func testCodexOnAHostIsFoundByTheRolloutItHasOpen() async throws {
+        let host = StandIn()
+        let id = "0199aaaa-1111-7222-8333-444455556666"
+        let rollout = host.home + "/rollout-2026-12-20T10-00-00-\(id).jsonl"
+        let other = try agent(host, "codex", script: "exec 3>'\(rollout)'; echo; sleep 30; :")
+        defer { other.terminate() }
+        _ = await until { FileManager.default.fileExists(atPath: rollout) }
+        let found = await HostRunningCheck.run(agent: .codex, sessionID: id, roots: [], using: host.exec)
+        guard case .running = found else { return XCTFail("\(found)") }
+        let none = await HostRunningCheck.run(agent: .codex, sessionID: "0199bbbb-1111-7222-8333-444455556666", roots: [], using: host.exec)
+        XCTAssertEqual(none, .notSeen)
+    }
+
+    func testAnAnswerCutShortIsNotAnAnswer() {
+        XCTAssertNil(HostRunningCheck.parse("claude\t12\tsess-1\n", agent: .claude, sessionID: "sess-1"))
+        XCTAssertNil(HostRunningCheck.parse("table\n", agent: .claude, sessionID: "sess-1"))
+        XCTAssertNil(HostRunningCheck.parse("garbage\ntable\n 1 0 init\n", agent: .claude, sessionID: "sess-1"))
+        let facts = HostRunningCheck.parse("unread\tx\nclaude\t12\t-\ntable\n   1     0 /sbin/init splash\n", agent: .claude, sessionID: "s")
+        XCTAssertEqual(facts, RunningFacts(table: [ProcessEntry(pid: 1, parent: 0, arguments: ["/sbin/init", "splash"])],
+                                           claimed: [12: nil], unread: ["x"]))
+    }
+
     // MARK: A host that restarted (ADR-068)
 
     private func bootFiles(_ tree: TempTree, machine: String = "m1", boot: String) {
