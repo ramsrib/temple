@@ -116,7 +116,7 @@ final class RemoteCodexIdentityTests: XCTestCase {
         remote.liveness = .present
         remote.clientExitStatus = 255
         (tab.surface as? FakeTerminalSurface)?.simulateExit(status: 0)
-        await settle({ if case .unknown = tab.remote?.phase { return true }; return false }(), "the failed reattach can't tell")
+        await settle({ if case .waiting = tab.remote?.phase { return true }; return false }(), "the failed reattach waits for the host")
         XCTAssertEqual(tab.remote?.handle, "p1", "the run stays the tab's")
         XCTAssertEqual(tab.remote?.connectionFailed, true, "eligible for wake and network-change recovery")
         remote.openError = nil
@@ -138,7 +138,7 @@ final class RemoteCodexIdentityTests: XCTestCase {
         remote.openError = HostLaunchError.preparation("ssh: connect to host box port 22: Network is unreachable")
         remote.liveness = .present
         model.activate(chip)
-        await settle({ if case .unknown = chip.remote?.phase { return true }; return false }(), "the failed reopen can't tell")
+        await settle({ if case .waiting = chip.remote?.phase { return true }; return false }(), "the failed reopen waits for the host")
         XCTAssertEqual(chip.remote?.attachment, 3, "the run's own count")
         remote.openError = nil
         await settle(chip.hasLiveProcess, "a recheck's present is admitted and the chip reattaches")

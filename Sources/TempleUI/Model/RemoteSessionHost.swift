@@ -96,7 +96,10 @@ public enum RemoteLiveness: Equatable {
     /// The host has restarted since the run started, so it is Ended too
     /// (written), and nobody ended it: the tab stays, to be resumed.
     case hostRestarted
+    /// The host answered, and nothing it said settles it.
     case unknown(reason: String)
+    /// The host did not answer: nothing is known, and it is asked again.
+    case unreachable(reason: String)
 }
 
 /// One decoded stop, as the app needs it.
@@ -360,8 +363,13 @@ public struct RemoteTabState: Equatable {
         case checking
         /// The client ended and the session is still there.
         case disconnected
-        /// The client ended and Temple can't tell whether the agent runs.
+        /// The client ended, the host answered, and Temple still can't tell
+        /// whether the agent runs.
         case unknown(reason: String)
+        /// The host isn't answering, so nothing is known about the session:
+        /// Temple keeps asking and reconnects the tab when it does
+        /// (ADR-068). `reason` is why, in ssh's words.
+        case waiting(reason: String)
         /// The host restarted, which ended the session (its run is Ended):
         /// the tab stays, and opening it resumes the session (ADR-068).
         case hostRestarted
@@ -455,7 +463,7 @@ public struct RemoteTabState: Equatable {
     /// The run may still be on the host: a close stops it there.
     var mayBeRunning: Bool {
         switch phase {
-        case .connected, .checking, .disconnected, .unknown, .stopping, .stopFailed: handle != nil
+        case .connected, .checking, .disconnected, .unknown, .waiting, .stopping, .stopFailed: handle != nil
         case .opening, .hostRestarted, .failedToStart, .exitedEarly, .needsDecision, .endedPending: false
         }
     }
@@ -471,6 +479,13 @@ public enum RemoteCopy {
 
     public static func disconnected(_ host: String) -> String {
         "Disconnected from \(host). The session is still running there."
+    }
+
+    /// The host isn't answering, or an attach to it failed on the way. The
+    /// session may well be running, so the band offers nothing that could
+    /// start a second one.
+    public static func waiting(_ host: String) -> String {
+        "Lost the connection to \(host). This session may still be running there. Temple keeps trying to reconnect."
     }
 
     /// The host restarted under the session. Resume continues it.
@@ -513,22 +528,6 @@ public enum RemoteCopy {
     /// Why Temple can't tell after its own reattach was refused: the run
     /// the tab was in is not one Temple tracks any more.
     public static let runNoLongerTracked = "Temple no longer tracks the run this tab was in"
-
-    /// Reconnecting to a run that is still tracked failed on the way (the
-    /// connection half-down after a sleep, a staging step refused): the
-    /// tab stays bound to the run, and Temple tries again.
-    /// Says when to wait and when to act: Temple checks on a schedule
-    /// (`recheckDelays`, about half an hour, a number the owner asked to
-    /// keep out of the band), wake and network changes start it again, the
-    /// band's Reconnect Now tries at once (cold read, 2026-11-16: "the last
-    /// try" read as either reconnecting or checking, and nothing said what
-    /// happens after the half hour). The detail
-    /// is an error's own sentence, set in lower case inside the parentheses.
-    public static func reconnectFailed(_ detail: String) -> String {
-        var text = trimmed(detail)
-        if let first = text.first, text.dropFirst().first?.isLowercase ?? true { text = first.lowercased() + text.dropFirst() }
-        return "reconnecting failed (\(text)). Temple tries again on its own, and whenever the Mac wakes or the network comes back"
-    }
 
     public static func cannotEnter(_ directory: String, host: String) -> String {
         "Temple couldn't enter the folder \(directory) on \(host)."

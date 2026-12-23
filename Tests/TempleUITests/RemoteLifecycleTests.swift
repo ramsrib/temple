@@ -872,8 +872,7 @@ final class RemoteLifecycleTests: XCTestCase {
                      "the reattach was tried and failed")
         XCTAssertEqual(tab.remote?.handle, "h1", "the tab keeps its run")
         XCTAssertNil(tab.launchPreparationError, "not the dead-end launch failure")
-        guard case .unknown(let reason)? = tab.remote?.phase else { return XCTFail("Unknown, with Reconnect: \(String(describing: tab.remote?.phase))") }
-        XCTAssertTrue(reason.contains("(didn't answer within 10 seconds)"), reason)
+        XCTAssertEqual(tab.remote?.phase, .waiting(reason: "Didn't answer within 10 seconds"))
         XCTAssertEqual(tab.remote?.attachment, remote.runs[0].attachment, "the reserved attachment, so its checks are not stale")
         // The network is back: the recheck finds the run and attaches to it.
         remote.openError = nil
@@ -931,7 +930,7 @@ final class RemoteLifecycleTests: XCTestCase {
         remote.clientExitStatus = 255
         remote.reattachPreparationError = "Didn't answer"
         factory.created.last?.simulateExit(status: 0)
-        await settle({ if case .unknown? = tab.remote?.phase { return true }; return false }())
+        await settle({ if case .waiting? = tab.remote?.phase { return true }; return false }())
         remote.reattachPreparationError = nil
         model.remoteTabs.connectivityMayHaveChanged()
         await settle(tab.hasLiveProcess, "the network change reattached it")
@@ -952,7 +951,7 @@ final class RemoteLifecycleTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(500))
         XCTAssertLessThanOrEqual(remote.reattaches.count, 4, "the first, then one per delay at most: \(remote.reattaches.count)")
         XCTAssertEqual(tab.remote?.preparationFailures, remote.reattaches.count)
-        guard case .unknown? = tab.remote?.phase else { return XCTFail("still Unknown with Reconnect") }
+        XCTAssertEqual(tab.remote?.phase, .waiting(reason: "Didn't answer"))
     }
 
     /// The schedule is spent by checks, not by failed attaches: a run that
@@ -990,7 +989,7 @@ final class RemoteLifecycleTests: XCTestCase {
         tab.dropSurface()
         remote.openAttachPreparationError = "Didn't answer"
         model.ensureSurface(for: tab)
-        await settle({ if case .unknown? = tab.remote?.phase { return true }; return false }(), "can't tell, bound to the run")
+        await settle({ if case .waiting? = tab.remote?.phase { return true }; return false }(), "can't tell, bound to the run")
         XCTAssertEqual(tab.remote?.handle, "h1")
         XCTAssertEqual(tab.remote?.attachment, remote.runs[0].attachment)
         XCTAssertNil(tab.launchPreparationError)
@@ -1027,7 +1026,7 @@ final class RemoteLifecycleTests: XCTestCase {
         await settle(tab.remote?.phase == .disconnected, "disconnected")
         remote.openError = NSError(domain: "test", code: 1, userInfo: [NSLocalizedDescriptionKey: "Connection reset"])
         model.remoteTabs.reconnect(tab)
-        await settle({ if case .unknown? = tab.remote?.phase { return true }; return false }(), "can't tell, with Reconnect")
+        await settle({ if case .waiting? = tab.remote?.phase { return true }; return false }(), "can't tell, with Reconnect")
         remote.openError = nil
         model.remoteTabs.reconnect(tab)
         await settle(tab.hasLiveProcess, "the second Reconnect attaches")
@@ -1142,14 +1141,127 @@ final class RemoteLifecycleTests: XCTestCase {
         model.remoteTabs.recheckDelays = Array(repeating: 0.05, count: 20)
         let tab = await openRow()
         try await Task.sleep(for: .milliseconds(600))
-        remote.liveness = .unknown(reason: "ssh: connect to host box port 22: Network is unreachable")
+        remote.liveness = .unreachable(reason: "ssh: connect to host box port 22: Network is unreachable")
         remote.clientExitStatus = 255
         factory.created.last?.simulateExit(status: 0)
         await settle(self.remote.exitChecks >= 3)
-        XCTAssertEqual(tab.remote?.phase, .unknown(reason: "ssh: connect to host box port 22: Network is unreachable"))
+        XCTAssertEqual(tab.remote?.phase, .waiting(reason: "ssh: connect to host box port 22: Network is unreachable"))
         remote.liveness = .present
         await settle(self.factory.created.count == 2 && tab.hasLiveProcess, "reattached once the host answered")
         XCTAssertEqual(factory.created.last?.startedCommand?.argv, ["ssh", "attach", "h1"])
+    }
+
+    // MARK: Waiting for a host that isn't answering (ADR-068)
+
+    /// A tab whose host stopped answering, with its schedule spent.
+    private func waitingTab(_ delays: [TimeInterval] = [0.02], interval: TimeInterval = 0.05) async throws -> SessionTab {
+        model.remoteTabs.recheckDelays = delays
+        model.remoteTabs.waitingInterval = interval
+        let tab = await openRow()
+        try await Task.sleep(for: .milliseconds(600))
+        remote.liveness = .unreachable(reason: "Operation timed out")
+        remote.clientExitStatus = 255
+        factory.created.last?.simulateExit(status: 0)
+        await settle(tab.remote?.phase == .waiting(reason: "Operation timed out"))
+        return tab
+    }
+
+    /// No answer proves nothing, so it never ends: the host is asked past
+    /// the schedule, and the tab is back in its session once it answers.
+    func testAHostThatIsNotAnsweringIsAskedUntilItAnswers() async throws {
+        let tab = try await waitingTab()
+        await settle(self.remote.exitChecks >= 6, "asked on after the schedule's one turn")
+        XCTAssertEqual(tab.remote?.phase, .waiting(reason: "Operation timed out"))
+        XCTAssertEqual(tab.remote?.mayBeRunning, true, "a close still tries to stop it")
+        XCTAssertEqual(tab.remote?.recheckSpent, 1, "only the schedule's own turns count")
+        XCTAssertEqual(RemoteCopy.waiting("box"), "Lost the connection to box. This session may still be running there. Temple keeps trying to reconnect.")
+        remote.liveness = .present
+        await settle(self.factory.created.count == 2 && tab.hasLiveProcess)
+        XCTAssertEqual(factory.created.last?.startedCommand?.argv, ["ssh", "attach", "h1"])
+        XCTAssertEqual(remote.opens.count, 1)
+        XCTAssertEqual(remote.runs.count, 1)
+    }
+
+    /// Nothing starts a second agent from there, not even a sheet that was
+    /// already up when the host stopped answering.
+    func testAWaitingTabCannotBeResumedAnyway() async throws {
+        let tab = try await waitingTab(interval: 10)
+        model.remoteTabs.resumeAnyway(tab)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(remote.opens.count, 1)
+        XCTAssertEqual(remote.runs.count, 1)
+        // Reconnect Now attaches to the same run.
+        model.remoteTabs.reconnect(tab)
+        await settle(tab.hasLiveProcess)
+        XCTAssertEqual(remote.reattaches, ["h1"])
+        XCTAssertEqual(remote.opens.count, 1)
+    }
+
+    /// The host answers, but its server is gone on the same boot: now
+    /// Temple can't tell, and says that instead, asked no more.
+    func testAWaitingTabWhoseHostAnswersWithoutTellingBecomesUnknown() async throws {
+        let tab = try await waitingTab()
+        remote.liveness = .unknown(reason: "no server running on /tmp/tmux-1000/temple")
+        await settle(tab.remote?.phase == .unknown(reason: "no server running on /tmp/tmux-1000/temple"))
+        try await Task.sleep(for: .milliseconds(100))
+        let checks = remote.exitChecks
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(remote.exitChecks, checks, "a host that answered is not asked forever")
+    }
+
+    /// Whatever ended the client: the band promises to reconnect.
+    func testATabWaitsHoweverItsClientEnded() async throws {
+        model.remoteTabs.recheckDelays = [0.02]
+        model.remoteTabs.waitingInterval = 0.05
+        let tab = await openRow()
+        try await Task.sleep(for: .milliseconds(600))
+        remote.liveness = .unreachable(reason: "Operation timed out")
+        factory.created.last?.simulateExit(status: 0)
+        await settle(tab.remote?.phase == .waiting(reason: "Operation timed out") && self.remote.exitChecks >= 3)
+        remote.liveness = .present
+        await settle(tab.hasLiveProcess)
+        XCTAssertEqual(remote.reattaches, ["h1"])
+    }
+
+    /// A wake or a network change asks at once, and the host's removal
+    /// ends the waiting.
+    func testAWakeAsksAWaitingHostAndItsRemovalEndsTheWaiting() async throws {
+        model.remoteTabs.recheckTriggerDelay = 0.01
+        model.remoteTabs.recheckTriggerMinimumInterval = 0
+        let tab = try await waitingTab([10], interval: 0.05)
+        XCTAssertEqual(remote.exitChecks, 1)
+        model.remoteTabs.connectivityMayHaveChanged()
+        await settle(self.remote.exitChecks == 2)
+        model.remoteTabs.recheckDelays = []
+        model.remoteTabs.connectivityMayHaveChanged()
+        await settle(self.remote.exitChecks >= 5)
+        model.remoteTabs.retireHost(hostID)
+        let checks = remote.exitChecks
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertLessThanOrEqual(remote.exitChecks, checks + 1, "one may have been out")
+        XCTAssertEqual(tab.remote?.phase, .disconnected, "it no longer says it will reconnect")
+    }
+
+    /// A connection that kept dropping, on a host now not answering, is
+    /// asked at the steady interval only.
+    func testAFlappingConnectionIsAskedOnlyAtTheSteadyInterval() async throws {
+        model.remoteTabs.recheckDelays = [0.01, 0.01, 0.01]
+        model.remoteTabs.waitingInterval = 0.3
+        model.remoteTabs.shortLivedAttachBudget = 1
+        let tab = await openRow()
+        try await Task.sleep(for: .milliseconds(600))
+        remote.liveness = .present
+        remote.clientExitStatus = 255
+        factory.created.last?.simulateExit(status: 0)
+        await settle(self.factory.created.count == 2 && tab.hasLiveProcess)
+        remote.liveness = .unreachable(reason: "Operation timed out")
+        remote.clientExitStatus = 255
+        let before = remote.exitChecks
+        factory.created.last?.simulateExit(status: 0)
+        await settle(tab.remote?.phase == .waiting(reason: "Operation timed out"))
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(remote.exitChecks - before, 1, "not on the schedule")
+        await settle(self.remote.exitChecks - before >= 2, "but not given up")
     }
 
     /// The schedule is bounded: with the host still unable to tell at its

@@ -175,6 +175,12 @@ private struct SessionTerminalView: View {
             }
             .remoteSheet(model)
         }
+        // The question goes with the state it was asked in: the host stopped
+        // answering, or answered, while the sheet was up.
+        .onChange(of: tab.remote?.phase) { _, phase in
+            if case .unknown? = phase { return }
+            confirmation = nil
+        }
     }
 
     /// The candidates for a pending Codex session, each a question (never
@@ -334,6 +340,7 @@ private struct SessionTerminalView: View {
     private enum RemoteHeader {
         case disconnected
         case unknown(String)
+        case waiting(String)
         case hostRestarted
         case stopFailed(String)
         case failure
@@ -346,6 +353,7 @@ private struct SessionTerminalView: View {
             case .opening, .connected, .checking, .stopping: nil
             case .disconnected: .disconnected
             case .unknown(let reason): .unknown(reason)
+            case .waiting(let reason): .waiting(reason)
             case .hostRestarted: .hostRestarted
             case .stopFailed(let message): .stopFailed(message)
             case .failedToStart: .failure
@@ -389,6 +397,17 @@ private struct SessionTerminalView: View {
                 Button("Reconnect") { model.openSessions.remoteTabs.reconnect(tab) }
             } dismiss: {
                 EmptyView()
+            }
+        case .waiting(let reason):
+            VStack(spacing: 0) {
+                notice(symbol: "hourglass", text: RemoteCopy.waiting(host)) {
+                    Button(RemoteCopy.reconnectNowButton) { model.openSessions.remoteTabs.reconnect(tab) }
+                } dismiss: {
+                    EmptyView()
+                }
+                // Why, in ssh's words: a refused key or a changed host key
+                // is not something waiting mends.
+                diagnosticLines([reason])
             }
         case .hostRestarted:
             notice(symbol: "arrow.clockwise.circle", text: RemoteCopy.hostRestarted(host)) {

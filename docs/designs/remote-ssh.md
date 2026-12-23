@@ -313,6 +313,7 @@ is attached. The user-visible states and every transition:
 | **Left running** (a flag on Detached or Unknown: `left_running_at`, `left_running_reason`) | known or pending | last established | none | run row: when and why (`host did not answer`, `stop not acknowledged`, `another client attached`, `quit deadline`) | nothing automatic, ever: listed in "Sessions on <host>" with the notice, **Stop** and **Keep** (Keep clears the flag: an ordinary Detached session); Open → Attaching (attaches if it survived; a positive `can't find session` → Ended → new run with `resume`), which clears the flag; the user's Stop → the same one-command kill → acknowledged → Ended |
 | **Ended** | known or pending | absent, **proven** by any of: the pinned server answered `can't find session`; Temple's own targeted `kill-session` for this run was **acknowledged** (exit 0); the host is the same machine on another boot (ADR-068) | closed (id known), kept saying the host restarted, or a chip saying it ended (pending) | run row `ended_at` and `end_evidence` (`absent`, `killed` or `restarted`); row untouched | Open with id → a new run (Creating with `resume`), automatic because the end was proven; pending: **Start a new session** (new handle, a new Codex session) or Discard |
 | **Unknown** | known or pending | unknown, or `creation unproven` | kept tab with the uncertainty header, or a chip | run row unchanged | Open → Attaching only, never a creation; **Resume anyway** (id known) or **Start a new session** (pending) are explicit buttons whose copy says the original may still be running (section 5); Stop → exit check |
+| **Waiting** (ADR-068) | known or pending | none: the host isn't answering, or an attach failed on the way | kept tab with "Lost the connection to <host>. This session may still be running there. Temple keeps trying to reconnect." and ssh's reason | run row unchanged | asked on `recheckDelays`, then every `waitingInterval` while the host is enabled; Reconnect Now → Attaching; no Resume anyway or Start a new session |
 | **Failed** | known or pending | absent (never created: the pane's own `cd` failed, which only a created pane can report) | kept tab with the launch-failure header | run row with the failure record, `ended_at` | Open → a new run (Creating); close → gone (pending: Discard) |
 
 **Exit check** = the final record collection, then one `has-session` query
@@ -731,7 +732,8 @@ that asked:
 | exit 0 | **present** | an attach to this run on Temple's own when the tab is eligible (ssh's 255 as the tab's command recorded it), its budget allows it and no Stop owns the tab (ADR-036, revised 2026-10-26); otherwise the tab is kept with "Disconnected from <host>. The session is still running there." and Reconnect |
 | exit 1, stderr `can't find session` | **positively absent**: the pinned server answered and does not have it | automatic close of a tab that was running; `ended_at`; the next Open with an id creates a new run with `resume` |
 | exit 1, stderr `no server running on <socket>` or (tmux 3.2a) `error connecting to <socket> (No such file or directory)` | **unknown** in v1: tmux can lose its socket while the server lives (it documents `SIGUSR1` to recreate it), so a missing socket is not proof that the agent is gone | no automatic attach, creation or resume; after a connection failure the question is asked again on a bounded schedule (ADR-036, revised 2026-10-26); attach-only plus the explicit button. A repair path (pin the server pid and start time, send `SIGUSR1`, retry, auto-resume when the pid is gone) is designed but **deferred** until acceptance shows the case occurs in practice |
-| anything else: 127 (no tmux on PATH), ssh 255, deadline, `protocol version mismatch`, `error connecting to … (Permission denied)`, an unreadable `/proc` | **unknown** | as above; the tab is kept with "Disconnected from <host>. Temple can't tell whether <agent> is still running there: <first stderr line>." |
+| ssh 255, no answer, deadline | **unreachable**: nothing is known | the tab waits, with no way to start a second agent, and the host is asked for as long as it is enabled (ADR-068) |
+| anything else: 127 (no tmux on PATH), `protocol version mismatch`, `error connecting to … (Permission denied)`, an unreadable `/proc` | **unknown** | as above; the tab is kept with "Disconnected from <host>. Temple can't tell whether <agent> is still running there: <first stderr line>." |
 
 Before any **unknown** answer from a host that did answer is believed, the
 host's boot is compared with the one the run was started under (ADR-068): the
@@ -1567,7 +1569,8 @@ use per the memory rule; no synthetic input):
    once: neither is adopted by heuristic; each asks; answer one; the other
    no longer offers that candidate.
 8b. Unknown liveness: with a Claude tab open, `rm` the tmux socket on the
-   host; drop Wi-Fi; the tab says Temple can't tell; reconnect; Open:
+   host; drop Wi-Fi; the tab waits to reconnect, with no Resume anyway;
+   bring Wi-Fi back; the tab says Temple can't tell; Open:
    attach fails, the tab offers Resume anyway with the stop instruction;
    `kill -USR1` the server by hand on the host; Open: attached. Then kill
    the tmux server on the host; Open: `can't find session` is impossible
@@ -3581,8 +3584,8 @@ holes, all fixed:
    band's Reconnect could reach the tab (Reconnect needs `remote`). A
    reattach (Temple's own or a person's) that fails now keeps the handle,
    takes the attachment the reservation already made (or every later
-   check is refused as another client's), goes `.unknown` with the reason,
-   and is rechecked on `recheckDelays`. The pending Codex open likewise.
+   check is refused as another client's), goes `.unknown` with the reason
+   (`.waiting` since ADR-068), and is rechecked on `recheckDelays`. The pending Codex open likewise.
 2. **A stale verdict stranded `.checking`.** When another client reserved
    the run while a tab's exit check was out, the gate refused the verdict
    and nothing moved the tab out of `.checking`, which has no band. The
@@ -3607,8 +3610,8 @@ astra's shape review and sol's final review added:
   alone and shows Disconnected.
 - **The schedule is spent by checks, not by failures.** `recheckSpent`
   counts admitted recheck verdicts; a failed attach continues from there,
-  so recovery stays within `recheckDelays` (about half an hour) however
-  many attaches fail on the way. A wake or network change starts it over.
+  so it stays on `recheckDelays` (about half an hour) however many attaches
+  fail on the way, and then goes on every `waitingInterval` (ADR-068). A wake or network change starts it over.
 - **A tab that never attached this launch** (a restored pending chip,
   attachment 0) is checked under the run's current count, or every
   verdict would be refused as another client's.

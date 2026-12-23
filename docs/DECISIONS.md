@@ -2195,7 +2195,7 @@ needing a grant. Two reasons against, from review:
 ---
 
 ## ADR-036 — Sessions on another machine, through the user's own ssh
-**Date:** 2026-10-16 · **Status:** Accepted; amends ADR-010, ADR-029 and ADR-034; revised 2026-10-18 (close a wrong link as any tab, with no undo; Discard never stops; Remove asks; the launch notice after a quit); shipped in v0.6.0; revised 2026-10-26 after the remote audit (a restored chip's close asks; an archived active tab restores inert; the command line's open reconnects; notices take turns; ⌘T keeps the tmux rule; a failed connection is reattached on Temple's own); revised 2026-12-01 (a new tab takes the host's environment as it is now); amended by ADR-061 (`temple sessions new --host` starts a session on a host; a tab's ssh runs with `EscapeChar=none`, so a pasted `~.` can't end it, and `~?`/`~.` no longer reach ssh; `close --force` on a working host tab detaches it whether or not its connection is up). Detail, review history and the as-built notes: [designs/remote-ssh.md](./designs/remote-ssh.md)
+**Date:** 2026-10-16 · **Status:** Accepted; amends ADR-010, ADR-029 and ADR-034; revised 2026-10-18 (close a wrong link as any tab, with no undo; Discard never stops; Remove asks; the launch notice after a quit); shipped in v0.6.0; revised 2026-10-26 after the remote audit (a restored chip's close asks; an archived active tab restores inert; the command line's open reconnects; notices take turns; ⌘T keeps the tmux rule; a failed connection is reattached on Temple's own); revised 2026-12-01 (a new tab takes the host's environment as it is now); amended by ADR-061 (`temple sessions new --host` starts a session on a host; a tab's ssh runs with `EscapeChar=none`, so a pasted `~.` can't end it, and `~?`/`~.` no longer reach ssh; `close --force` on a working host tab detaches it whether or not its connection is up). Detail, review history and the as-built notes: [designs/remote-ssh.md](./designs/remote-ssh.md); amended by ADR-068 (a host that restarted ended its sessions; one that isn't answering is asked for as long as it is enabled)
 
 The owner's goal, verbatim: "I have a remote machine that runs Claude and
 Codex. I want to connect to it and run from that machine." What matters is
@@ -4711,15 +4711,19 @@ wants one begun with the tab.
 
 **Date:** 2026-12-23 · **Status:** Accepted (Mentes 551ca408)
 
-**Context.** When a host reboots, Temple's tmux server there goes with it,
-and tmux then says "no server running". That is not proof on its own: tmux
-can lose its socket while its server lives. So every tab of a rebooted host
-said Temple couldn't tell whether the agent was running, and offered Resume
-anyway with a command to stop an original that no longer existed.
+**Context.** Two different things looked the same to Temple (both seen
+2026-12-20). A host rebooted, and Temple's tmux server went with it; tmux
+then says "no server running", which is not proof on its own, since tmux can
+lose its socket while its server lives. And a host stopped answering for 48
+minutes with its agents alive. Both left every tab saying Temple couldn't
+tell whether the agent was running, with Resume anyway beside it. After the
+reboot that was a needless question; on the silent host it would have put a
+second agent on a live conversation. Temple also stopped asking the silent
+host after about 34 minutes, so its tabs stayed disconnected once it was back.
 
 **Decision: a restart is proven by the host's boot.** Record which boot an
-agent runs under, and read it again when tmux can't answer. An agent never outlives its boot, so the same machine on
-another boot proves the agent ended.
+agent runs under, and read it again when tmux can't answer. An agent never
+outlives its boot, so the same machine on another boot proves the agent ended.
 
 - **Two halves, both required** (`HostBoot`). The machine: `/etc/machine-id`
   with the node name on Linux (a cloned disk keeps the id), `IOPlatformUUID`
@@ -4744,7 +4748,35 @@ another boot proves the agent ended.
   restart as it opens resumes at once, as it does when tmux says the session
   is gone. Temple resumes nothing nobody opened.
 
-**Rejected.** `kern.boottime`, `btime` and the record's own clock all move
+**Decision: a host that isn't answering is waited for.** "Unreachable" (ssh
+failed, or the question ran out of time) is a different answer from "the host
+answered and can't say", and so is an attach that failed on the way.
+
+- **The tab waits** (`Phase.waiting`): "Lost the connection to <host>.
+  This session may still be running there. Temple keeps trying to
+  reconnect.", ssh's own reason beneath it, and Reconnect Now.
+  There is no Resume anyway and no Start a new session: silence says nothing
+  about the agent, and the person can't know either. Resume anyway stays for
+  a host that answered and couldn't say, where the sheet gives the command
+  that stops the original.
+- **It is asked for as long as the host is enabled.** The schedule of ADR-036
+  (5 s to 15 minutes apart, about 34 minutes) runs first, then a question
+  every 5 minutes. A wake or a usable network path asks at once and starts
+  the schedule over. A connection that kept dropping (three short clients in
+  a row) is asked only at the 5 minute interval. Removing or turning off the
+  host, a close, a person's open and the quit end it.
+- **What the answer does is unchanged**: present reattaches to that run and
+  nothing else, absent or restarted ends it, "can't say" is Unknown.
+
+This amends ADR-036's "bounded schedule" for a host that isn't answering; one
+that answers and can't say is still asked to the end of the schedule only.
+
+**Rejected.** Offering Resume anyway after some long silence: 48 minutes was a
+closed laptop, and a weekend is too. Asking at the fast interval forever: each
+question is an ssh connection attempt, and a wake or a network change already
+covers the common ways a host comes back.
+
+**Rejected for the boot.** `kern.boottime`, `btime` and the record's own clock all move
 when a host's clock is set, which would read as a restart. Comparing the tmux
 server's pid and start time needs `/proc`, and says nothing on a Mac.
 

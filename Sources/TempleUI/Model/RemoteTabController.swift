@@ -65,6 +65,9 @@ public final class RemoteTabController {
     /// connection failure it could not answer about: about half an hour
     /// in all, then only a wake or a network change asks again.
     var recheckDelays: [TimeInterval] = [5, 15, 30, 60, 120, 300, 600, 900]
+    /// How often a host that isn't answering is asked once that schedule is
+    /// spent, for as long as it is one of Temple's hosts (ADR-068).
+    var waitingInterval: TimeInterval = 300
     /// How soon after a wake or a network change the first question goes.
     var recheckTriggerDelay: TimeInterval = 1
     /// Wakes and path updates arrive in bursts (a VPN, roaming): one
@@ -106,7 +109,7 @@ public final class RemoteTabController {
 
     static func reconnectable(_ state: RemoteTabState) -> Bool {
         switch state.phase {
-        case .disconnected, .unknown, .hostRestarted: true
+        case .disconnected, .unknown, .waiting, .hostRestarted: true
         default: false
         }
     }
@@ -230,7 +233,7 @@ public final class RemoteTabController {
                 // (after a sleep, the old connection half-down), by any route
                 // that reserved the run (Temple's own reattach, a person's
                 // Reconnect, an ordinary open that found it live): the tab
-                // keeps the run, says it can't tell, and is asked about
+                // keeps the run, waits for the host, and is asked about
                 // again, on a schedule and on wake or a network change.
                 // Dropping `remote` here left no Reconnect and no retry, and
                 // only a relaunch got the tab back (2026-11-16).
@@ -272,11 +275,10 @@ public final class RemoteTabController {
 
     /// A reattach (or a pending run's reopen) that failed before any client
     /// started: the tab stays bound to its run, at the attachment this
-    /// attempt reserved (its own, never another client's later one), says
-    /// it can't tell, and is eligible for wake and network-change recovery.
+    /// attempt reserved (its own, never another client's later one), waits
+    /// for the host, and is eligible for wake and network-change recovery.
     /// Its checks continue the schedule from where the earlier checks left
-    /// it (`recheckSpent`); past the schedule only wake, a network change
-    /// or Reconnect try again.
+    /// it (`recheckSpent`), then go on at `waitingInterval`.
     private func keepRunAfterFailedAttach(_ tab: SessionTab, host: RemoteSessionHost, handle: String, attachment: Int?,
                                           error: Error, automatic: Bool) {
         let failures = (tab.remote?.preparationFailures ?? 0) + 1
@@ -284,10 +286,10 @@ public final class RemoteTabController {
         if let attachment { tab.remote?.attachment = attachment }
         tab.remote?.preparationFailures = failures
         tab.remote?.connectionFailed = true
-        tab.remote?.phase = .unknown(reason: RemoteCopy.reconnectFailed(error.localizedDescription))
+        tab.remote?.phase = .waiting(reason: error.localizedDescription)
         tab.activity = .exited(status: -1)
-        let remaining = Array(recheckDelays.dropFirst(tab.remote?.recheckSpent ?? 0))
-        if !remaining.isEmpty { scheduleRecheck(tab, host: host, handle: handle, delays: remaining) }
+        scheduleRecheck(tab, host: host, handle: handle,
+                        delays: Array(recheckDelays.dropFirst(tab.remote?.recheckSpent ?? 0)))
     }
 
     /// The attachment a kept run is checked under: the one this attempt
@@ -651,9 +653,15 @@ public final class RemoteTabController {
                 // takes the server with it, and the check can't tell; what
                 // it printed is still shown, and proves nothing either way.
                 wantDiagnostics = early
-                // The host could not say (unreachable, or its server
-                // gone): it is asked again for a while.
+                // The host could not say (its server gone): it is asked
+                // again for a while.
                 if mayReattach { self.scheduleRecheck(tab, host: host, handle: handle, delays: self.recheckDelays) }
+            case .unreachable(let reason):
+                // Asked until it answers, however this client ended: the
+                // band says so. A connection that kept dropping is asked
+                // only at the steady interval.
+                tab.remote?.phase = .waiting(reason: reason)
+                self.scheduleRecheck(tab, host: host, handle: handle, delays: exhausted ? [] : self.recheckDelays)
             case .hostRestarted where !early || creating || state.resumedAfterAbsence:
                 self.hostRestarted(tab, host: host, handle: handle)
             case .absent, .hostRestarted:
@@ -765,11 +773,13 @@ public final class RemoteTabController {
         }
     }
 
-    /// While Temple can't tell (the host unreachable, its server gone)
-    /// after a connection failure, the host is asked again on a bounded
-    /// schedule: present reattaches, absent is the end, unknown waits for
-    /// the next turn, and the schedule ends with the question still open.
-    /// One schedule per tab; a person's open, a close or the quit ends it.
+    /// While Temple can't tell after a connection failure, the host is
+    /// asked again on a schedule: present reattaches, absent is the end,
+    /// anything else waits for the next turn. A host that answers but can't
+    /// say is asked to the end of `delays`, with the question still open; one
+    /// that isn't answering is asked on, at `waitingInterval`, until it does
+    /// (ADR-068). One schedule per tab; a person's open, a close, the host's
+    /// removal or the quit ends it.
     /// `uncounted` leading delays are extra checks (a wake's), not part of
     /// `recheckDelays`, so they don't count toward `recheckSpent`.
     private func scheduleRecheck(_ tab: SessionTab, host: RemoteSessionHost, handle: String, delays: [TimeInterval],
@@ -777,9 +787,18 @@ public final class RemoteTabController {
         endRecheck(tab)
         var ticket = gate.ticket(for: tab)
         tab.remote?.recheckOperation = operations.run(host: tab.host, .exitCheck) { [weak self] in
-            for (index, delay) in delays.enumerated() {
+            var turn = 0
+            while true {
+                let delay: TimeInterval
+                if turn < delays.count {
+                    delay = delays[turn]
+                } else if case .waiting? = ticket.tab?.remote?.phase, let self {
+                    delay = self.waitingInterval
+                } else {
+                    break
+                }
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                guard let self, self.gate.valid(ticket), ticket.tab?.hasLiveProcess == false else { return }
+                guard !Task.isCancelled, let self, self.gate.valid(ticket), ticket.tab?.hasLiveProcess == false else { return }
                 let liveness = await host.exitCheck(handle)
                 let runAttachment = await host.attachment(of: handle)
                 // A tab that never learned its run's count (a restored chip
@@ -791,8 +810,13 @@ public final class RemoteTabController {
                     ticket = self.gate.ticket(for: tab)
                 }
                 guard self.gate.admit(.recheckVerdict, ticket, runAttachment: runAttachment),
-                      let tab = ticket.tab, case .unknown = tab.remote?.phase else { return }
-                if index >= uncounted { tab.remote?.recheckSpent += 1 }
+                      let tab = ticket.tab else { return }
+                switch tab.remote?.phase {
+                case .unknown, .waiting: break
+                default: return
+                }
+                if turn >= uncounted, turn < delays.count { tab.remote?.recheckSpent += 1 }
+                turn += 1
                 switch liveness {
                 case .present:
                     RemoteLog.notice("\(host.hostName) \(handle): recheck found the run, reattaching")
@@ -813,6 +837,9 @@ public final class RemoteTabController {
                 case .unknown(let reason):
                     RemoteLog.notice("\(host.hostName) \(handle): recheck still can't tell: \(reason)")
                     tab.remote?.phase = .unknown(reason: reason)
+                case .unreachable(let reason):
+                    RemoteLog.notice("\(host.hostName) \(handle): still waiting for the host: \(reason)")
+                    tab.remote?.phase = .waiting(reason: reason)
                 }
             }
             guard let self, self.gate.valid(ticket) else { return }
@@ -827,26 +854,36 @@ public final class RemoteTabController {
         tab.remote?.recheckOperation = nil
     }
 
-    /// A wake from sleep, or a network path usable again: every tab whose
-    /// connection failed and whose session's state the host could not give
-    /// asks it again now (and then on the schedule, from the start).
+    /// A wake from sleep, or a network path usable again: every tab waiting
+    /// for its host, or whose connection failed and whose session's state
+    /// the host could not give, asks it again now (and then on the schedule,
+    /// from the start).
     public func connectivityMayHaveChanged() {
         guard !isQuitting else { return }
         let now = Date()
         if let last = lastConnectivityTrigger, now.timeIntervalSince(last) < recheckTriggerMinimumInterval { return }
         lastConnectivityTrigger = now
         for tab in model.tabs where tab.kind == .session && !tab.hasLiveProcess {
-            guard let state = tab.remote, case .unknown = state.phase, state.connectionFailed,
-                  !state.automaticAttachFailed, let handle = state.handle, let host = remoteHost(for: tab) else { continue }
+            guard let state = tab.remote, let handle = state.handle, let host = remoteHost(for: tab) else { continue }
+            switch state.phase {
+            case .waiting: break
+            case .unknown where state.connectionFailed && !state.automaticAttachFailed: break
+            default: continue
+            }
             tab.remote?.recheckSpent = 0
-            scheduleRecheck(tab, host: host, handle: handle, delays: [recheckTriggerDelay] + recheckDelays, uncounted: 1)
+            // A connection that kept dropping is asked once, not on the
+            // schedule from its start.
+            scheduleRecheck(tab, host: host, handle: handle,
+                            delays: [recheckTriggerDelay] + (state.automaticAttachFailed ? [] : recheckDelays), uncounted: 1)
         }
     }
 
     /// The explicit way out of Unknown: a new run under a new handle that
     /// resumes the session; the old run is kept, so its Stop still works.
+    /// From Unknown only: a host that isn't answering may be running it.
     public func resumeAnyway(_ tab: SessionTab) {
-        guard let host = remoteHost(for: tab), tab.sessionID != nil, !tab.hasLiveProcess, !isQuitting else { return }
+        guard let host = remoteHost(for: tab), tab.sessionID != nil, !tab.hasLiveProcess, !isQuitting,
+              case .unknown? = tab.remote?.phase else { return }
         tab.dropSurface()
         tab.launchPreparationError = nil
         tab.activity = .idle
@@ -1369,6 +1406,9 @@ public final class RemoteTabController {
             if tab.hasLiveProcess, let surface = tab.surface {
                 hostRetiredTabs.insert(tab.id)
                 surface.terminate()
+            } else if case .waiting? = tab.remote?.phase {
+                // Nothing asks the old host any more.
+                tab.remote?.phase = .disconnected
             } else if tab.remote?.phase == .checking || tab.remote?.phase == .stopping || tab.remote?.phase == .opening {
                 // An open of a run cancelled with the host: disconnected,
                 // so Reconnect is there once the host is back (left
@@ -1386,7 +1426,7 @@ public final class RemoteTabController {
     public static func removedHostTab(_ remote: RemoteTabState?) -> RemoteCopy.RemovedHostTab {
         guard let remote else { return .open }
         switch remote.phase {
-        case .connected, .disconnected, .unknown, .checking, .stopping, .opening: return .reconnect
+        case .connected, .disconnected, .unknown, .waiting, .checking, .stopping, .opening: return .reconnect
         case .hostRestarted, .needsDecision, .endedPending, .failedToStart, .exitedEarly, .stopFailed: return .other
         }
     }
@@ -2179,6 +2219,7 @@ public final class RemoteTabController {
     /// closed): a new run under a new handle, a new Codex session.
     public func startNewPending(_ tab: SessionTab) {
         guard isPending(tab), let host = remoteHost(for: tab), !tab.hasLiveProcess, !isQuitting else { return }
+        if case .waiting? = tab.remote?.phase { return }
         if let old = tab.remote?.handle {
             let ended = tab.remote?.phase == .endedPending
             pendingWrite(host, tab.host) {

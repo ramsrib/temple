@@ -603,27 +603,32 @@ it. What follows appears for an enabled host only.
   survives a dropped connection, a sleeping Mac and a Temple quit while it
   works. A tab that loses its connection says so: "Disconnected from
   <host>. The session is still running there." when the host confirms it,
-  or that Temple can't tell; **Reconnect** attaches to the same session.
+  that Temple is waiting to reconnect when the host isn't answering, or
+  that Temple can't tell; **Reconnect** attaches to the same session.
   When the connection itself failed (the Mac slept, the network changed),
   Temple reattaches on its own as soon as the host confirms the session is
   still running, to that same session and nothing else: it never starts
-  or resumes anything by itself. While it can't tell, it checks again for
-  about 34 minutes; your Mac waking, or a network path becoming usable,
-  restarts those checks while Temple is still trying; when they stop, the
-  tab stays disconnected and Reconnect is yours. A client detached from the host's side stays disconnected.
+  or resumes anything by itself. While the host isn't answering, the tab
+  says "Lost the connection to <host>. This session may still be running
+  there. Temple keeps trying to reconnect.", with ssh's
+  reason and **Reconnect Now**. It asks often at first, then every five
+  minutes for as long as the host is on in Settings, and at once when your
+  Mac wakes or a network path becomes usable. It does not offer to resume
+  the session, which may still be running there. A host that answers but
+  can't say whether the session runs is asked for about 34 minutes; then
+  Reconnect is yours. A client detached from the host's side stays disconnected.
   A reattach that fails on the way (after a sleep the old connection can
   be half-down, and the step that sends the attach over it fails) keeps
-  the tab on its session: it says it can't tell, with the reason, keeps
-  checking on the same schedule, and Reconnect stays in its band; it never
+  the tab on its session, waiting to reconnect in the same way; it never
   needs a relaunch. The same holds when Temple's own launch step never
   reached the host (it exits 125), and when another Temple attached to the
   session while this tab was checking it (the tab shows Reconnect rather
   than waiting forever). Every remote tab's exit, the host's answer, each
   reattach and each retry are written to `<state dir>/logs/remote.log`
   (and the unified log), to trace a report like this one later.
-  Temple stops retrying when an automatic connection ends before reaching
-  the session, or when three in a row each last under a minute; choose
-  Reconnect to try again. If a reattach finds the session already
+  Temple stops reconnecting a host that answers when an automatic
+  connection ends before reaching the session, or when three in a row each
+  last under a minute; choose Reconnect to try again. If a reattach finds the session already
   gone, or a later check confirms it ended, Temple closes the tab and says
   why in the sidebar; a line for one session offers Open session while the
   session is still there (opening it can resume the conversation from its
@@ -711,8 +716,8 @@ it. What follows appears for an enabled host only.
   at a time: a second host's line waits until the first is dismissed, and a
   line stops counting a session the moment you stop it (from the sheet, a
   row's menu, or a tab you close), going away when none is left.
-- **When Temple can't tell.** If Temple cannot tell whether a session is
-  still running on its host, opening it only tries to attach. **Resume
+- **When Temple can't tell.** If a host answers and Temple still cannot tell
+  whether a session is running there, opening it only tries to attach. **Resume
   anyway…** starts it again from its transcript; the sheet says that the
   original, if it is running, keeps running, and gives the tmux command that
   stops it on the host. A session stopped before it had a conversation offers
