@@ -156,6 +156,20 @@ final class GhosttyLinkTests: XCTestCase {
         XCTAssertEqual(terminal.recorder.links, Self.expected)
     }
 
+    /// Temple behind another window (the browser the last link opened) isn't
+    /// told that ⌘ went down, only of the click.
+    func testACommandClickNeedsNoWarningThatCommandIsHeld() throws {
+        for captured in [false, true] {
+            let terminal = try terminal(mouse: captured)
+            let over = try point(terminal, row: 1)
+            terminal.view.mouseMoved(with: mouse(.mouseMoved, terminal, at: over, []))
+            terminal.view.mouseDown(with: mouse(.leftMouseDown, terminal, at: over, .command))
+            terminal.view.mouseUp(with: mouse(.leftMouseUp, terminal, at: over, .command))
+            settle()
+            XCTAssertEqual(terminal.recorder.links, ["https://example.com/docs"], "captured: \(captured)")
+        }
+    }
+
     /// Everything that isn't a ⌘-click on a link is still the program's.
     func testOtherClicksStillReachTheProgram() throws {
         let terminal = try terminal(mouse: true)

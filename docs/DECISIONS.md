@@ -4591,6 +4591,10 @@ acts:
 - While a program has the mouse, Temple asks the engine for the link under the
   pointer as if ⇧ were held, and opens it on mouse-up. The program is not told
   of that click. Every other click reaches it as before.
+- Where no program has the mouse, Temple has the engine look for the link again
+  as ⌘-click goes down. The engine opens the link it last saw with ⌘ held, and
+  a window behind another app (the browser the last link opened) isn't told
+  that ⌘ went down.
 
 **Rejected.** Letting Ghostty's `link-url` handling decide would leave files
 and apps to `open`, with no say about hosts. Fetching a file from the host, or

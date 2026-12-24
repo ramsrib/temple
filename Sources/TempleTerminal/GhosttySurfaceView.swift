@@ -853,7 +853,15 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
     /// would stretch a selection on screen to the link instead.
     private func pressLink(with event: NSEvent) -> Bool {
         pressedLink = nil
-        guard Self.isLinkClick(event.modifierFlags), mouseReachesProgram() else { return false }
+        guard Self.isLinkClick(event.modifierFlags) else { return false }
+        guard mouseReachesProgram() else {
+            // libghostty opens the link it last saw under the pointer with ⌘
+            // held, and a window behind another app's isn't told of ⌘. So it
+            // looks again now; out and back in, as in `hover`.
+            if let surface { ghostty_surface_mouse_pos(surface, -1, -1, mods(event)) }
+            reportMousePos(event)
+            return false
+        }
         hover(at: location(event), event.modifierFlags)
         pressedLink = hoveredLink
         pressedAt = location(event)
