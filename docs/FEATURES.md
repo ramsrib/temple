@@ -359,7 +359,8 @@ the terminal; there is no bottom composer and no intervening shell.
   `vscode:`) names the app and asks first. When a link can't open, a note over
   the terminal says why until you click **OK** or another link (ADR-065). On a tab on a host,
   see below.
-- Selecting text in a terminal copies it to the Mac clipboard. A program
+- Selecting text in a terminal copies it to the Mac clipboard; a right-click
+  selects nothing and leaves the clipboard alone (ADR-066). A program
   running in a tab can't read the clipboard: a request for it (OSC 52, or
   kitty's clipboard protocol) is answered empty, without asking. Only your
   own `⌘V` pastes it (ADR-051).

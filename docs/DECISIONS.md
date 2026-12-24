@@ -4607,7 +4607,7 @@ that changed folder may not be found; the note shows where Temple looked.
 **Also found.** The same comparison with Ghostty's own Mac app, 2026-12-24,
 turned up more. Measured in the real engine: a right-click on a local tab
 selects the word under it and copies it over the clipboard, with no menu to
-show for it; an input method's candidate window is placed by the whole
+show for it (fixed in ADR-066); an input method's candidate window is placed by the whole
 terminal, not the cursor; the back and forward mouse buttons reach a program
 as a middle click; a middle click pastes nothing. Read from the code: Edit ▸
 Copy, Paste and Select All are off in a terminal (the keys work); VoiceOver and
@@ -4615,3 +4615,19 @@ macOS services can't read it; no scrollbar, no Look Up on a force click, no
 secure keyboard entry at a password prompt, no OSC 9;4 progress; and the
 engine is not told which display a window is on. None is part of this
 decision.
+
+## ADR-066 — A right-click in a terminal does nothing of Temple's
+
+**Date:** 2026-12-24 · **Status:** Accepted
+
+**Context.** Ghostty selects the word under a right-click so its own menu can
+act on it. Temple shows no menu, but it copies every selection
+(`copy-on-select`, ADR-051), so on a tab whose agent doesn't have the mouse a
+right-click silently replaced the clipboard with one word.
+
+**Decision.** `right-click-action = ignore`. A program that has the mouse
+still gets the click.
+
+**Rejected.** Turning off `copy-on-select` changes something people rely on.
+A menu (Copy, Paste, Open Link) is a feature to decide on its own; it would
+set this back.

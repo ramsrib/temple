@@ -661,7 +661,7 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
         // ⌘ down or up (or another key beside it) with the pointer at rest:
         // the link under it shows, or stops. libghostty does this itself
         // unless a program has the mouse.
-        if mod != 0, NSEvent.pressedMouseButtons == 0, let pointer, mouseReachesProgram() {
+        if mod != 0, !mouseButtonHeld(), let pointer, mouseReachesProgram() {
             hover(at: pointer, event.modifierFlags)
         }
     }
@@ -782,6 +782,10 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
     }
 
     // MARK: Links
+
+    /// Whether a mouse button is down now, anywhere on the Mac: a test must
+    /// not hear the person running it click.
+    var mouseButtonHeld: () -> Bool = { NSEvent.pressedMouseButtons != 0 }
 
     /// The link under the pointer while the click for it is held (⌘), as
     /// libghostty reports it: an embedded link's target, or the URL or path
@@ -953,7 +957,7 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
 
     /// Outside, nothing is hovered. A drag that leaves goes on reporting.
     public override func mouseExited(with event: NSEvent) {
-        guard NSEvent.pressedMouseButtons == 0 else { return }
+        guard !mouseButtonHeld() else { return }
         leave(event.modifierFlags)
     }
 

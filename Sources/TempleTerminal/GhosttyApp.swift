@@ -166,6 +166,11 @@ public final class GhosttyApp {
             // selection clipboard. Ghostty 1.4 made the macOS default `none`;
             // pinned so the upgrade changes nothing a person relies on.
             "copy-on-select = clipboard",
+            // libghostty's default selects the word under a right-click for
+            // the app's menu. Temple has no menu there, and a selection is
+            // copied (above), so the click only replaced the clipboard
+            // (ADR-066). A program that has the mouse still gets the click.
+            "right-click-action = ignore",
         ]
         if let family = appearance.fontFamily, !family.isEmpty {
             lines.append("font-family = \(family)")

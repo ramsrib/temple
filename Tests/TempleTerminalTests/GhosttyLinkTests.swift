@@ -51,6 +51,7 @@ final class GhosttyLinkTests: XCTestCase {
                               backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         view.frame = NSRect(x: 0, y: 0, width: 700, height: 300)
+        view.mouseButtonHeld = { false }
         window.contentView?.addSubview(view)
         let script = "stty raw -echo; \(Self.screen); \(mouse ? Self.takeMouse : ":"); exec cat > \"$1\""
         try surface.start(TerminalCommand(argv: launch(script, input), cwd: "/"))
@@ -245,6 +246,25 @@ final class GhosttyLinkTests: XCTestCase {
         try click(terminal, row: 4, .shift, releasedAtRow: 3)
         try click(terminal, row: 1)
         XCTAssertEqual(terminal.recorder.links, ["https://example.com/docs"])
+    }
+
+    /// A right-click selected the word under it, and so copied it (ADR-066).
+    /// A program that has the mouse still gets the click.
+    func testARightClickLeavesTheClipboardAlone() throws {
+        for captured in [false, true] {
+            let terminal = try terminal(mouse: captured)
+            let pasteboard = GhosttySurfaceView.clipboard()
+            pasteboard.clearContents()
+            pasteboard.setString("mine", forType: .string)
+            let over = try point(terminal, row: 4)
+            terminal.view.mouseMoved(with: mouse(.mouseMoved, terminal, at: over, []))
+            terminal.view.rightMouseDown(with: mouse(.rightMouseDown, terminal, at: over, []))
+            terminal.view.rightMouseUp(with: mouse(.rightMouseUp, terminal, at: over, []))
+            settle()
+            XCTAssertEqual(pasteboard.string(forType: .string), "mine", "captured: \(captured)")
+            XCTAssertFalse(ghostty_surface_has_selection(try XCTUnwrap(terminal.view.surface)))
+            if captured { XCTAssertTrue(terminal.received().contains("\u{1B}[<2;"), "the program's click") }
+        }
     }
 
     /// Pressing ⌘ with the pointer at rest shows the link, and letting go
