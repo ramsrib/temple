@@ -72,6 +72,10 @@ public final class GhosttyTerminalSurface: TerminalSurface {
             guard let self else { return }
             self.delegate?.surface(self, couldNotSaveImage: error)
         }
+        ghosttyView.onLink = { [weak self] link in
+            guard let self else { return }
+            self.delegate?.surface(self, didClickLink: link)
+        }
         ghosttyView.onChildExited = { [weak self] code in
             self?.markExited(status: code)
         }

@@ -209,6 +209,11 @@ public protocol TerminalSurfaceDelegate: AnyObject {
     /// system's error.
     func surface(_ surface: TerminalSurface, couldNotSaveImage error: String)
 
+    /// The user ⌘-clicked a link: a URL, or a path as it was printed. It is
+    /// the program's text, so the delegate decides what may open. Defaults
+    /// to nothing.
+    func surface(_ surface: TerminalSurface, didClickLink link: String)
+
     // Search, as seen from the terminal's side. All default to no-ops.
     /// The terminal itself asked for a search (a keybind inside it, e.g. ⌘E
     /// "use selection for find"); `needle` is what it wants searched, if any.
@@ -229,6 +234,7 @@ public extension TerminalSurfaceDelegate {
     func surfaceDidReceiveSuspendKey(_ surface: TerminalSurface) {}
     func surface(_ surface: TerminalSurface, pathsToType files: [URL]) async -> [String]? { files.map(\.path) }
     func surface(_ surface: TerminalSurface, couldNotSaveImage error: String) {}
+    func surface(_ surface: TerminalSurface, didClickLink link: String) {}
     func surface(_ surface: TerminalSurface, didStartSearch needle: String?) {}
     func surfaceDidEndSearch(_ surface: TerminalSurface) {}
     func surface(_ surface: TerminalSurface, didUpdateSearchTotal total: Int?) {}

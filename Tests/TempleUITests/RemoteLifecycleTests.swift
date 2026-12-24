@@ -670,6 +670,60 @@ final class RemoteLifecycleTests: XCTestCase {
         XCTAssertEqual(tab.fileCopyFailures.map(\.names), [["the image"]])
     }
 
+    // MARK: Links
+
+    /// Links the person clicks, handed to a stand-in for the Mac.
+    private final class Opened {
+        var opened: [String] = [], asked: [String] = [], answers = true
+        @MainActor func opener(app: String?) -> LinkOpener {
+            LinkOpener(open: { self.opened.append($0.absoluteString); return self.answers },
+                       reveal: { _ in }, appName: { _ in app },
+                       ask: { _, app, _, open in self.asked.append(app); open() })
+        }
+    }
+
+    /// A web link in a tab on a host opens on this Mac; a file or a
+    /// `localhost` address there can't, and the tab says so until another
+    /// link is clicked or the note is dismissed (ADR-065).
+    func testALinkInATabOnAHostOpensHereOrSaysWhyNot() async throws {
+        let mac = Opened()
+        model.linkOpener = mac.opener(app: nil)
+        let tab = await openRow()
+        let surface = try XCTUnwrap(tab.surface as? FakeTerminalSurface)
+        let host = RemoteCopy.displayHost(hostID.rawValue)
+        surface.simulateLinkClick("/etc/hosts")
+        XCTAssertEqual(tab.linkNote, LinkNote(.fileElsewhere(name: "hosts", machine: host)))
+        surface.simulateLinkClick("http://localhost:3000")
+        XCTAssertEqual(tab.linkNote, LinkNote(.addressElsewhere(address: "http://localhost:3000", machine: host)))
+        XCTAssertEqual(mac.opened, [])
+        surface.simulateLinkClick("https://example.com/docs")
+        XCTAssertEqual(mac.opened, ["https://example.com/docs"])
+        XCTAssertNil(tab.linkNote, "the last click's answer, not an earlier one's")
+        surface.simulateLinkClick("nobody:x")
+        XCTAssertEqual(tab.linkNote, LinkNote(.noApp("nobody:x")))
+    }
+
+    func testALinkInALocalTabOpensThisMacsFilesAndAsksAboutOtherApps() throws {
+        let mac = Opened()
+        let local = LocalHostLauncher(binaryPath: { _ in "/bin/claude" }, extraArgs: { _ in [] },
+                                      folderEvidence: { _ in .unknown })
+        makeModel(launcher: { [hostID, remote] in $0 == hostID ? remote : ($0.isLocal ? local : nil) })
+        model.linkOpener = mac.opener(app: "Editor")
+        let row = Fixture.row("l1", project: "/etc", host: .local)
+        rows[row.id] = row
+        model.openSession(row)
+        let tab = try XCTUnwrap(model.activeTab)
+        let surface = try XCTUnwrap(tab.surface as? FakeTerminalSurface)
+        surface.simulateLinkClick("./hosts:3")
+        XCTAssertEqual(mac.opened, ["file:///etc/hosts"], "from the tab's own folder")
+        surface.simulateLinkClick("editor://file/x")
+        XCTAssertEqual(mac.asked, ["Editor"])
+        XCTAssertEqual(mac.opened.last, "editor://file/x")
+        mac.answers = false
+        surface.simulateLinkClick("https://example.com")
+        XCTAssertEqual(tab.linkNote, LinkNote(.noApp("https://example.com")), "macOS refused it: say so")
+    }
+
     // MARK: Open
 
     func testANewSessionCreatesThenItsOKAppliesTheCanonicalFolderEverywhere() async throws {

@@ -144,6 +144,9 @@ private struct SessionTerminalView: View {
                         VStack(alignment: .trailing, spacing: 0) {
                             TerminalFindOverlay(find: tab.find,
                                                 note: tab.host.isLocal ? nil : RemoteCopy.findNote(displayHost))
+                            if let note = tab.linkNote {
+                                TerminalNote(headline: note.headline, detail: note.detail, detailLines: 6) { tab.linkNote = nil }
+                            }
                             // Files dropped or pasted onto a tab on a host.
                             if let failure = tab.fileCopyFailures.first {
                                 FileCopyNote(status: failure, host: displayHost) {

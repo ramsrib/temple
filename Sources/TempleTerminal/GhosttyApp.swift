@@ -142,6 +142,10 @@ public final class GhosttyApp {
             "font-size = \(Int(appearance.fontSize.rounded()))",
             "window-padding-x = 8",
             "window-padding-y = 6",
+            // Every hovered link is reported, printed URLs as well as embedded
+            // ones: a ⌘-click over a program that has the mouse is opened from
+            // that report (GhosttySurfaceView). libghostty's default, pinned.
+            "link-previews = true",
             // Temple owns process lifecycle (ADR-010); no ghostty-side prompts.
             "confirm-close-surface = false",
             // OSC 52 writes reach the Mac clipboard without asking: a session
@@ -468,7 +472,7 @@ public final class GhosttyApp {
               let data = text.data else { return }
         let value = String(decoding: Data(bytes: data, count: text.len), as: UTF8.self)
         MainActor.assumeIsolated {
-            let pb = NSPasteboard.general
+            let pb = GhosttySurfaceView.clipboard()
             pb.clearContents()
             pb.setString(value, forType: .string)
         }
@@ -520,6 +524,25 @@ public final class GhosttyApp {
             view.handleChildExited(code: Int32(bitPattern: action.action.child_exited.exit_code))
             return true
 
+        // A clicked link. On macOS libghostty never opens one itself: declined
+        // here, the click does nothing (ADR-065). The other kinds are files
+        // libghostty wrote (its config, a screen dump), which it opens.
+        case GHOSTTY_ACTION_OPEN_URL:
+            let open = action.action.open_url
+            guard open.kind == GHOSTTY_ACTION_OPEN_URL_KIND_OSC8 || open.kind == GHOSTTY_ACTION_OPEN_URL_KIND_UNKNOWN
+            else { return false }
+            view.handleLink(Self.string(open.url, Int(open.len)))
+            return true
+
+        case GHOSTTY_ACTION_MOUSE_OVER_LINK:
+            let link = action.action.mouse_over_link
+            view.handleHoveredLink(Self.string(link.url, link.len))
+            return true
+
+        case GHOSTTY_ACTION_MOUSE_SHAPE:
+            view.handleMouseShape(action.action.mouse_shape)
+            return true
+
         // Find in terminal. libghostty does the matching; these tell the host
         // what to show. A negative count means "none" (Ghostty.App does the same).
         case GHOSTTY_ACTION_START_SEARCH:
@@ -547,6 +570,12 @@ public final class GhosttyApp {
 }
 
 extension GhosttyApp {
+    /// A copy of `length` bytes libghostty lends for the callback's duration.
+    static func string(_ bytes: UnsafePointer<CChar>?, _ length: Int) -> String {
+        guard let bytes, length > 0 else { return "" }
+        return String(decoding: UnsafeRawBufferPointer(start: bytes, count: length), as: UTF8.self)
+    }
+
     /// A program status action as Temple's report. The text pointers are
     /// valid only during the callback, so everything is copied here.
     static func programStatus(_ c: ghostty_action_program_status_s) -> ProgramStatusReport? {

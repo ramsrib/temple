@@ -103,6 +103,9 @@ public final class SessionTab: ObservableObject, Identifiable {
     /// dismisses it (a later drop or failure does not hide it). On any
     /// tab, an image that couldn't be saved to a file goes here too.
     @Published public var fileCopyFailures: [FileCopyStatus] = []
+    /// Why the last link clicked in this tab didn't open, until dismissed
+    /// or another link is clicked.
+    @Published public var linkNote: LinkNote?
     /// The user has sent this tab's agent something (Return). A new tab
     /// closed before that started no conversation.
     var inputSubmitted = false

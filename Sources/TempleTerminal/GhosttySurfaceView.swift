@@ -39,6 +39,8 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
     /// from a browser) couldn't be written to one, so nothing was typed:
     /// the error, for the tab to say.
     var onImageNotSaved: ((String) -> Void)?
+    /// A link was ⌘-clicked: a URL, or a path as printed.
+    var onLink: ((String) -> Void)?
     /// Reports the child exit code (once).
     var onChildExited: ((Int32) -> Void)?
     /// libghostty asks the host to close the surface (e.g. process gone).
@@ -499,6 +501,26 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
     func handleNotification(title: String, body: String) { onNotification?(title, body) }
     func handleProgramStatus(_ report: ProgramStatusReport) { onProgramStatus?(report) }
 
+    /// A turn later: libghostty holds its renderer lock across this callback.
+    func handleLink(_ link: String) {
+        DispatchQueue.main.async { [weak self] in self?.onLink?(link) }
+    }
+
+    func handleHoveredLink(_ link: String) { hoveredLink = link.isEmpty ? nil : link }
+
+    func handleMouseShape(_ shape: ghostty_action_mouse_shape_e) {
+        guard let cursor = TerminalCursor.cursor(for: shape), cursor !== self.cursor else { return }
+        let old = self.cursor
+        self.cursor = cursor
+        if !isLookingForLink { showCursor(insteadOf: old) }
+    }
+
+    /// Only a pointer this terminal already shapes: not one over a panel
+    /// above it, or outside.
+    private func showCursor(insteadOf old: NSCursor) {
+        if cursor !== old, pointer != nil, NSCursor.current === old { cursor.set() }
+    }
+
     func handleChildExited(code: Int32) {
         guard !childHasExited else { return }
         childHasExited = true
@@ -636,6 +658,12 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
         let action: ghostty_input_action_e =
             (event.modifierFlags.rawValue & mod != 0) ? GHOSTTY_ACTION_PRESS : GHOSTTY_ACTION_RELEASE
         sendKey(surface, event: event, action: action, text: nil, composing: false)
+        // ⌘ down or up (or another key beside it) with the pointer at rest:
+        // the link under it shows, or stops. libghostty does this itself
+        // unless a program has the mouse.
+        if mod != 0, NSEvent.pressedMouseButtons == 0, let pointer, mouseReachesProgram() {
+            hover(at: pointer, event.modifierFlags)
+        }
     }
 
     private func sendKey(
@@ -753,12 +781,106 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
         if mouseReachesProgram() { onInput?() }
     }
 
+    // MARK: Links
+
+    /// The link under the pointer while the click for it is held (⌘), as
+    /// libghostty reports it: an embedded link's target, or the URL or path
+    /// it recognised in the text.
+    private(set) var hoveredLink: String?
+    /// The link a ⌘-click Temple keeps from the program went down on.
+    private var pressedLink: String?
+    private var pressedAt = CGPoint.zero
+    /// The press became a drag: no longer a click, wherever it ends.
+    private var draggedOffPress = false
+
+    private func noteDrag(_ event: NSEvent) {
+        let point = location(event)
+        // About a cell; libghostty stops at the next one.
+        if hypot(point.x - pressedAt.x, point.y - pressedAt.y) > 8 { draggedOffPress = true }
+    }
+    /// The pointer in this view, in libghostty's coordinates; nil outside.
+    private var pointer: CGPoint?
+    /// The pointer's shape over the terminal, as libghostty last asked.
+    private(set) var cursor: NSCursor = .iBeam
+
+    private static func isLinkClick(_ flags: NSEvent.ModifierFlags) -> Bool {
+        flags.intersection([.command, .shift, .control, .option]) == .command
+    }
+
+    /// libghostty is being asked for a link, so the shapes it passes through
+    /// on the way are not shown.
+    private var isLookingForLink = false
+
+    /// Tells libghostty where the pointer is and, with ⌘ alone held, finds
+    /// the link there though a program has the mouse. libghostty looks only
+    /// with ⇧ held as well then (⇧ is how a person takes the mouse back).
+    /// ⌘ alone means the same here: the mouse protocol can't carry ⌘, so no
+    /// program can tell a ⌘-click from a plain one, and every tab on a host
+    /// is such a program (tmux).
+    ///
+    /// The program must not see that ⇧: libghostty puts the last keys it was
+    /// told of on motion and scroll reports. So the position goes first with
+    /// the real keys, and the look, in the same cell, reports nothing. ⇧
+    /// stays only over a link, which it keeps underlined, until the next
+    /// event (`scrollWheel` takes it off).
+    private func hover(at point: CGPoint, _ flags: NSEvent.ModifierFlags) {
+        guard let surface else { return }
+        let mods = NSEvent.ghosttyMods(flags)
+        guard mouseReachesProgram() else { return ghostty_surface_mouse_pos(surface, point.x, point.y, mods) }
+        // Out and back in: libghostty ignores a position it already has,
+        // whatever the keys, and forgets the last link only on the way out.
+        // With no button held a program is never told of a point outside.
+        func enter(_ mods: ghostty_input_mods_e) {
+            ghostty_surface_mouse_pos(surface, -1, -1, mods)
+            ghostty_surface_mouse_pos(surface, point.x, point.y, mods)
+        }
+        let old = cursor
+        isLookingForLink = true
+        enter(mods)
+        if Self.isLinkClick(flags) {
+            enter(NSEvent.ghosttyMods(flags.union(.shift)))
+            if hoveredLink == nil { enter(mods) }
+        }
+        isLookingForLink = false
+        showCursor(insteadOf: old)
+    }
+
+    /// Opened here rather than handed to libghostty as a ⇧⌘-click, which
+    /// would stretch a selection on screen to the link instead.
+    private func pressLink(with event: NSEvent) -> Bool {
+        pressedLink = nil
+        guard Self.isLinkClick(event.modifierFlags), mouseReachesProgram() else { return false }
+        hover(at: location(event), event.modifierFlags)
+        pressedLink = hoveredLink
+        pressedAt = location(event)
+        draggedOffPress = false
+        return pressedLink != nil
+    }
+
+    /// Opens the pressed link if the pointer is still on it (⌘ may be up
+    /// already). A double-click opens it once.
+    private func releaseLink(with event: NSEvent) -> Bool {
+        guard let link = pressedLink else { return false }
+        pressedLink = nil
+        noteDrag(event)
+        guard bounds.contains(convert(event.locationInWindow, from: nil)) else {
+            leave(event.modifierFlags)
+            return true
+        }
+        hover(at: location(event), .command)
+        if hoveredLink == link, !draggedOffPress, event.clickCount < 2 { handleLink(link) }
+        hover(at: location(event), event.modifierFlags)
+        return true
+    }
+
     public override func mouseDown(with event: NSEvent) {
+        if pressLink(with: event) { return }
         reportMouseInput()
         guard let surface else { return }
         ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT, mods(event))
     }
     public override func mouseUp(with event: NSEvent) {
+        if releaseLink(with: event) { return }
         reportMouseInput()
         guard let surface else { return }
         ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, mods(event))
@@ -783,14 +905,21 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
         guard let surface else { return }
         ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_MIDDLE, mods(event))
     }
-    public override func mouseMoved(with event: NSEvent) { reportMousePos(event) }
-    public override func mouseDragged(with event: NSEvent) { reportMouseInput(); reportMousePos(event) }
+    public override func mouseMoved(with event: NSEvent) { reportHover(event) }
+    public override func mouseDragged(with event: NSEvent) {
+        guard pressedLink == nil else { return noteDrag(event) }
+        reportMouseInput(); reportMousePos(event)
+    }
     public override func rightMouseDragged(with event: NSEvent) { reportMouseInput(); reportMousePos(event) }
     public override func otherMouseDragged(with event: NSEvent) { reportMouseInput(); reportMousePos(event) }
 
     public override func scrollWheel(with event: NSEvent) {
         reportMouseInput()
         guard let surface else { return }
+        // The text under the pointer is about to move; and see `hover`.
+        if hoveredLink != nil, let pointer, mouseReachesProgram() {
+            hover(at: pointer, event.modifierFlags.subtracting(.command))
+        }
         var x = event.scrollingDeltaX
         var y = event.scrollingDeltaY
         var scrollMods: Int32 = 0
@@ -803,9 +932,48 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
 
     private func reportMousePos(_ event: NSEvent) {
         guard let surface else { return }
+        let pos = location(event)
+        pointer = pos
+        ghostty_surface_mouse_pos(surface, pos.x, pos.y, mods(event))
+    }
+
+    private func reportHover(_ event: NSEvent) {
+        let pos = location(event)
+        pointer = pos
+        hover(at: pos, event.modifierFlags)
+    }
+
+    /// ghostty's origin is top-left; AppKit's is bottom-left.
+    private func location(_ event: NSEvent) -> CGPoint {
         let pos = convert(event.locationInWindow, from: nil)
-        // ghostty origin is top-left; AppKit is bottom-left.
-        ghostty_surface_mouse_pos(surface, pos.x, frame.height - pos.y, mods(event))
+        return CGPoint(x: pos.x, y: frame.height - pos.y)
+    }
+
+    public override func mouseEntered(with event: NSEvent) { reportHover(event) }
+
+    /// Outside, nothing is hovered. A drag that leaves goes on reporting.
+    public override func mouseExited(with event: NSEvent) {
+        guard NSEvent.pressedMouseButtons == 0 else { return }
+        leave(event.modifierFlags)
+    }
+
+    private func leave(_ flags: NSEvent.ModifierFlags) {
+        pointer = nil
+        if NSCursor.current === cursor { NSCursor.arrow.set() }
+        guard let surface else { return }
+        ghostty_surface_mouse_pos(surface, -1, -1, NSEvent.ghosttyMods(flags))
+    }
+
+    public override func cursorUpdate(with event: NSEvent) {
+        guard isUnderPointer(event) else { return super.cursorUpdate(with: event) }
+        cursor.set()
+    }
+
+    /// Nothing in the window (the find bar, a panel) covers the terminal there.
+    private func isUnderPointer(_ event: NSEvent) -> Bool {
+        guard let content = window?.contentView else { return false }
+        let point = content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+        return content.hitTest(point) === self
     }
 
     private func updateTracking() {
@@ -814,6 +982,9 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
             rect: bounds,
             options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
             owner: self, userInfo: nil))
+        // Apart: AppKit gives no cursor updates to an area that is always active.
+        addTrackingArea(NSTrackingArea(
+            rect: bounds, options: [.cursorUpdate, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil))
     }
 
     public override func updateTrackingAreas() {
@@ -973,7 +1144,8 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
         return true
     }
 
-    /// The clipboard ⌘V reads; a test hands it a private one.
+    /// The clipboard ⌘V reads and a selection is copied to; a test hands it a
+    /// private one, or it replaces what the person running it had copied.
     static var clipboard: () -> NSPasteboard = { .general }
 
     /// A key is being handed to libghostty right now: a clipboard read now

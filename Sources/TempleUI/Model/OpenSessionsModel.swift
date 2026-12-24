@@ -51,6 +51,8 @@ struct ClosedTabRecord {
 /// the per-project horizontal tab bar.
 @MainActor
 public final class OpenSessionsModel: NSObject, ObservableObject {
+    /// Where a link clicked in a terminal goes; a test's stands in.
+    var linkOpener = LinkOpener()
     @Published public private(set) var tabs: [SessionTab] = []
     @Published public private(set) var activeTabID: SessionTab.ID? {
         didSet {
@@ -1977,6 +1979,26 @@ extension OpenSessionsModel: TerminalSurfaceDelegate {
     public func surface(_ surface: TerminalSurface, couldNotSaveImage error: String) {
         guard !isQuitting, let tab = tab(for: surface) else { return }
         tab.fileCopyFailures.append(FileCopyStatus(names: [RemoteCopy.pastedImage], state: .imageNotSaved(error)))
+    }
+
+    /// A ⌘-clicked link: opened on this Mac, or the tab says why not
+    /// (`TerminalLink` decides which).
+    public func surface(_ surface: TerminalSurface, didClickLink link: String) {
+        guard !isQuitting, let tab = tab(for: surface) else { return }
+        tab.linkNote = nil
+        let host = tab.host.isLocal ? nil : RemoteCopy.displayHost(tab.host.rawValue)
+        let opener = linkOpener
+        let open: @MainActor (URL) -> Void = { [weak tab] url in
+            if !opener.open(url) { tab?.linkNote = LinkNote(.noApp(link)) }
+        }
+        switch TerminalLink.resolve(link, directory: tab.projectPath, host: host) {
+        case .open(let url): open(url)
+        case .reveal(let url): opener.reveal(url)
+        case .ask(let url):
+            guard let app = opener.appName(url) else { return tab.linkNote = LinkNote(.noApp(link)) }
+            opener.ask(url, app, surface.view.window) { open(url) }
+        case .refuse(let refusal): tab.linkNote = LinkNote(refusal)
+        }
     }
 
     public func surface(_ surface: TerminalSurface, didUpdateTitle title: String) {

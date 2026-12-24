@@ -115,6 +115,8 @@ final class FakeTerminalSurface: TerminalSurface {
     }
     /// An image pasted or dropped that couldn't be written to a file.
     func simulateImageNotSaved(_ error: String) { delegate?.surface(self, couldNotSaveImage: error) }
+    /// A ⌘-click on a link, as the real view reports it.
+    func simulateLinkClick(_ link: String) { delegate?.surface(self, didClickLink: link) }
     func simulateSearchStarted(needle: String?) { delegate?.surface(self, didStartSearch: needle) }
     func simulateSearchEnded() { delegate?.surfaceDidEndSearch(self) }
     func simulateSearchTotal(_ total: Int?) { delegate?.surface(self, didUpdateSearchTotal: total) }

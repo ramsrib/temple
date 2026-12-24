@@ -39,6 +39,7 @@ struct ShortcutsView: View {
     ]
 
     private static let terminal: [Shortcut] = [
+        .init(keys: "⌘-click", action: "Open the link or file path under the pointer"),
         .init(keys: "⌘F", action: "Find in the terminal"),
         .init(keys: "⌘G / ⌘⇧G", action: "Next / previous match (Return / ⇧Return in the find field)"),
     ]

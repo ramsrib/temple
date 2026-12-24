@@ -4564,3 +4564,54 @@ behaviour there. A tmux server already running on a host has the binding only
 once another session is created on it. The host half was measured on tmux
 3.2a, 3.6 and 3.8, with and without the binding
 (`testAnAgentSuspendedByControlZComesBackOnEachHost`).
+
+## ADR-065 — Temple opens links itself, and decides which
+
+**Date:** 2026-12-24 · **Status:** Accepted
+
+**Context.** ⌘-click on a link did nothing. Ghostty 1.4 (ADR-051, first in
+v0.17.0) no longer opens a clicked link on macOS: it asks the app to, and
+refuses if the app doesn't. Temple didn't answer that request, so the click
+was dropped with only a line in the engine's log. Separately, while a program
+has the mouse, Ghostty finds links only with ⇧ held as well. That is every tab
+on a host (Temple's tmux has the mouse) and every full-screen agent, so ⌘-click
+would have stayed dead there. Temple also ignored the pointer shape, so
+nothing showed that text was a link.
+
+**Decision.** `TerminalLink` decides from the address alone and `LinkOpener`
+acts:
+
+- Web and mail addresses open. Files on this Mac open in their app, except
+  anything that would run (apps, scripts, anything executable), which is shown
+  in Finder: a program chooses the text on screen, so one click must not run
+  it. Any other scheme names the app and asks.
+- On a tab on a host, a file path or a loopback address is refused with a note
+  naming the machine. Opened here it would find nothing, or the wrong thing.
+- An address with invisible or direction-changing characters is refused.
+- While a program has the mouse, Temple asks the engine for the link under the
+  pointer as if ⇧ were held, and opens it on mouse-up. The program is not told
+  of that click. Every other click reaches it as before.
+
+**Rejected.** Letting Ghostty's `link-url` handling decide would leave files
+and apps to `open`, with no say about hosts. Fetching a file from the host, or
+forwarding a port for `localhost`, is a feature of its own.
+
+**Costs.** A program that has the mouse no longer sees a ⌘-click on a link
+(it still sees one anywhere else). There, a press that
+moves more than 8 points is a drag and opens nothing; where no program has the
+mouse, the click is Ghostty's own. A path with a line number opens the file
+without going to the line. Links hidden behind words need tmux 3.4 on a host.
+A relative path is looked up in the tab's folder, so one printed by a program
+that changed folder may not be found; the note shows where Temple looked.
+
+**Also found.** The same comparison with Ghostty's own Mac app, 2026-12-24,
+turned up more. Measured in the real engine: a right-click on a local tab
+selects the word under it and copies it over the clipboard, with no menu to
+show for it; an input method's candidate window is placed by the whole
+terminal, not the cursor; the back and forward mouse buttons reach a program
+as a middle click; a middle click pastes nothing. Read from the code: Edit ▸
+Copy, Paste and Select All are off in a terminal (the keys work); VoiceOver and
+macOS services can't read it; no scrollbar, no Look Up on a force click, no
+secure keyboard entry at a password prompt, no OSC 9;4 progress; and the
+engine is not told which display a window is on. None is part of this
+decision.

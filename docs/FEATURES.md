@@ -350,6 +350,15 @@ the terminal; there is no bottom composer and no intervening shell.
   beeps, types nothing, and a note over the terminal says so until you click
   **OK**. Drops land in the order you made them.
   On a tab on a host, the files are copied there first (below).
+- `⌘`-click opens a link in a terminal: a web or mail address in its app, a
+  file on this Mac in the app that opens it. An app, script or anything else
+  that would run is shown in Finder instead. With `⌘` held the pointer turns
+  into a hand over a link. It works on addresses and paths an agent prints
+  (`src/App.swift:42` opens the file, not the line) and on links hidden behind
+  words, also while the agent has the mouse. Any other kind of link (`slack:`,
+  `vscode:`) names the app and asks first. When a link can't open, a note over
+  the terminal says why until you click **OK** or another link (ADR-065). On a tab on a host,
+  see below.
 - Selecting text in a terminal copies it to the Mac clipboard. A program
   running in a tab can't read the clipboard: a request for it (OSC 52, or
   kitty's clipboard protocol) is answered empty, without asking. Only your
@@ -785,6 +794,10 @@ it. What follows appears for an enabled host only.
   own (`tmux -L temple`) and starts without reading any tmux config, so a
   tmux already set up on the host, with its own config, changes none of
   this.
+- **Links.** `⌘`-click opens web and mail addresses in this Mac's apps. A
+  file on the host, or an address such as `localhost:3000` that would mean
+  this Mac once opened here, doesn't open: a note says which machine it is
+  on. Links hidden behind words need tmux 3.4 or newer on the host.
 - **What stays on this Mac.** The usage meter and Reveal in Finder. The
   command line starts (`temple sessions new --host`), lists, opens, talks to
   and closes sessions on hosts; `temple sessions close` refuses one that is

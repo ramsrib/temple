@@ -233,6 +233,16 @@ choosing a ⌘ key are in ADR-037. Three traps:
   Before relying on any other option that changes how text is composed,
   check upstream Ghostty's `SurfaceView_AppKit` for an embedder-side step.
 
+## The engine asks, Temple must answer
+
+libghostty hands the app everything that isn't drawing: opening a link, the
+pointer's shape, the clipboard. A request Temple doesn't handle is dropped with
+no error. Ghostty 1.4 moved opening links to the app, and `⌘`-click did nothing
+in every release from v0.17.0 to v0.22.0 (ADR-065). `GhosttyActionTests` lists
+every request in `ghostty.h` as handled or deliberately not, and fails when an
+engine upgrade adds one: decide it there, and say why. `GhosttyLinkTests`
+clicks links in the real engine.
+
 ## Quitting: ask before the window goes, and never reply early
 
 Temple is single-window, so **closing the window quits** — the red button routes
