@@ -43,7 +43,7 @@ final class GhosttyLinkTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("temple-link-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let input = dir.appendingPathComponent("in").path
-        let surface = GhosttyTerminalSurface(app: GhosttyApp.shared, appearance: .default)
+        let surface = GhosttyTerminalSurface(app: GhosttyApp.underTest, appearance: .default)
         let recorder = Recorder()
         surface.delegate = recorder
         let view = try XCTUnwrap(surface.view as? GhosttySurfaceView)

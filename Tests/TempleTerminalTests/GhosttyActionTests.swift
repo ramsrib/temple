@@ -38,8 +38,12 @@ final class GhosttyActionTests: XCTestCase {
 
     func testEveryRequestTheEngineCanMakeIsHandledOrListed() throws {
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let header = try String(contentsOf: repo.appendingPathComponent(
-            "Vendor/GhosttyKit.xcframework/macos-arm64_x86_64/Headers/ghostty.h"), encoding: .utf8)
+        // One folder, named for what the framework was built for: this Mac's
+        // architecture, or both for a release.
+        let kit = repo.appendingPathComponent("Vendor/GhosttyKit.xcframework")
+        let build = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: kit, includingPropertiesForKeys: nil)
+            .first { $0.lastPathComponent.hasPrefix("macos-") })
+        let header = try String(contentsOf: build.appendingPathComponent("Headers/ghostty.h"), encoding: .utf8)
         let end = try XCTUnwrap(header.range(of: "} ghostty_action_tag_e;"))
         let start = try XCTUnwrap(header.range(of: "typedef enum {", options: .backwards, range: header.startIndex..<end.lowerBound))
         let requests = Self.names(#"GHOSTTY_ACTION_([A-Z_]+)"#, in: String(header[start.upperBound..<end.lowerBound]))
