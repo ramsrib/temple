@@ -4582,8 +4582,8 @@ nothing showed that text was a link.
 acts:
 
 - Web and mail addresses open. Files on this Mac open in their app, except
-  anything that would run (apps, scripts, anything executable), which is shown
-  in Finder: a program chooses the text on screen, so one click must not run
+  anything that would run (apps, scripts, anything executable, and aliases and
+  location files, which can point at one), which is shown in Finder: a program chooses the text on screen, so one click must not run
   it. Any other scheme names the app and asks.
 - On a tab on a host, a file path or a loopback address is refused with a note
   naming the machine. Opened here it would find nothing, or the wrong thing.

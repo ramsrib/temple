@@ -127,11 +127,16 @@ enum TerminalLink: Equatable {
         if runnableExtensions.contains(url.pathExtension.lowercased()) { return true }
         // A Finder alias opens what it points at, which may be an app.
         if values.isAliasFile == true { return true }
-        if let type = values.contentType, [UTType.application, .executable, .script].contains(where: type.conforms) {
+        if let type = values.contentType,
+           [UTType.application, .executable, .script, internetLocation].contains(where: type.conforms) {
             return true
         }
         return values.isDirectory != true && values.isExecutable == true
     }
+
+    /// `.fileloc`, `.inetloc` and their kin: opening one opens what it names,
+    /// and a `.fileloc` can name an app (measured: the app starts).
+    private static let internetLocation = UTType(importedAs: "com.apple.internet-location")
 
     private static let runnableExtensions: Set<String> = [
         "action", "app", "applescript", "class", "command", "desktop", "inetloc", "jar", "mobileconfig", "mpkg",

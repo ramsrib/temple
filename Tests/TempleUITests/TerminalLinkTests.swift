@@ -85,6 +85,10 @@ final class TerminalLinkTests: XCTestCase {
         let alias = folder.appendingPathComponent("Report")
         try URL.writeBookmarkData(folder.appendingPathComponent("Fake.app").bookmarkData(options: .suitableForBookmarkFile), to: alias)
         XCTAssertEqual(revealed("Report"), alias.path, "a Finder alias would open its app")
+        for name in ["go.fileloc", "go.inetloc", "go.webloc", "go.ftploc", "go.url"] {
+            try Data("x".utf8).write(to: folder.appendingPathComponent(name))
+            XCTAssertEqual(revealed(name), file(name).path, "a location file opens what it names, an app included")
+        }
     }
 
     private func revealed(_ link: String) -> String? {
