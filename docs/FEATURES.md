@@ -726,9 +726,11 @@ it. What follows appears for an enabled host only.
   **Check again** looks again, **Open anyway** opens it, **Close Tab** leaves
   it alone. If Temple couldn't look (the host didn't answer, or can't list its
   processes) it says so, with the reason, and asks
-  the same. `temple sessions open` refuses with the same words; `--force`
-  opens it. A host that asks for a password on every connection can't be
-  looked at before its tab connects, so the first resume there asks
+  the same. `temple sessions open` refuses with the same words
+  (`already_running`), or with `opening` if the host has not answered in time;
+  `--force` skips the check for that open. A host that asks for a password on
+  every connection can't be looked at before its tab connects, so the first
+  resume there asks
   ([ADR-069](./DECISIONS.md#adr-069--before-resuming-a-session-temple-looks-whether-it-is-already-running)).
 - **When Temple can't tell.** If a host answers and Temple still cannot tell
   whether a session is running there, opening it only tries to attach. **Resume
@@ -1490,10 +1492,12 @@ it ships in, the same number About shows.
   session in one. Any id History lists works; a session outside Temple joins as
   opened, an archived one is restored. One that cannot resume is refused with
   the reason. A successful open prints the session's name and its state as
-  it is now. It waits up to about two seconds after opening for the tab's
-  state and its transcript check, and up to five more while a host is asked
-  whether the session already runs there. One that does is refused, with where;
-  `--force` opens it anyway.
+  it is now. It waits up to five seconds for a host to decide the open, and up
+  to about two seconds after for the tab's state and its transcript check. One
+  that is already running (or couldn't be checked) is refused
+  (`already_running`), with where; one whose host has not answered in time is
+  refused (`opening`), with the tab still opening in Temple. `--force` skips
+  that check for that open.
 - **`sessions get --json` and `sessions open --json` use the same fields.**
   They report what Temple knows or the agent itself said, never Temple's
   reading of it. `state` is whether the session's process has launched, is
@@ -1543,7 +1547,7 @@ it ships in, the same number About shows.
   `{"error": {"code", "message", "reason"}}`, `reason` (left out when no
   other applies, such as a tab that moved to another session) one of
   `not_runnable`, `blocked`, `exited`, `not_launched`, `not_connected`,
-  `too_long`, `working`, `already_running`, `transcript_unavailable`, `quitting` or
+  `too_long`, `working`, `already_running`, `opening`, `transcript_unavailable`, `quitting` or
   `outcome_unknown` (Temple may have acted, and its answer was lost; a
   Temple that speaks another protocol says so instead, having done
   nothing). A usage error is text on standard error, with or without

@@ -88,18 +88,22 @@ final class FakeRemoteHost: RemoteSessionHost {
     /// What the host says of a session about to be resumed there (ADR-069):
     /// anything but `.notSeen` stops a creation, unless asked for anyway.
     var runningCheck: RunningCheck = .notSeen
+    /// Holds only the already-running check (`!evenIfRunning`).
+    var runningCheckGate: (() async -> Void)?
     /// Each open's `evenIfRunning`.
     private(set) var evenIfRunningOpens: [Bool] = []
     func open(agent: Agent, sessionID: String, resume: Bool, directory: String, resumeAnyway: Bool,
               startNew: Bool, resumeUnconfirmed: Bool, freshEnvironment: Bool,
               prompt: String?, evenIfRunning: Bool) async throws -> RemoteOpenResult {
         evenIfRunningOpens.append(evenIfRunning)
-        if resume, !startNew, !resumeAnyway, !evenIfRunning, live(sessionID) == nil, runningCheck != .notSeen,
-           !decision || resumeUnconfirmed {
-            opens.append((sessionID, resume, directory, resumeAnyway, startNew, resumeUnconfirmed))
-            freshOpens.append((sessionID, freshEnvironment))
-            if let openGate { await openGate() }
-            return .alreadyRunning(runningCheck)
+        if resume, !startNew, !resumeAnyway, !evenIfRunning, live(sessionID) == nil, !decision || resumeUnconfirmed {
+            if let runningCheckGate { await runningCheckGate() }
+            if runningCheck != .notSeen {
+                opens.append((sessionID, resume, directory, resumeAnyway, startNew, resumeUnconfirmed))
+                freshOpens.append((sessionID, freshEnvironment))
+                if let openGate { await openGate() }
+                return .alreadyRunning(runningCheck)
+            }
         }
         return try await open(agent: agent, sessionID: sessionID, resume: resume, directory: directory, resumeAnyway: resumeAnyway,
                               startNew: startNew, resumeUnconfirmed: resumeUnconfirmed, freshEnvironment: freshEnvironment,

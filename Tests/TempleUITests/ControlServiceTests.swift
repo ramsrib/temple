@@ -447,9 +447,135 @@ final class ControlServiceTests: XCTestCase {
         let start = ContinuousClock.now
         let opened = await ask(app, ControlRequest(.sessionsOpen, id: id, host: host.rawValue))
         XCTAssertLessThan(start.duration(to: .now), .seconds(8), "within the grace a committed answer gets (10 s)")
-        XCTAssertEqual(opened.session?.title, "Slow session")
-        XCTAssertEqual(opened.session?.state, .restored)
+        XCTAssertNil(opened.session, "not claimed open while the host is still deciding")
+        XCTAssertEqual(opened.error?.code, .refused)
+        XCTAssertEqual(opened.error?.reason, .opening)
         XCTAssertEqual(app.openSessions.activeTab?.remote?.phase, .opening)
+    }
+
+    /// A running check slower than the wait, without `--force`: the answer
+    /// does not claim the session is open, and once the check finishes the
+    /// tab asks.
+    func testSlowCheckWithoutForceDoesNotClaimOpen() async throws {
+        let host = HostID(rawValue: "mac-work")
+        let id = "slow-check"
+        let gate = FakeGate()
+        defer { gate.open() }
+        let remote = FakeRemoteHost(host.rawValue)
+        remote.runningCheck = .running(.temple)
+        remote.runningCheckGate = { await gate.waitUnlessCancelled() }
+        let hosts = HostRegistry(entries: Fixture.hostsWithoutFolderEvidence().entries + [
+            .init(source: FakeHostSource(host: host), launcher: remote),
+        ])
+        let db = try TempleDB.inMemory()
+        Fixture.join([Fixture.row(id, project: "/p", host: host)], to: db)
+        let app = model(db, hosts: hosts)
+        app.launchDecisionTimeout = .milliseconds(150)
+
+        let answer = await ask(app, ControlRequest(.sessionsOpen, id: id, host: host.rawValue))
+        XCTAssertNil(answer.session)
+        XCTAssertEqual(answer.error?.code, .refused)
+        XCTAssertEqual(answer.error?.reason, .opening)
+        let tab = try XCTUnwrap(app.openSessions.openTab(for: SessionKey(id: id, host: host)))
+        XCTAssertEqual(tab.remote?.phase, .opening)
+        XCTAssertEqual(remote.evenIfRunningOpens, [false])
+        XCTAssertTrue(remote.runs.isEmpty)
+
+        gate.open()
+        try await settle { tab.alreadyRunning != nil }
+        XCTAssertEqual(tab.alreadyRunning?.check, .running(.temple))
+        XCTAssertNil(tab.surface)
+        XCTAssertTrue(remote.runs.isEmpty)
+    }
+
+    /// With `--force`, `evenIfRunning` is part of the launch from the start:
+    /// a slow check is skipped, even a host slower than the wait never asks
+    /// once it answers, and `--force` applies to that one open only.
+    func testSlowOpenWithForceReachesHostFromTheStartAndDoesNotStick() async throws {
+        let host = HostID(rawValue: "mac-work")
+        let id = "slow-forced"
+        let gate = FakeGate()
+        defer { gate.open() }
+        let remote = FakeRemoteHost(host.rawValue)
+        remote.runningCheck = .running(.temple)
+        remote.runningCheckGate = { await gate.waitUnlessCancelled() }
+        let hosts = HostRegistry(entries: Fixture.hostsWithoutFolderEvidence().entries + [
+            .init(source: FakeHostSource(host: host), launcher: remote),
+        ])
+        let db = try TempleDB.inMemory()
+        Fixture.join([Fixture.row(id, project: "/p", host: host)], to: db)
+        let app = model(db, hosts: hosts)
+        app.launchDecisionTimeout = .milliseconds(150)
+
+        // A check slower than the wait: `--force` skips it and opens at once.
+        let fast = await ask(app, ControlRequest(.sessionsOpen, id: id, host: host.rawValue, force: true))
+        XCTAssertNil(fast.error)
+        XCTAssertEqual(fast.session?.state, .running)
+        let tab = try XCTUnwrap(app.openSessions.openTab(for: SessionKey(id: id, host: host)))
+        XCTAssertNil(tab.alreadyRunning)
+        XCTAssertEqual(remote.evenIfRunningOpens, [true])
+        XCTAssertEqual(remote.runs.count, 1)
+
+        // Later open of the same tab without `--force`: `--force` did not stick.
+        remote.runningCheckGate = nil
+        remote.liveness = .hostRestarted
+        try XCTUnwrap(tab.surface as? FakeTerminalSurface).simulateExit(status: 0)
+        try await settle { tab.remote?.phase == .hostRestarted }
+        remote.runs[0].ended = true
+        let again = await ask(app, ControlRequest(.sessionsOpen, id: id, host: host.rawValue))
+        XCTAssertNil(again.session)
+        XCTAssertEqual(again.error?.reason, .alreadyRunning)
+        XCTAssertEqual(tab.alreadyRunning?.check, .running(.temple))
+        XCTAssertEqual(remote.evenIfRunningOpens, [true, false])
+        XCTAssertEqual(remote.runs.count, 1)
+
+        // Even when the host itself is slower than the wait, `--force` reaches
+        // it with `evenIfRunning: true`, so once it answers no question is asked.
+        let slowHost = FakeGate()
+        defer { slowHost.open() }
+        remote.openGate = { await slowHost.waitUnlessCancelled() }
+        let slowForced = await ask(app, ControlRequest(.sessionsOpen, id: id, host: host.rawValue, force: true))
+        XCTAssertNil(slowForced.session)
+        XCTAssertEqual(slowForced.error?.reason, .opening)
+        XCTAssertEqual(remote.evenIfRunningOpens, [true, false, true])
+        slowHost.open()
+        try await settle { tab.hasLiveProcess }
+        XCTAssertNil(tab.alreadyRunning)
+        XCTAssertEqual(remote.runs.count, 2)
+    }
+
+    /// `--force` on a session Temple already has a live run for attaches to
+    /// that run; local sessions with and without `--force` keep their rules.
+    func testForceAttachesToAnExistingRunAndPreservesLocalSessions() async throws {
+        let host = HostID(rawValue: "mac-work")
+        let id = "live-run"
+        let remote = FakeRemoteHost(host.rawValue)
+        remote.runs = [.init(handle: "kept", sessionID: id, resume: true)]
+        remote.runningCheck = .running(.temple)
+        let hosts = HostRegistry(entries: Fixture.hostsWithoutFolderEvidence().entries + [
+            .init(source: FakeHostSource(host: host), launcher: remote),
+        ])
+        let db = try TempleDB.inMemory()
+        Fixture.join([Fixture.row(id, project: "/p", host: host),
+                      Fixture.row("local-running", project: "/p")], to: db)
+        let app = model(db, hosts: hosts)
+
+        let attached = await ask(app, ControlRequest(.sessionsOpen, id: id, host: host.rawValue, force: true))
+        XCTAssertEqual(attached.session?.state, .running)
+        let remoteTab = try XCTUnwrap(app.openSessions.openTab(for: SessionKey(id: id, host: host)))
+        XCTAssertEqual(remoteTab.remote?.handle, "kept", "attached to Temple's run, not a second one")
+        XCTAssertEqual(remote.runs.count, 1)
+
+        var localChecks = 0
+        app.openSessions.runningHere = { _, _, _ in localChecks += 1; return .running(.app("Ghostty")) }
+        let localRefused = await ask(app, ControlRequest(.sessionsOpen, id: "local-running"))
+        XCTAssertNil(localRefused.session)
+        XCTAssertEqual(localRefused.error?.reason, .alreadyRunning)
+        XCTAssertEqual(localChecks, 1)
+
+        let localForced = await ask(app, ControlRequest(.sessionsOpen, id: "local-running", force: true))
+        XCTAssertEqual(localForced.session?.state, .running)
+        XCTAssertEqual(localChecks, 1, "--force skips the local check on that open too")
     }
 
     /// The open that would have put a second agent on a session running in

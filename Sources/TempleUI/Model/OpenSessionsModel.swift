@@ -297,12 +297,12 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
 
     /// Click a sidebar session → focus its tab if open, else open a new one.
     /// Either way the session's project becomes active (UX "Open an existing
-    /// session").
-    public func openSession(_ session: Session) {
+    /// session"). `evenIfRunning` applies to this one open only (ADR-069).
+    public func openSession(_ session: Session, evenIfRunning: Bool = false) {
         guard !isQuitting else { return }
         // Focusing a live process does not require resume facts or spawn again.
         if let existing = sessionTab(for: session.id), existing.hasSurface {
-            focusOrReconnect(existing)
+            focusOrReconnect(existing, evenIfRunning: evenIfRunning)
             return
         }
         guard session.canResume, let agent = session.agent, let directory = session.directory else {
@@ -312,7 +312,7 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
         if let existing = sessionTab(for: session.id) {
             existing.transcriptHint = session.transcript
             existing.prepareResume(session)
-            activate(existing)
+            activate(existing, saving: true, evenIfRunning: evenIfRunning)
             return
         }
         let tab = SessionTab(kind: .session, sessionID: session.sessionID, agent: agent,
@@ -320,7 +320,7 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
             isResume: true, host: session.host)
         tab.transcriptHint = session.transcript
         tabs.append(tab)
-        activate(tab, saving: false)
+        activate(tab, saving: false, evenIfRunning: evenIfRunning)
         persist()
     }
 
@@ -339,7 +339,7 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     /// The same id on another host is another session, and no obstacle.
     /// Returns whether a tab now shows the session.
     @discardableResult
-    public func resume(_ request: ResumeRequest) -> Bool {
+    public func resume(_ request: ResumeRequest, evenIfRunning: Bool = false) -> Bool {
         // The tab set is frozen once quitting starts (an answer that comes
         // back then opens nothing).
         guard !isQuitting else { return false }
@@ -350,21 +350,21 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
         }
         if let existing = sessionTab(for: key) {
             guard existing.agent == request.agent else { return false }
-            if existing.hasSurface { focusOrReconnect(existing); return true }
+            if existing.hasSurface { focusOrReconnect(existing, evenIfRunning: evenIfRunning); return true }
             existing.peerTabNote = request.peerTabNote ?? existing.peerTabNote
             if let row = sessionRow(key), row.canResume {
-                openSession(row)
+                openSession(row, evenIfRunning: evenIfRunning)
                 return true
             }
             // A restored chip of a member with no folder recorded: this
             // launch starts in the request's folder, as a new tab would.
             existing.transcriptHint = request.locator ?? existing.transcriptHint
             if !existing.hasSurface, existing.isResume { existing.setProjectPath(request.launchDirectory) }
-            activate(existing)
+            activate(existing, saving: true, evenIfRunning: evenIfRunning)
             return true
         }
         if let row = sessionRow(key), row.canResume {
-            openSession(row)
+            openSession(row, evenIfRunning: evenIfRunning)
             sessionTab(for: key)?.peerTabNote = request.peerTabNote
             return true
         }
@@ -375,20 +375,20 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
         tab.carriedMarks = request.carried
         tab.peerTabNote = request.peerTabNote
         tabs.append(tab)
-        activate(tab, saving: false)
+        activate(tab, saving: false, evenIfRunning: evenIfRunning)
         persist()
         return true
     }
 
-    public func openSession(_ session: TranscriptSummary) {
+    public func openSession(_ session: TranscriptSummary, evenIfRunning: Bool = false) {
         let key = SessionKey(id: session.id, host: session.locator.host)
         if let row = sessionRow(key) {
-            openSession(row)
+            openSession(row, evenIfRunning: evenIfRunning)
             return
         }
         if let existing = sessionTab(for: key) {
             existing.transcriptHint = session.locator
-            activate(existing)
+            activate(existing, saving: true, evenIfRunning: evenIfRunning)
             return
         }
         let tab = SessionTab(
@@ -400,7 +400,7 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
             isResume: true, host: session.locator.host)
         tab.transcriptHint = session.locator
         tabs.append(tab)
-        activate(tab, saving: false)
+        activate(tab, saving: false, evenIfRunning: evenIfRunning)
         persist()
     }
 
@@ -566,7 +566,7 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
 
     /// `saving: false` is for a caller that saves the tab set itself right
     /// after (an open, a close, a restore): one action, one save.
-    func activate(_ tab: SessionTab, saving: Bool) {
+    func activate(_ tab: SessionTab, saving: Bool, evenIfRunning: Bool = false) {
         let openable = prepareInertResume(tab)
         let tabChanged = activeTabID != tab.id
         activeTabID = tab.id
@@ -575,7 +575,7 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
             activeProjectKey = tab.projectKey
             lastActiveTabByProject[tab.projectKey] = tab.id
             touchProject(tab.projectKey)
-            if openable { ensureSurface(for: tab) }
+            if openable { ensureSurface(for: tab, evenIfRunning: evenIfRunning) }
             if tab.remote != nil, tab.hasLiveProcess { remoteTabs.activated(tab) }
             // Keep the saved active tab, project order and visit trail current
             // even when the switch happens by focusing an already-open tab (no
@@ -1072,10 +1072,12 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     /// Click a tab's chip or sidebar row, or the command line's open, for a
     /// tab that exists: focused, and, on a host whose client ended
     /// (Disconnected, or Status unknown), reconnected: an attach, never a
-    /// creation.
-    public func focusOrReconnect(_ tab: SessionTab) {
-        activate(tab)
-        if tab.hasSurface, tab.remote.map(RemoteTabController.reconnectable) == true { remoteTabs.reconnect(tab) }
+    /// creation. `evenIfRunning` applies to this one open only (ADR-069).
+    public func focusOrReconnect(_ tab: SessionTab, evenIfRunning: Bool = false) {
+        activate(tab, saving: true, evenIfRunning: evenIfRunning)
+        if tab.hasSurface, tab.remote.map(RemoteTabController.reconnectable) == true {
+            remoteTabs.reconnect(tab, evenIfRunning: evenIfRunning)
+        }
     }
 
     private func settleIfQuiet(_ tab: SessionTab) {

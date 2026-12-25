@@ -715,8 +715,9 @@ public final class RemoteTabController {
     // MARK: Reconnect, Resume anyway, the unconfirmed conversation
 
     /// Opens a disconnected tab again: an attach, never a creation, while
-    /// the run is not Ended.
-    public func reconnect(_ tab: SessionTab) {
+    /// the run is not Ended. `evenIfRunning` applies to this one open only,
+    /// if the run has ended and this falls through to a resume (ADR-069).
+    public func reconnect(_ tab: SessionTab, evenIfRunning: Bool = false) {
         guard tab.remote != nil, !tab.hasLiveProcess, !isQuitting else { return }
         tab.dropSurface()
         tab.launchPreparationError = nil
@@ -724,7 +725,7 @@ public final class RemoteTabController {
         // Bound to the run the tab was in (`ensureSurface` sees the state):
         // from Unknown every open only attaches (Resume anyway is the way
         // out), and from Disconnected too, unless that run is proven ended.
-        model.ensureSurface(for: tab)
+        model.ensureSurface(for: tab, evenIfRunning: evenIfRunning)
     }
 
     /// Temple's own reattach, after a connection failure the host answered

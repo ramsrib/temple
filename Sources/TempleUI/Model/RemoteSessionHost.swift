@@ -527,6 +527,13 @@ public enum RemoteCopy {
         return "\(fact) A tab for it is open in Temple, where you can choose; --force opens it anyway.".replacingOccurrences(of: "\u{2011}", with: "-")
     }
 
+    /// The host has not decided the open within `sessions open`'s wait:
+    /// nothing is claimed open yet.
+    public static func stillOpeningCLIRefusal(_ id: String, host: HostID) -> String {
+        let flag = host.isLocal ? "" : " --host \(host.rawValue)"
+        return "\(host.displayName) hasn't answered yet; the tab is still opening in Temple. Check `temple sessions get \(id)\(flag)`, or look in Temple."
+    }
+
     /// The host isn't answering, or an attach to it failed on the way. The
     /// session may well be running, so the band offers nothing that could
     /// start a second one.

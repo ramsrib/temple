@@ -951,6 +951,9 @@ public final class AppModel: ObservableObject {
     private var activationObserver: NSObjectProtocol?
     /// The command line's socket (ADR-034); the app's alone, never a test's.
     var controlServer: ControlServer?
+    /// How long `sessions open` waits for a host to decide an open before
+    /// answering that the tab is still opening (tests shorten it).
+    var launchDecisionTimeout: Duration = .seconds(5)
     /// `sessions new --name` for tabs still waiting for their id.
     var pendingNameWatches: [UUID: AnyCancellable] = [:]
     var controlTerminationObserver: NSObjectProtocol?

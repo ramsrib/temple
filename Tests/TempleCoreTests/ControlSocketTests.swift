@@ -258,6 +258,9 @@ final class ControlSocketTests: XCTestCase {
         let reason = try XCTUnwrap((JSONSerialization.jsonObject(with: refused) as? [String: Any])?["error"] as? [String: Any])
         XCTAssertEqual(Set(reason.keys), ["code", "message", "reason"])
         XCTAssertEqual(reason["reason"] as? String, "not_connected")
+        let opening = try ControlProtocol.encoder().encode(ControlResponse.failure(.refused, "still opening", reason: .opening))
+        let openingError = try XCTUnwrap((JSONSerialization.jsonObject(with: opening) as? [String: Any])?["error"] as? [String: Any])
+        XCTAssertEqual(openingError["reason"] as? String, "opening")
 
         let waited = ControlResponse(session: session, reason: .stopped,
                                      messages: [ControlMessage(role: .assistant, text: "done", at: at)])

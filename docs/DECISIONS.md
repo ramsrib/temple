@@ -4827,8 +4827,12 @@ looks for one that already runs it, on the machine it is about to start on.
   runs is read from the process's parents: another tab of this Temple, another
   Temple (or Temple's own tmux server there), an app by name, tmux, ssh.
 - **`temple sessions open` refuses** with the same words (reason
-  `already_running`), leaves the tab asking, and `--force` opens it. This is
-  how the incident would have happened: an agent asked for the open.
+  `already_running`) and leaves the tab asking; if a host has not decided
+  within the wait, it refuses with reason `opening` rather than claiming the
+  session is open, leaving the tab opening in Temple. `--force` passes
+  `evenIfRunning` to the launch from the start (for that one open only), so no
+  check runs and no question is asked however slow the host is. This is how
+  the incident would have happened: an agent asked for the open.
 - **On a host, after the run is reserved**, so of two opens from this Mac only
   one gets that far; the reservation is let go when nothing is started. An
   attach to Temple's own run starts nothing and is not checked, nor is a new

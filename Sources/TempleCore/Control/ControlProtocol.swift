@@ -322,6 +322,9 @@ public struct ControlError: Codable, Equatable, Sendable, Error {
         /// `open`: the session is running already, outside this Temple, or
         /// that couldn't be checked (`--force` opens it anyway).
         case alreadyRunning = "already_running"
+        /// `open`: the host has not decided yet, and the tab is still opening
+        /// in Temple.
+        case opening
         /// The session's transcript exists but could not be read now, so
         /// what a message would answer could not be told apart: nothing was
         /// typed.

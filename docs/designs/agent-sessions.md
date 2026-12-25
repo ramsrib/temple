@@ -277,6 +277,7 @@ add `reason`:
 | `not_connected` | `send` |
 | `too_long` | `new`, `send` |
 | `already_running` | `open`: the session already runs somewhere, another tab included, or that couldn't be checked; `--force` opens it anyway (ADR-069) |
+| `opening` | `open`: the host has not answered within the wait; the tab is still opening in Temple |
 | `quitting` | every action, `wait` |
 | `outcome_unknown` | `new`, `send`, `close`: Temple acted, and the answer was lost (the socket's committed-then-expired case, `ControlSocket`) |
 
