@@ -173,6 +173,7 @@ public final class OverlayFocus {
     }
 
     static func suppressFieldEditorPopups(for field: NSTextField) {
+        field.isAutomaticTextCompletionEnabled = false
         guard let textView = field.currentEditor() as? NSTextView else { return }
         suppressFieldEditorPopups(textView)
     }
@@ -180,24 +181,34 @@ public final class OverlayFocus {
     static func suppressActiveFieldEditor(in window: NSWindow?) {
         guard let window else { return }
         if let textView = window.firstResponder as? NSTextView, textView.isFieldEditor {
+            if let field = textView.delegate as? NSTextField {
+                field.isAutomaticTextCompletionEnabled = false
+            }
             suppressFieldEditorPopups(textView)
         }
         // SwiftUI's `@FocusState` can flip a turn before AppKit seats the
         // field editor, so check again on the next runloop turn.
         DispatchQueue.main.async { [weak window] in
             guard let textView = window?.firstResponder as? NSTextView, textView.isFieldEditor else { return }
+            if let field = textView.delegate as? NSTextField {
+                field.isAutomaticTextCompletionEnabled = false
+            }
             suppressFieldEditorPopups(textView)
         }
     }
 
-    /// Suppresses macOS QuickType/text-completion and substitution popups on
-    /// the active field editor the instant a command/search field takes focus.
+    /// Suppresses macOS QuickType/text-completion, Writing Tools, and
+    /// substitution popups on the active field editor the instant a
+    /// command/search field takes focus.
     static func suppressFieldEditorPopups(_ textView: NSTextView) {
         textView.isAutomaticTextCompletionEnabled = false
         textView.isAutomaticSpellingCorrectionEnabled = false
         textView.isContinuousSpellCheckingEnabled = false
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
+        if #available(macOS 15.0, *) {
+            textView.writingToolsBehavior = .none
+        }
     }
 
     private func claimed(_ field: NSTextField, token: Int) {

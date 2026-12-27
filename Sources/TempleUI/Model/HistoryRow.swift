@@ -57,6 +57,52 @@ public enum HistoryConditionTag: Equatable, Sendable {
         case .noFolder: "No folder"
         }
     }
+
+    /// Plain-English short badge shown beside the session title in the list.
+    public var pillLabel: String {
+        switch self {
+        case .noTranscript: "Missing file"
+        case .noFolder: "Folder missing"
+        }
+    }
+}
+
+/// Time-window filter for the History facet rail.
+public enum HistoryTimeRange: String, CaseIterable, Identifiable, Sendable {
+    case any, today, last7Days, last30Days
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .any: "Any time"
+        case .today: "Today"
+        case .last7Days: "7 days"
+        case .last30Days: "30 days"
+        }
+    }
+
+    func admits(_ rowDay: Date, today: Date, calendar: Calendar) -> Bool {
+        switch self {
+        case .any:
+            return true
+        case .today:
+            return rowDay >= today
+        case .last7Days:
+            guard let cutoff = calendar.date(byAdding: .day, value: -6, to: today) else { return true }
+            return rowDay >= cutoff
+        case .last30Days:
+            guard let cutoff = calendar.date(byAdding: .day, value: -29, to: today) else { return true }
+            return rowDay >= cutoff
+        }
+    }
+}
+
+/// Explains why a non-title field matched the active search query so the row
+/// can render a quiet second-line snippet only when useful.
+public enum HistoryMatchHint: Equatable, Sendable {
+    case branch(String)
+    case message(String)
 }
 
 /// History's union, durable member presentation plus optional catalog
@@ -135,10 +181,15 @@ public struct HistoryRow: Identifiable, Equatable, Sendable {
     /// Outside Temple and free to join from this row.
     public var canImport: Bool { member == nil && conflict == nil }
     public var localURL: URL? { catalog?.locator.localURL ?? member?.transcript?.localURL }
+    /// The session's transcript locator on its owning host, for reading
+    /// previews through `HostSessionSource.conversation`.
+    public var transcriptLocator: TranscriptLocator? { catalog?.locator ?? member?.transcript ?? peer?.locator }
     public var gitBranch: String? { catalog?.gitBranch }
     public var model: String? { catalog?.model }
     public var messageCount: Int? { catalog?.messageCount }
     public var lastMessagePreview: String? { catalog?.lastMessagePreview }
+    public var firstPrompt: String? { catalog?.firstPrompt ?? catalog?.historyPrompt }
+    public var createdAt: Date? { catalog?.createdAt ?? member?.state.joinedAt }
     /// Computed when an action asks, never stored or drawn.
     public var resumeArgv: [String] {
         if let member { return SessionLauncher.resumeArgv(member) }
@@ -175,18 +226,92 @@ public struct HistoryRow: Identifiable, Equatable, Sendable {
         self.searchKey = searchKey; self.idKey = idKey
     }
 
-    /// Case-insensitive substring over everything the row shows or hides in
-    /// its tooltip, plus an id prefix (a pasted id from a log finds its row).
-    /// `needle` is already lowercased UTF-8.
+    /// Case-insensitive match over everything the row shows or hides in its
+    /// tooltip, plus an id prefix (a pasted id from a log finds its row).
+    /// Supports both single-term and multi-word (AND) queries; `needle` is
+    /// already lowercased UTF-8.
     func matches(_ needle: [UInt8]) -> Bool {
         guard !needle.isEmpty else { return true }
         if idKey.count >= needle.count, idKey.starts(with: needle) { return true }
-        guard searchKey.count >= needle.count else { return false }
-        return searchKey.withUnsafeBufferPointer { hay in
-            needle.withUnsafeBufferPointer { pin in
-                memmem(hay.baseAddress, hay.count, pin.baseAddress, pin.count) != nil
+        if !needle.contains(0x20) && !needle.contains(0x09) {
+            return Self.contains(needle, in: searchKey)
+        }
+        let tokens = needle.split { $0 == 0x20 || $0 == 0x09 }
+        guard tokens.count > 1, tokens.allSatisfy({ $0.count >= 2 }) else {
+            return Self.contains(needle, in: searchKey)
+        }
+        for token in tokens {
+            let slice = Array(token)
+            let matchesID = idKey.count >= slice.count && idKey.starts(with: slice)
+            if !matchesID && !Self.contains(slice, in: searchKey) { return false }
+        }
+        return true
+    }
+
+    private static func contains(_ pin: [UInt8], in hay: [UInt8]) -> Bool {
+        guard hay.count >= pin.count else { return false }
+        return hay.withUnsafeBufferPointer { h in
+            pin.withUnsafeBufferPointer { p in
+                memmem(h.baseAddress, h.count, p.baseAddress, p.count) != nil
             }
         }
+    }
+
+    /// When a search query matched the branch or last message rather than the
+    /// title, returns the snippet so the row can explain why it appeared.
+    func matchHint(for query: String) -> HistoryMatchHint? {
+        let tokens = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .split(whereSeparator: \.isWhitespace)
+            .map(String.init)
+        guard !tokens.isEmpty else { return nil }
+        let lowerTitle = title.lowercased()
+        if tokens.allSatisfy({ lowerTitle.contains($0) }) { return nil }
+        if let branch = gitBranch, !branch.isEmpty {
+            let lowerBranch = branch.lowercased()
+            if tokens.allSatisfy({ lowerBranch.contains($0) }) { return .branch(branch) }
+        }
+        if let preview = lastMessagePreview, !preview.isEmpty {
+            let lowerPreview = preview.lowercased()
+            if tokens.contains(where: { lowerPreview.contains($0) }) {
+                return .message(Self.windowedSnippet(preview, tokens: tokens))
+            }
+        }
+        return nil
+    }
+
+    /// Crops a long message snippet around the first matching token, snapping
+    /// cleanly to word boundaries so words are never sliced in half. Searches
+    /// `text` directly with `.caseInsensitive` so Unicode case-folding length
+    /// differences (e.g. Turkish `İ`) can never produce out-of-bounds indices.
+    static func windowedSnippet(_ text: String, tokens: [String], radius: Int = 44) -> String {
+        guard text.count > 108, !tokens.isEmpty else { return text }
+        var matchIndex: String.Index?
+        for token in tokens {
+            if let range = text.range(of: token, options: .caseInsensitive) {
+                if matchIndex == nil || range.lowerBound < matchIndex! {
+                    matchIndex = range.lowerBound
+                }
+            }
+        }
+        guard let anchor = matchIndex else { return text }
+        let rawStart = text.index(anchor, offsetBy: -radius, limitedBy: text.startIndex) ?? text.startIndex
+        var start = rawStart
+        if start > text.startIndex {
+            if let space = text[start..<anchor].firstIndex(where: \.isWhitespace) {
+                start = text.index(after: space)
+            }
+        }
+        let rawEnd = text.index(anchor, offsetBy: radius + 54, limitedBy: text.endIndex) ?? text.endIndex
+        var end = rawEnd
+        if end < text.endIndex {
+            if let space = text[anchor..<end].lastIndex(where: \.isWhitespace), space > start {
+                end = space
+            }
+        }
+        let prefix = start > text.startIndex ? "…" : ""
+        let suffix = end < text.endIndex ? "…" : ""
+        return prefix + text[start..<end].trimmingCharacters(in: .whitespacesAndNewlines) + suffix
     }
 }
 

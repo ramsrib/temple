@@ -71,6 +71,9 @@ struct HistoryQuery: Equatable, Sendable {
     var scope: HistoryScope = .all
     var agent: Agent?
     var project: ProjectKey?
+    var branch: String?
+    var timeRange: HistoryTimeRange = .any
+    var color: TabColorMark?
     /// Trimmed, as typed (case is ignored when matching).
     var search: String = ""
     /// The chip: exactly these memberships (the sidebar notice's).
@@ -88,10 +91,18 @@ struct HistoryQuery: Equatable, Sendable {
         return justArchived.contains(MembershipRef(id: state.id, host: state.host, incarnation: incarnation))
     }
 
-    func admits(_ row: HistoryRow, needle: [UInt8]) -> Bool {
-        guard lists(row), scope.admits(row) else { return false }
-        if let agent, row.agent != agent { return false }
-        if let project, row.project != project { return false }
+    enum FacetDimension { case scope, agent, project, branch, timeRange, color }
+
+    func admits(_ row: HistoryRow, needle: [UInt8], today: Date = .distantPast,
+                calendar: Calendar = .current, ignoring: FacetDimension? = nil) -> Bool {
+        guard lists(row) else { return false }
+        if ignoring != .scope, !scope.admits(row) { return false }
+        if ignoring != .agent, let agent, row.agent != agent { return false }
+        if ignoring != .project, let project, row.project != project { return false }
+        if ignoring != .branch, let branch, row.gitBranch != branch { return false }
+        if ignoring != .color, let color, row.colorMark != color { return false }
+        if ignoring != .timeRange, timeRange != .any,
+           !timeRange.admits(row.day, today: today, calendar: calendar) { return false }
         if let justArchived {
             guard let state = row.member?.state, let incarnation = state.incarnation,
                   justArchived.contains(MembershipRef(id: state.id, host: state.host, incarnation: incarnation))
@@ -201,6 +212,21 @@ public struct HistoryCounts: Equatable, Sendable {
     public var hostAgents: [HostID: [Agent: Int]] = [:]
 }
 
+/// Search-reactive disjunctive ("skip-self") counts for the History facet rail,
+/// computed off the main actor alongside each snapshot so the rail updates
+/// instantaneously without main-thread filtering.
+public struct HistoryFacetCounts: Equatable, Sendable {
+    public var scopes: [HistoryScope: Int] = [:]
+    public var projects: [ProjectKey: Int] = [:]
+    public var agents: [Agent: Int] = [:]
+    var colors: [TabColorMark: Int] = [:]
+    /// Colours actually used on at least one session on the current page.
+    var usedColors: [TabColorMark] = []
+    /// Total rows on the current page matching the active search text alone
+    /// (ignoring facet filters) — drives zero-result "Search without filters (N)".
+    public var broaderSearchCount = 0
+}
+
 /// One coherent page: every row, the rows the query admits, their days, and
 /// the counts, built together off the main actor and installed in one
 /// assignment.
@@ -216,12 +242,13 @@ public struct HistorySnapshot: Sendable {
     /// A visible row's position, for selection and the keyboard.
     let indexByKey: [HistoryKey: Int]
     public let counts: HistoryCounts
+    public let facetCounts: HistoryFacetCounts
     public let projects: [ProjectCount]
     public let archivedProjects: Set<ProjectKey>
 
     static let empty = HistorySnapshot(generation: 0, query: HistoryQuery(), allRows: [], visibleRows: [],
                                        groups: [], groupStarts: [], indexByKey: [:], counts: HistoryCounts(),
-                                       projects: [], archivedProjects: [])
+                                       facetCounts: HistoryFacetCounts(), projects: [], archivedProjects: [])
 }
 
 /// The History projection, off the main actor: membership union, noise,
@@ -546,21 +573,77 @@ actor HistoryProjector {
     // MARK: Projection
 
     private func project() -> HistorySnapshot {
-        let visible: [HistoryRow]
+        let nowDate = now()
+        let dayStart = builder.calendar.startOfDay(for: nowDate)
+        let needle = Array(query.search.lowercased().utf8)
         let pageRows = ordered.filter { query.lists($0) }
+
+        let visible: [HistoryRow]
+        var facets = HistoryFacetCounts()
+        var usedColorSet = Set<TabColorMark>()
+
         if query.isDefault {
             visible = pageRows
+            facets.scopes[.all] = pageRows.count
+            facets.scopes[.inTemple] = counts.inTemple
+            facets.scopes[.archived] = counts.archived
+            facets.scopes[.notInTemple] = pageRows.count - counts.inTemple - counts.archived
+            facets.agents = counts.agents
+            for row in pageRows {
+                if let p = row.project { facets.projects[p, default: 0] += 1 }
+                if let c = row.colorMark {
+                    usedColorSet.insert(c)
+                    facets.colors[c, default: 0] += 1
+                }
+            }
+            facets.broaderSearchCount = pageRows.count
         } else {
-            let needle = Array(query.search.lowercased().utf8)
-            visible = ordered.filter { query.admits($0, needle: needle) }
+            var matched: [HistoryRow] = []
+            matched.reserveCapacity(min(pageRows.count, 256))
+            for row in pageRows {
+                if let c = row.colorMark { usedColorSet.insert(c) }
+                // Search text must match first for all disjunctive counts.
+                guard row.matches(needle) else { continue }
+                facets.broaderSearchCount += 1
+
+                let scopeOK = query.scope.admits(row)
+                let agentOK = query.agent == nil || row.agent == query.agent
+                let projOK = query.project == nil || row.project == query.project
+                let branchOK = query.branch == nil || row.gitBranch == query.branch
+                let colorOK = query.color == nil || row.colorMark == query.color
+                let timeOK = query.timeRange == .any
+                    || query.timeRange.admits(row.day, today: dayStart, calendar: builder.calendar)
+
+                if agentOK && projOK && branchOK && colorOK && timeOK {
+                    facets.scopes[.all, default: 0] += 1
+                    if row.isArchived { facets.scopes[.archived, default: 0] += 1 }
+                    else if row.isMember { facets.scopes[.inTemple, default: 0] += 1 }
+                    else { facets.scopes[.notInTemple, default: 0] += 1 }
+                }
+                if scopeOK && agentOK && branchOK && colorOK && timeOK, let p = row.project {
+                    facets.projects[p, default: 0] += 1
+                }
+                if scopeOK && projOK && branchOK && colorOK && timeOK, let a = row.agent {
+                    facets.agents[a, default: 0] += 1
+                }
+                if scopeOK && agentOK && projOK && branchOK && timeOK, let c = row.colorMark {
+                    facets.colors[c, default: 0] += 1
+                }
+                if scopeOK && agentOK && projOK && branchOK && colorOK && timeOK {
+                    matched.append(row)
+                }
+            }
+            visible = matched
         }
-        let titles = HistoryRowGrouping.Titles(calendar: builder.calendar, now: now())
+        facets.usedColors = TabColorMark.allCases.filter { usedColorSet.contains($0) || query.color == $0 }
+
+        let titles = HistoryRowGrouping.Titles(calendar: builder.calendar, now: nowDate)
         let (groups, starts) = HistoryRowGrouping.groups(visible, titles: titles)
         var index: [HistoryKey: Int] = [:]
         index.reserveCapacity(visible.count)
         for (offset, row) in visible.enumerated() { index[row.id] = offset }
         return HistorySnapshot(generation: generation, query: query, allRows: pageRows, visibleRows: visible,
                                groups: groups, groupStarts: starts, indexByKey: index, counts: counts,
-                               projects: projects, archivedProjects: archivedProjects)
+                               facetCounts: facets, projects: projects, archivedProjects: archivedProjects)
     }
 }

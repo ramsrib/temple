@@ -124,4 +124,9 @@ final class SidebarTitlebarInsetTests: XCTestCase {
     func testHitTestingSwitchedOffInTheDetailPaneLeavesTheSidebarBelowTheBand() throws {
         try assertRowsStayBelowTheBand("allowsHitTesting", detail: Color.clear.allowsHitTesting(false))
     }
+
+    /// The redesigned 3-pane History tab (Facet Rail + List + Card Inspector).
+    func testHistoryTabViewLeavesTheSidebarBelowTheBand() throws {
+        try assertRowsStayBelowTheBand("HistoryTabView", detail: HistoryTabView(history: model.history))
+    }
 }

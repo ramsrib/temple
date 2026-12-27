@@ -110,17 +110,22 @@ public final class HistoryModel: ObservableObject {
         case selectAll
         case open
         case archiveSelection
+        case archiveArchivableSelection
         case restoreSelection
         case importSelection
     }
 
-    /// What the selection bar says and offers, counted once per selection or
-    /// snapshot change rather than per render.
+    /// What the selection bar / bulk inspector says and offers, counted once
+    /// per selection or snapshot change rather than per render.
     public struct SelectionSummary: Equatable {
         public var count = 0
         /// Outside rows Import would bring in.
         public var importable = 0
         public var archived = 0
+        /// Individual rows in the selection that can be archived right now.
+        public var archivableCount = 0
+        /// Rows in the selection currently open in a tab.
+        public var openCount = 0
         /// Every selected row can be archived (as last projected).
         public var archivable = false
         public var allArchived: Bool { count > 0 && archived == count }
@@ -173,6 +178,9 @@ public final class HistoryModel: ObservableObject {
     public var enabledHosts: () -> [HostID] = { [] }
     /// Open a session by id, on this host (section 5).
     public var openByID: (HostID) -> Void = { _ in }
+    /// Reads the tail of a session's conversation through its owning host's
+    /// `HostSessionSource.conversation` seam, for the History Inspector.
+    var readConversation: @Sendable (TranscriptLocator, Agent, Int) async -> ConversationRead? = { _, _, _ in nil }
 
     // MARK: Data
 
@@ -231,6 +239,9 @@ public final class HistoryModel: ObservableObject {
     private var peerReadIDs: [HostID: Int] = [:]
     @Published public var agentFilter: Agent? { didSet { if agentFilter != oldValue { filtersChanged() } } }
     @Published public var projectKeyFilter: ProjectKey? { didSet { if projectKeyFilter != oldValue { filtersChanged() } } }
+    @Published public var branchFilter: String? { didSet { if branchFilter != oldValue { filtersChanged() } } }
+    @Published public var timeRangeFilter: HistoryTimeRange = .any { didSet { if timeRangeFilter != oldValue { filtersChanged() } } }
+    @Published var colorFilter: TabColorMark? { didSet { if colorFilter != oldValue { filtersChanged() } } }
     @Published public var justArchivedChip: JustArchivedChip? { didSet { if justArchivedChip != oldValue { filtersChanged() } } }
 
     @Published public private(set) var selection: Set<HistoryKey> = [] { didSet { refreshSelectionSummary() } }
@@ -277,6 +288,10 @@ public final class HistoryModel: ObservableObject {
     private var wantsInitialSelection = true
     private var readTask: Task<Void, Never>?
     private var readID = 0
+    /// True when a read was cancelled before finishing (e.g. user pressed ⌘R
+    /// and switched away); ensures the next `activate()` finishes the refresh
+    /// even inside `refreshStalenessInterval`.
+    private var refreshIncomplete = false
     private var readProgress: [HostID: (read: Int, total: Int?)] = [:]
     private var readFailures: [StoreFailure] = []
     private var readAwaitsFirstSnapshot = false
@@ -356,6 +371,10 @@ public final class HistoryModel: ObservableObject {
     var queryDebounce: TimeInterval = 0.12
     /// Catalog batches after the first land at most this often.
     var coalesceInterval: TimeInterval = 0.1
+    /// When positive, switching back to History within this window reuses the
+    /// retained snapshot without re-scanning thousands of files on disk.
+    /// `⌘R` (Refresh) always forces a fresh read.
+    var refreshStalenessInterval: TimeInterval = 0
 
     /// `catalog` and `directoryEvidence` are the host registry's (AppModel
     /// wires them); `pathExists` is a test's stand-in for this Mac's
@@ -423,13 +442,22 @@ public final class HistoryModel: ObservableObject {
 
     /// The tab came on screen (opened, or switched back to). The retained
     /// snapshot is already on the page; members are caught up from SQLite
-    /// (before any disk read), then a fresh read runs underneath.
+    /// (before any disk read), then a fresh read runs underneath if the last
+    /// completed read is older than `refreshStalenessInterval`.
     public func activate() {
         isActive = true
         if selection.isEmpty { wantsInitialSelection = true }
         sendMembers(urgent: true)
         reconcileSelection()
-        refresh()
+        let isFresh = refreshStalenessInterval > 0
+            && !refreshIncomplete
+            && lastUpdated.map { now().timeIntervalSince($0) < refreshStalenessInterval } == true
+            && storeFailures.isEmpty
+        if !isFresh {
+            refresh()
+        } else if let host = page.host, peerPages[host]?.listing == nil {
+            readPeerPage(host)
+        }
     }
 
     /// The tab left the screen: stop reading for nobody.
@@ -440,6 +468,7 @@ public final class HistoryModel: ObservableObject {
         readTask?.cancel()
         readTask = nil
         readID += 1
+        refreshIncomplete = true
         releaseBacklog()
         if case .reading = readState { readState = lastUpdated == nil ? .idle : .done }
     }
@@ -460,7 +489,8 @@ public final class HistoryModel: ObservableObject {
         debounceTask = nil
         cancelPendingCommands()
         draft = ""
-        query = ""; scope = .all; agentFilter = nil; projectKeyFilter = nil; justArchivedChip = nil
+        query = ""; scope = .all; agentFilter = nil; projectKeyFilter = nil
+        branchFilter = nil; timeRangeFilter = .any; colorFilter = nil; justArchivedChip = nil
         page = .thisMac
         for host in peerPages.keys { peerReadIDs[host, default: 0] += 1 }
         if !peerPages.isEmpty {
@@ -504,6 +534,7 @@ public final class HistoryModel: ObservableObject {
             self.progressTask = nil
             self.storeFailures = self.readFailures
             self.lastUpdated = self.now()
+            self.refreshIncomplete = false
             self.readState = .done
             self.readTask = nil
         }
@@ -615,7 +646,54 @@ public final class HistoryModel: ObservableObject {
 
     private var currentQuery: HistoryQuery {
         HistoryQuery(page: page, scope: scope, agent: agentFilter, project: projectKeyFilter,
+                     branch: branchFilter, timeRange: timeRangeFilter, color: colorFilter,
                      search: normalizedQuery, justArchived: justArchivedChip?.memberships)
+    }
+
+    /// Clears every facet filter (view, project, branch, agent, time, color,
+    /// and the "Archived just now" chip) while leaving the search text intact.
+    public func resetFilters() {
+        justArchivedChip = nil
+        scope = .all
+        agentFilter = nil
+        projectKeyFilter = nil
+        branchFilter = nil
+        timeRangeFilter = .any
+        colorFilter = nil
+    }
+
+    /// True when any facet filter (beyond search text) is active.
+    public var hasActiveFacets: Bool {
+        scope != .all || agentFilter != nil || projectKeyFilter != nil || branchFilter != nil
+            || timeRangeFilter != .any || colorFilter != nil || justArchivedChip != nil
+    }
+
+    /// Applies (or clears) a colour mark on every Temple member in `rows`.
+    func setColor(_ mark: TabColorMark?, for rows: [HistoryRow]) {
+        let memberKeys = rows.compactMap { $0.member?.id }
+        guard !memberKeys.isEmpty else { return }
+        for key in memberKeys {
+            overlay.setColor(mark?.rawValue, for: key)
+        }
+        sendMembers(urgent: true)
+    }
+
+    /// Archives the archivable subset of the current selection (skipping open
+    /// tabs or outside rows), routed through `issue` so pending typing and
+    /// open modal sheets are respected (ADR-031).
+    public func archiveArchivableSelected(undoManager: UndoManager?) {
+        issue(.archiveArchivableSelection, undoManager: undoManager)
+    }
+
+    private func performArchiveArchivableSelection(undoManager: UndoManager?) {
+        let ids = selectedRows.filter(canArchive).compactMap { $0.member?.id }
+        guard !ids.isEmpty else { return }
+        clearSelection()
+        archiveMembers(ids, undoManager) { [weak self] archived in
+            self?.showNotice(Notice(text: archived ? Self.archivedNotice(ids.count) : Self.archiveUndoneNotice(ids.count),
+                                    offersUndo: archived && undoManager != nil))
+        }
+        showNotice(Notice(text: Self.archivedNotice(ids.count), offersUndo: undoManager != nil))
     }
 
     private func enqueue(_ input: HistoryProjectionInput, urgent: Bool) {
@@ -779,8 +857,8 @@ public final class HistoryModel: ObservableObject {
     /// the cursor on the first row of the new view.
     private func filtersChanged() {
         cancelPendingCommands()
-        selection = []
-        cursorID = nil
+        if !selection.isEmpty { selection = [] }
+        if cursorID != nil { cursorID = nil }
         anchorID = nil
         wantsInitialSelection = true
         generation += 1
@@ -874,6 +952,7 @@ public final class HistoryModel: ObservableObject {
         case .selectAll: performSelectAll()
         case .open: terminal = performOpen(undoManager: undoManager)
         case .archiveSelection: performArchiveSelection(undoManager: undoManager)
+        case .archiveArchivableSelection: performArchiveArchivableSelection(undoManager: undoManager)
         case .restoreSelection: performRestoreSelection(undoManager: undoManager)
         case .importSelection: performImportSelection()
         }
@@ -906,9 +985,10 @@ public final class HistoryModel: ObservableObject {
     }
 
     private func select(only id: HistoryKey) {
-        selection = [id]
+        let next: Set<HistoryKey> = [id]
+        if selection != next { selection = next }
         anchorID = id
-        cursorID = id
+        if cursorID != id { cursorID = id }
     }
 
     private func range(from start: HistoryKey, to end: HistoryKey) -> Set<HistoryKey> {
@@ -1034,7 +1114,10 @@ public final class HistoryModel: ObservableObject {
             summary.count += 1
             if row.canImport { summary.importable += 1 }
             if row.isArchived { summary.archived += 1 }
-            if !row.canArchive { archivable = false }
+            if row.canArchive { summary.archivableCount += 1 } else { archivable = false }
+            if row.isMember, activity[SessionKey(id: row.sessionID, host: row.host)] != nil {
+                summary.openCount += 1
+            }
         }
         summary.archivable = summary.count > 0 && archivable
         if summary != selectionSummary { selectionSummary = summary }
@@ -1065,6 +1148,16 @@ public final class HistoryModel: ObservableObject {
 
     public func requestSearchFocus() { focusSearchRequest += 1 }
     public func requestListFocus() { focusListRequest += 1 }
+    /// Resigns keyboard focus whenever History's search OR any other text
+    /// editor in the window (sidebar search, chip rename, rail project filter)
+    /// currently holds first responder, while avoiding `@Published` churn when
+    /// no text field is active.
+    public func requestListFocusIfNeeded(in window: NSWindow? = nil) {
+        let target = window ?? NSApp.keyWindow ?? NSApp.mainWindow
+        if searchFieldFocused || (target?.firstResponder is NSTextView) {
+            focusListRequest += 1
+        }
+    }
 
     // MARK: Opening and restoring
 

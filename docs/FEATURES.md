@@ -904,63 +904,75 @@ join and archived ones come back
 ([ADR-028](./DECISIONS.md#adr-028--history-is-a-tab-over-the-whole-disk-and-the-one-way-in),
 [ADR-031](./DECISIONS.md#adr-031--archive-is-a-scope-of-history)).
 
+- **Three-pane layout.** History is arranged left to right: a collapsible
+  **Facet Rail** (Views, Projects with quick filter, When, Agents, and active
+  Color marks, each with live disjunctive counts), the paginated **Session
+  List** grouped by day, and a collapsible **Card Inspector** on the right
+  using the same grouped-card treatment as Settings. A single 48 pt top bar
+  holds the Filters toggle, the machine switcher (only when a remote host is
+  enabled), a tokenized search field (active filters appear inline as
+  removable chips), the Inspector toggle, and the `•••` menu (last updated
+  time, **Refresh**, **2-line preview rows**, and **Open Session by ID…**).
 - **A snapshot, read on demand.** The page reads both stores when it is shown
-  (opening it, or switching back to it) and on Refresh (`⌘R`, View ▸ Refresh
-  History). It is never watched. Temple's own rows, archived ones included,
-  come from its database and are on the page before any file is read; disk
-  rows stream in newest first under a "Reading sessions on disk… 1,240 of
-  3,810" line. The header carries no counts (they repeated the tabs). When the list was taken, **Refresh** and, on This Mac's page, **Open Session by ID…** are in the toolbar's **…** menu; a host's page offers Open Session by ID on its own line about that host. Temple's rows
-  are its database rows (ADR-029), so their titles are the ones the sidebar
-  shows; a transcript only fills what a row does not state. Closing the tab
-  forgets its search, filters and selection but keeps the rows: reopening
-  shows them at once and refreshes underneath. The list is prepared off the
-  main thread, so a disk of ten thousand sessions streams in and searches
-  without stalling the window. Noise (a folder that is gone, `/`, Codex
+  and on Refresh (`⌘R`, View ▸ Refresh History), skipping a redundant disk
+  rescan when revisiting within 30 seconds of a completed read. It is never
+  watched. Temple's own rows, archived ones included, come from its database
+  and appear before any file is read; disk rows stream in newest first under a
+  progress count inside the search field. Temple's rows are its database rows
+  (ADR-029), so their titles match the sidebar; a transcript only fills what a
+  row does not state. Closing the tab forgets its search, filters and selection
+  but keeps the rows: reopening shows them at once and refreshes underneath.
+  Filtering, search, and facet counts run off the main thread, and the list
+  renders in pages of 150 rows with a **Load more** control so large histories
+  open and scroll immediately. Noise (a folder that is gone, `/`, Codex
   exec/SDK runs) stays hidden. A store that cannot be read is named in a
   banner with its error as thrown, and the other store's sessions still show,
   as do the rows it showed before: only a store that was listed completely
   can say a session is gone. A read parses only transcripts that changed
   since Temple last read them, across relaunches too (ADR-032).
-- **Rows.** One line per session, grouped under sticky Today / Yesterday /
-  date headers: time, agent badge, displayed title, a condition tag (not on an archived
-  row, whose tooltip says it), the project at the right, and a status
-  column, the same width on every row whether or not it shows anything, so
-  the project names line up. The status column holds the row's state or its verb: Temple's
-  rows in play read at full strength and end in nothing, or in the activity
-  dot when a tab is open; archived rows step back a tone and end in a
-  quiet **Restore**, whose tooltip says who archived it and why ("You archived
-  it on Oct 2.", "No transcript on disk carries this session, so Temple
-  archived it…", "Its project raven is archived…"); outside rows step back
-  and end in **Import**. Conditions are a tag after the title, for any of
-  Temple's rows: **No transcript** or **No folder**. The last message, model,
-  message count and file path are in the tooltip.
-- **Whose sessions.** With a host enabled, a menu before the search field
-  chooses **This Mac** (this page, as described here; it contacts no host)
-  or a host, whose page lists the sessions in that host's own Temple
-  ([Sessions on a host](#sessions-on-a-host)).
+- **Rows.** Compact single-line rows grouped under Today / Yesterday / date
+  headers: leading status icon (or activity dot when open), agent badge,
+  displayed title, optional condition badge (**Missing file** or **Folder
+  missing**; on a host page, **In a tab on `<host>`** or **Archived on `<host>`**),
+  project name, and time. Searching automatically reveals a quiet second line
+  with the matching branch or message snippet; **2-line preview rows** in the
+  `•••` menu shows the latest message snippet on every row.
+- **Card Inspector.** Selecting a session immediately displays its metadata
+  header (agent, model, status pill, title, clickable project and branch filter
+  chips, date, and primary/secondary actions), any condition notice, and
+  grouped cards: **Where you left off** (bounded recent turns read on demand
+  for local sessions through `HostSessionSource.conversation`, with **Show
+  thread** / **Show less** toggle), **Started with** (the opening prompt
+  when distinct from the title), and a collapsible **Session info** card
+  (folder with Reveal/Copy, machine, session ID with Copy, status, and color
+  mark swatches). Selecting two or more rows switches the Inspector to a bulk
+  action panel (Archive, Restore, Import, Copy terminal commands, and batch
+  color tagging) with a breakdown of what is selected.
+- **Whose sessions.** With a host enabled, the machine menu in the top bar
+  chooses **This Mac** (this page; it contacts no host) or a host, whose page
+  lists the sessions in that host's own Temple
+  ([Sessions on a host](#sessions-on-a-host)). Browsing a host's page never
+  fires unsolicited SSH reads per row selection.
 - **Search and filters** narrow the page in place and keep the day grouping:
   search matches the displayed and original titles, project, branch, the last
-  message, and a session-id prefix. Two tabs, **All** and **Archived**, and a **Filter** menu (agent, project,
-  and In Temple or Not in Temple; counts over every row) compose with it.
-  A click on the lit All tab drops an In Temple or Not in Temple filter.
-  The three narrow scopes partition All: In Temple is what the sidebar and
-  `⌘K` show, Archived is in Temple and put away. The project popup on an
-  archived project adds "raven is archived · **Restore project**". Any change
-  clears the selection and puts it on the first row. Filters belong to the
-  tab and reset when it closes; nothing is persisted. In a pane under
-  1000 pt wide the search field takes a row of its own, with the scope and
-  filters under it; under 692 pt the agent and project menus become one
-  **Filter** menu, labelled with what is filtered. A row's Restore or Import
-  column always shows; its project column narrows, then (under 600 pt)
-  hides.
-- **Selection** is the native vocabulary: click, `⌘`-click, `⇧`-click, arrows
-  (`⇧` extends, `⌥` jumps a day, `⌘` to the ends), `⌘A` for everything in the
-  current view. Hover is a separate fill and never moves the selection. On
-  open the search field has focus and the first row is selected. While the
-  search field has focus, every key that edits or selects its text is the
-  field's (`⌘A` selects the typed text, `⇧` with an arrow selects text); a
-  click on a row, or Tab, gives the list the keyboard, and then `⌘A`, `⌘C`,
-  `⌘⌫` and `⇧`-arrows act on rows.
+  message, and a session-id prefix, with multi-word AND matching across fields.
+  Views (**All Sessions**, **In Temple**, **Archived**, **Not in Temple**;
+  labeled **All**, **On this Mac**, **Archived on this Mac**, **Only on
+  `<host>`** on a host's page), **Projects**,
+  **When** (Any time, Today, 7 days, 30 days), **Agents**, and **Color** all
+  compose with search and show disjunctive counts. When a filtered search finds
+  nothing but broader results exist, the empty state offers **Search all
+  projects (N matches)** or **Search without filters (N matches)**, plus host bridges when a
+  host is enabled. Any filter change clears the selection and highlights the
+  first row. Filters belong to the tab and reset when it closes; nothing is
+  persisted.
+- **Selection** is the native vocabulary: instant mouse-down click,
+  `⌘`-click, `⇧`-click, arrows (`⇧` extends, `⌥` jumps a day, `⌘` to the ends),
+  `⌘A` for everything in the current view. Hover is a separate fill and never
+  moves the selection. On open the search field has focus and the first row is
+  selected. While any text field has focus, editing keys belong to that field;
+  clicking a row or pressing Tab moves keyboard focus to the list so `⌘A`,
+  `⌘C`, `⌘⌫` and `⇧`-arrows act on rows.
 - **Return or a double-click opens** the selected session — an outside one
   joins as opened, like any resume, and an archived one is restored on the
   way. An archived row that cannot resume (no transcript, folder or agent) is
@@ -969,57 +981,49 @@ join and archived ones come back
   restores them all.
 - **Restore** brings back one session: one in an archived project comes back
   on its own, and the rest of the project stays archived. **Restore project**
-  (the row's context menu, or the line under the toolbar) brings back the
-  project with every session in it you have not archived yourself. A restore
-  is one `⌘Z` (Edit ▸ Undo Restore Session / Sessions / Project), and undo puts
-  each row back exactly as it was: a session Temple archived stays Temple's.
-  The bar says "7 sessions restored · Undo".
-- **The selection bar** appears with two or more rows: "7 selected · all
-  archived" with **Restore 7**, "12 selected · 7 archived" with **Restore 7**,
-  **Archive N** when every selected row can be archived (also `⌘⌫`), and
-  **Import N…** for the rows outside Temple.
-- **Import** — a row's Import, its context menu, `⌘I`, or the selection bar
-  ("12 selected · 3 already in Temple · Import 9…") — asks first, naming each
-  session by its displayed title and where it will appear (the sidebar, or
-  History under Archived for a project that is archived), and saying nothing
-  runs and no file on disk changes. Imported
-  rows join as *imported*, appear in the sidebar at once, and read "Imported"
-  for a moment; you stay on History, and the "9 sessions imported · Undo" line
-  stays even when the import empties the view (Not in Temple). `⌘Z` (Edit ▸
-  Undo Import, or Undo on the bar) takes the import back, row by row, only
-  while a row is still untouched — a session renamed, pinned, colored,
-  archived, retitled by its agent, or opened since (even if its tab has
-  closed again) stays in Temple, and so does one running in a tab; the line
-  says which reason kept which. An undone session leaves Temple's rows, and the
-  sidebar, at once. A failed write is reported with its error and titles; the rest stay
-  imported.
-- **Context menu:** Open, Archive, Import into Temple…, Copy
-  resume command, Copy session ID, Reveal session file in Finder, Show in
-  sidebar (Temple rows: lights the row and scrolls the rail to it, unless it is
-  folded away in a collapsed project or past a Show more), Show only *project*.
-  On an archived row: Open, Restore, Restore project *raven* (when its project
-  is archived), then the copies and Show only *project*. Rename, pin and color
-  stay in the sidebar.
+  (the row's context menu, the Inspector, or the archived-project banner)
+  brings back the project with every session in it you have not archived
+  yourself. A restore is one `⌘Z` (Edit ▸ Undo Restore Session / Sessions /
+  Project), and undo puts each row back exactly as it was: a session Temple
+  archived stays Temple's. A floating toast at the bottom of the list confirms
+  the action with **Undo `⌘Z`**.
+- **Import** — from the Inspector, the row's context menu, or `⌘I` — asks
+  first, naming each session by its displayed title and where it will appear
+  (the sidebar, or History under Archived for a project that is archived), and
+  saying nothing runs and no file on disk changes. Imported rows join as
+  *imported*, appear in the sidebar at once, and confirm in the floating Undo
+  toast even when the import empties the view. `⌘Z` (Edit ▸ Undo Import, or
+  Undo on the toast) takes the import back, row by row, only while a row is
+  still untouched — a session renamed, pinned, colored, archived, retitled by
+  its agent, or opened since (even if its tab has closed again) stays in
+  Temple, and so does one running in a tab; the notice says which reason kept
+  which. An undone session leaves Temple's rows, and the sidebar, at once. A
+  failed write is reported with its error and titles; the rest stay imported.
+- **Context menu:** Open Session (or Switch to Tab / Restore & Open / Import &
+  Open), Archive / Restore / Restore project / Import into Temple…, Copy
+  terminal command, Copy session ID, Reveal session file in Finder, Reveal
+  folder in Finder (or Copy folder path on a host), Color mark, Show in sidebar
+  (lights the row and scrolls the rail to it), and Show only *project*. Right-
+  clicking with multiple rows selected opens bulk actions for the selection.
 - **Keys** while History is active: `⌘F` focuses its search (Edit ▸ Find in
   History), `⌘R` refreshes, `⌘C` copies the selection's resume commands, `⌘⌫`
-  archives the selection (when the list has the keyboard), Esc
-  clears the search, then the "Archived just now" chip, then the selection,
-  then goes back to the previous tab.
-  Esc and Return act on what is typed, even within the search's debounce.
-  Arrows, Return and Esc drive the list from History's own search field too;
-  `⌘A`, `⌘C`, `⌘⌫` and `⇧`-arrows are the list's only while no field has
-  focus. In the sidebar search or a chip being renamed every key stays that
-  field's. While the import sheet is up, every key
-  goes to it.
+  archives the selection (when the list has the keyboard), Esc clears the
+  search, then the "Archived just now" chip, then the selection, then goes back
+  to the previous tab. Esc and Return act on what is typed, even within the
+  search's debounce. Arrows, Return and Esc drive the list from History's own
+  search field too; `⌘A`, `⌘C`, `⌘⌫` and `⇧`-arrows are the list's only while
+  no field has focus. In the sidebar search, rail project filter, or a chip
+  being renamed every key stays that field's. While the import sheet is up,
+  every key goes to it.
 - `⌘⇧Y` (View ▸ Archived Sessions, the launcher's Archived sessions) opens
   History in its Archived scope, leaving search and filters as they are;
   pressed on History already showing Archived, it stays, like `⌘Y`. Opening
   an archived session anywhere else unarchives it too; a session resumed
   outside Temple stays archived, because activity on disk is not a decision.
-- A session Temple archived itself is tagged **No transcript** or **No folder**
-  after its title, and its Restore says why. Restore brings it back like any
-  other; a file that turns up again does not, and Temple does not watch an
-  archived session's files at all.
+- A session Temple archived itself is tagged **Missing file** or **Folder
+  missing** after its title, and the Inspector explains why. Restore brings it
+  back like any other; a file that turns up again does not, and Temple does
+  not watch an archived session's files at all.
 - The palette and History fields include a `×` clear control. Esc dismisses
   any panel from anywhere.
 - Floating overlays (`⌘K`, `⌘N`, `⌘/`, `⌃⇥`, `⌘P`) leave the window undimmed,

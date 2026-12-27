@@ -1397,6 +1397,11 @@ public final class AppModel: ObservableObject {
         history.resumeSession = { [weak self] in self?.openSessions.resume($0) ?? false }
         history.enabledHosts = { [weak self] in self?.remoteHostIDs ?? [] }
         history.openByID = { [weak self] host in self?.openSessionByID(host: host) }
+        history.readConversation = { [hostBox] locator, agent, maxBytes in
+            guard let source = hostBox.value.entry(for: locator.host)?.source else { return nil }
+            return try? await source.conversation(locator, agent: agent, from: nil, maxBytes: maxBytes)
+        }
+        history.refreshStalenessInterval = 30
         var historyWasOpen = false
         openSessions.$tabs
             .sink { [weak self] tabs in
@@ -1447,10 +1452,7 @@ public final class AppModel: ObservableObject {
         commandPalettePresented = false
         history.cancelPendingCommands()
         history.page = .thisMac
-        history.justArchivedChip = nil
-        history.scope = .all
-        history.agentFilter = nil
-        history.projectKeyFilter = nil
+        history.resetFilters()
         history.query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         openSessions.openHistory()
     }
@@ -2516,10 +2518,7 @@ public final class AppModel: ObservableObject {
         guard canShowInHistory(host: session.host) else { return }
         history.cancelPendingCommands()
         history.page = session.host.isLocal ? .thisMac : .host(session.host)
-        history.justArchivedChip = nil
-        history.scope = .all
-        history.agentFilter = nil
-        history.projectKeyFilter = nil
+        history.resetFilters()
         history.query = session.id
         openSessions.openHistory()
     }
@@ -2729,8 +2728,7 @@ public final class AppModel: ObservableObject {
         history.cancelPendingCommands()
         history.page = .thisMac
         history.query = ""
-        history.agentFilter = nil
-        history.projectKeyFilter = nil
+        history.resetFilters()
         history.scope = .archived
         history.justArchivedChip = HistoryModel.JustArchivedChip(memberships: Set(notice.memberships))
         openSessions.openHistory()
@@ -2741,10 +2739,8 @@ public final class AppModel: ObservableObject {
     public func showInHistory(project key: ProjectKey) {
         history.cancelPendingCommands()
         history.page = key.host.isLocal ? .thisMac : .host(key.host)
-        history.justArchivedChip = nil
         history.query = ""
-        history.agentFilter = nil
-        history.scope = .all
+        history.resetFilters()
         history.projectKeyFilter = key
         openSessions.openHistory()
     }
