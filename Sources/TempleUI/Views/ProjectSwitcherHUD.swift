@@ -176,18 +176,18 @@ struct ProjectSwitcherHUD: View {
             // Keep the current project's filled folder quiet when another tile
             // is selected so a solid silhouette never steals focus from the
             // destination tile, while remaining clearly legible over dark glass.
-            AnyShapeStyle(Color(light: NSColor(white: 0, alpha: 0.36),
+            AnyShapeStyle(Color(light: NSColor(white: 0, alpha: 0.48),
                                 dark: NSColor(white: 1, alpha: 0.54)))
         } else {
-            AnyShapeStyle(Color(light: NSColor(white: 0, alpha: 0.50),
+            AnyShapeStyle(Color(light: NSColor(white: 0, alpha: 0.62),
                                 dark: NSColor(white: 1, alpha: 0.68)))
         }
         let unselectedNameColor = Color(
-            light: NSColor(white: 0, alpha: 0.62),
+            light: NSColor(white: 0, alpha: 0.80),
             dark: NSColor(white: 1, alpha: 0.80)
         )
         let captionColor = Color(
-            light: NSColor(white: 0, alpha: 0.46),
+            light: NSColor(white: 0, alpha: 0.62),
             dark: NSColor(white: 1, alpha: 0.58)
         )
         let tileShape = RoundedRectangle(cornerRadius: 20, style: .continuous)

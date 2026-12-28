@@ -215,8 +215,10 @@ swatches (persisted `rawValue`s unchanged: `red`, `orange`, `yellow`, `green`,
 
 ### 2. Project Switcher (`⌘P`, `ProjectSwitcherHUD.swift`)
 - **Native macOS 26+ Liquid Glass:** `.hudGlassChrome(cornerRadius: 36)` uses
-  `.glassEffect(.regular.tint(...), in: shape)` on macOS 26+ — light mode keeps
-  an airy white glass tint (`white 10%`), while dark mode applies a smoked
+  `.glassEffect(.regular.tint(...), in: shape)` on macOS 26+ — light mode has
+  `white 84%` over the glass, so that what is under it (a diff's red and green)
+  leaves only a hint and never the names' contrast (owner, 2026-12-28), while dark
+  mode applies a smoked
   charcoal tint (`#1A1A1D @ 72%`) plus a `white 16%` specular rim so dense
   bright terminal text behind the HUD never muddies project names or counts.
   Falls back to an active `NSVisualEffectView(.hudWindow, .withinWindow)` on
@@ -230,8 +232,8 @@ swatches (persisted `rawValue`s unchanged: `red`, `orange`, `yellow`, `green`,
   plate (`black 8.5%` + `11%` border in light; `white 17%` + `24%` border in
   dark) with `20 pt` concentric corners. Unselected tile ink is lifted for
   glass legibility (`white 80%` names, `white 58%` counts, `white 68%` outline
-  folders in dark mode), and the *current* project's filled folder dims to
-  `36%` light / `54%` dark when another tile is selected so it stays legible
+  folders in dark mode; `black 80%`, `62%` and `62%` in light), and the *current* project's filled folder dims to
+  `48%` light / `54%` dark when another tile is selected so it stays legible
   without stealing focus from the destination.
 
 ### 3. Floating Panels (`⌘K`, `⌘N`, `⌃⇥`, `⌘/`, `RootView.swift`)

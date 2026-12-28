@@ -274,7 +274,10 @@ extension View {
     func hudGlassChrome<S: InsettableShape>(in shape: S) -> some View {
         if #available(macOS 26.0, *) {
             // Smoked dark tint keeps Liquid Glass legible over dense bright
-            // terminal text in dark mode while leaving light mode bright and airy.
+            // terminal text in dark mode. In light mode clear glass took the
+            // colour of whatever was under it (a diff's red and green), and
+            // the names with it. White over the glass leaves a hint of that;
+            // a stronger tint of the glass itself only turned it gray.
             let glassTint = Color(
                 light: NSColor(white: 1.0, alpha: 0.10),
                 dark: NSColor(srgbRed: 0.10, green: 0.10, blue: 0.115, alpha: 0.72)
@@ -288,6 +291,7 @@ extension View {
                 ))
                 .shadow(color: Color(light: NSColor(white: 0, alpha: 0.14),
                                      dark: NSColor(white: 0, alpha: 0.60)),
+                .background(Color(light: NSColor(white: 1, alpha: 0.84), dark: .clear), in: shape)
                         radius: 28, y: 12)
         } else {
             self
