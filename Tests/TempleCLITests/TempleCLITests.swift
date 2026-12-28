@@ -93,7 +93,7 @@ final class ArgumentParserTests: XCTestCase {
     /// The instructions are what an agent runs: each command in them is one
     /// this version takes, and the verbs an agent needs are all there.
     func testTheSkillsCommandsAreRealOnes() throws {
-        let command = try NSRegularExpression(pattern: #"temple ((?:sessions|projects|history) (?:"[^"]*"|[^\s"`;)#]+)(?: (?:"[^"]*"|[^\s"`;)#]+))*)"#)
+        let command = try NSRegularExpression(pattern: #"temple ((?:sessions|projects|history) (?:"[^"]*"|[^\s"`;)#|]+)(?: (?:"[^"]*"|[^\s"`;)#|]+))*)"#)
         let text = Skill.text as NSString
         var verbs: Set<String> = []
         for match in command.matches(in: Skill.text, range: NSRange(location: 0, length: text.length)) {
