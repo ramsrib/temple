@@ -89,8 +89,8 @@ struct BoardSnapshot: Equatable {
 /// The Board page (ADR-071): sessions as cards in columns the person arranges.
 ///
 /// The column is theirs, the ring on the card is the agent's: what an agent
-/// is doing never moves a card, except that giving a Backlog session new work
-/// takes it out of Backlog. It reads `session_state` rows and open tabs, and
+/// is doing never moves a card, except that giving a session in Needs Reply or
+/// Later new work brings it back to In Progress. It reads `session_state` rows and open tabs, and
 /// writes only its own `ui_state` value; opening, closing and archiving go
 /// through the same model calls the sidebar and the tab strip use.
 @MainActor
@@ -174,6 +174,8 @@ public final class BoardModel: ObservableObject {
         var cards: [BoardCardID]
         var slot: BoardState.Slot
         var working: [String]
+        /// The same, by session: the answer is about these and no others.
+        var named: Set<SessionKey> = []
         /// One of them is on a host, where Temple can't always tell.
         var uncertain = false
         var title: String {
@@ -208,7 +210,10 @@ public final class BoardModel: ObservableObject {
     /// Sent messages whose agent was seen running, and since when it is not.
     private var sentLive: Set<SessionKey> = []
     private var sentGone: [SessionKey: ContinuousClock.Instant] = [:]
+    private var checking: [SessionKey: Task<Void, Never>] = [:]
     var sentGrace: Duration = .seconds(5)
+    /// Agents that ended before their session had an id, since when.
+    private var endedNameless: [UUID: ContinuousClock.Instant] = [:]
     /// Tabs started from a card whose session id is not known yet: the
     /// column their card had.
     private var tabColumns: [UUID: String] = [:]
@@ -318,7 +323,8 @@ public final class BoardModel: ObservableObject {
     private func facts(_ session: Session, hasTab: Bool) -> BoardState.Facts {
         .init(archived: session.state.archived,
               archivedAt: session.archivedByTemple ? nil : session.state.archivedAt,
-              lastUsed: session.sortDate, hasTab: hasTab)
+              lastUsed: session.sortDate, hasTab: hasTab, marked: app.overlay.color(for: session.id) != nil,
+              asks: state.asking.contains(session.id))
     }
 
     /// Every card on the Board and its column, unfiltered.
@@ -331,7 +337,7 @@ public final class BoardModel: ObservableObject {
             } else if !app.openSessions.isProjectArchived(tab.projectKey) {
                 let id = BoardCardID.tab(tab.id)
                 let planned = starting[tab.id].flatMap { id in state.planned.first { $0.id == id } }
-                columns[tabColumns[tab.id] ?? BoardState.workingOn, default: []].append((BoardCard(
+                columns[tabColumns[tab.id] ?? BoardState.inProgress, default: []].append((BoardCard(
                     id: id, title: planned?.text ?? app.tabDisplayTitle(tab), agent: tab.agent,
                     project: tab.projectPath.isEmpty ? nil : tab.projectKey, status: Self.status(tab), hasTab: true, reportsWorking: tab.agentReportsWorking,
                     color: nil, age: "Used just now", brief: "now", question: Self.question(tab)), tab.spawnedAt ?? now))
@@ -352,12 +358,12 @@ public final class BoardModel: ObservableObject {
                 color: app.overlay.color(for: session.id).flatMap(TabColorMark.init(rawValue:)),
                 age: Self.age(used, now: now), brief: used > .distantPast ? RelativeTime.compact(from: used, now: now) : Self.age(used, now: now),
                 question: done ? nil : tab.flatMap(Self.question)),
-                done ? session.state.archivedAt ?? now : used))
+                done ? state.doneAt[session.id] ?? session.state.archivedAt ?? used : used))
         }
         let hidden = Set(starting.values)
         for planned in state.planned where !hidden.contains(planned.id) {
             let column = state.columns.contains { $0.id == planned.column } && planned.column != BoardState.done
-                ? planned.column : BoardState.backlog
+                ? planned.column : BoardState.later
             columns[column, default: []].append((BoardCard(
                 id: .planned(planned.id), title: planned.text, agent: planned.agent, project: planned.project,
                 status: .notStarted, hasTab: false, color: nil,
@@ -448,7 +454,8 @@ public final class BoardModel: ObservableObject {
     /// the Board at the first look, and some may be on a host.
     private func readLastMessages() {
         guard shown else { return }
-        for column in snapshot.columns where !column.collapsed {
+        // Needs Reply and Later are told apart by it, hidden or not.
+        for column in snapshot.columns where !column.collapsed || [BoardState.needsReply, BoardState.later].contains(column.id) {
             for card in column.shown {
                 guard let key = card.id.session, let session = session(key), reading[card.id] != session.sortDate,
                       session.transcript != nil else { continue }   // not found yet: asked again when it is
@@ -458,12 +465,40 @@ public final class BoardModel: ObservableObject {
         }
         guard reader == nil, !toRead.isEmpty else { return }
         reader = Task { [weak self] in
+            // Shown together: each change draws the whole page again, and one
+            // per session had a Board of a hundred stutter for seconds. A slow
+            // host still shows what there is every so often.
+            var read: [BoardCardID: Said] = [:], since = ContinuousClock.now
             while let id = self?.nextToRead() {
-                guard let said = await self?.conversation(id), let self, self.lastMessages[id] != said else { continue }
-                self.lastMessages[id] = said
+                if let said = await self?.conversation(id) { read[id] = said }
+                if ContinuousClock.now - since > .seconds(2) { self?.take(read); read = [:]; since = .now }
             }
             self?.reader = nil
+            self?.take(read)
         }
+    }
+
+    func take(_ read: [BoardCardID: Said]) {
+        let next = lastMessages.merging(read) { $1 }
+        guard next != lastMessages else { return }
+        lastMessages = next
+        adjust { state in
+            for (id, said) in read {
+                guard let key = id.session else { continue }
+                if Self.asks(said.reply) { state.asking.insert(key) } else { state.asking.remove(key) }
+            }
+            state.asking.formIntersection(app.overlay.rows.keys)
+        }
+    }
+
+    /// Whether a reply ends by asking for an answer. It looks at the end only:
+    /// a question further up is usually answered below it. It can be wrong,
+    /// and a card in the wrong column is dragged out of it.
+    static func asks(_ reply: String?) -> Bool {
+        guard let reply else { return false }
+        let end = String(reply.split(separator: "\n").filter { !$0.contains("://") }.suffix(3).joined(separator: "\n").suffix(400)).lowercased()
+        return end.range(of: #"\?(?=["'”’)\]\s]|$)"#, options: .regularExpression) != nil
+            || ["need your", "needs your", "needs a decision", "your call", "let me know", "tell me", "waiting on you", "from you"].contains(where: end.contains)
     }
 
     private var toRead: [BoardCardID] = []
@@ -637,7 +672,7 @@ public final class BoardModel: ObservableObject {
         let tab = app.openSessions.newSession(agent: card.agent, project: card.project, prompt: card.text, background: true)
         guard app.openSessions.tabs.contains(where: { $0 === tab }) else { return }
         starting[tab.id] = id
-        if card.column != BoardState.backlog { tabColumns[tab.id] = card.column }
+        if card.column != BoardState.later { tabColumns[tab.id] = card.column }
         // Until the transcript has a title, the card's own words stand in.
         if let key = tab.sessionKey { app.openSessions.titleHintHandler?(key, title) }
         refresh()
@@ -648,6 +683,7 @@ public final class BoardModel: ObservableObject {
     /// card as it was.
     private func settleStarts() {
         settleSent()
+        settleClosed()
         for (tabID, planned) in starting {
             guard let tab = app.openSessions.tabs.first(where: { $0.id == tabID }) else {
                 objectWillChange.send()   // `missed` may have one more
@@ -658,14 +694,25 @@ public final class BoardModel: ObservableObject {
                 // It never ran (no such command, a missing folder): the tab
                 // says why, and the card is there to start again.
                 if tab.activity.isExited {
-                    if app.openSessions.activeTab !== tab { say("An agent couldn’t start. Open its session to see why.") }
-                    objectWillChange.send()
-                    starting[tabID] = nil; tabColumns[tabID] = nil
+                    didNotStart(tab)
                 }
                 continue
             }
-            // Codex and Antigravity name their session a moment later.
-            guard let key = tab.sessionKey else { continue }
+            // Codex and Antigravity name their session a moment later; one
+            // that has ended has that moment, and then never will.
+            guard let key = tab.sessionKey else {
+                guard tab.activity.isExited, tab.remote?.mayBeRunning != true else { continue }
+                guard let ended = endedNameless[tabID] else {
+                    endedNameless[tabID] = .now
+                    Task { [weak self, sentGrace] in
+                        try? await Task.sleep(for: sentGrace + .milliseconds(20))
+                        self?.refresh()
+                    }
+                    continue
+                }
+                if ContinuousClock.now - ended >= sentGrace { didNotStart(tab) }
+                continue
+            }
             var next = state
             if let at = next.planned.firstIndex(where: { $0.id == planned }) {
                 app.openSessions.titleHintHandler?(key, next.planned[at].text)
@@ -691,35 +738,115 @@ public final class BoardModel: ObservableObject {
         }
     }
 
-    /// What became of the messages given to agents: in the transcript, it
-    /// arrived; its agent gone with nothing written, it is a draft again. The
-    /// file is read a moment after it is written, and at launch a while after,
-    /// so an agent that is not there is given that long.
-    private func settleSent() {
-        guard !state.sent.isEmpty, !app.openSessions.isQuitting else { return }
-        var next = state, back = false
-        for sent in state.sent {
-            let key = sent.key
-            if app.overlay.rows[key]?.transcriptPath != nil {
-                next.sent.removeAll { $0.key == key }
-            } else if mayStillTake(key) {
-                sentLive.insert(key); sentGone[key] = nil
-            } else if let gone = sentGone[key] {
-                guard ContinuousClock.now - gone >= (sentLive.contains(key) ? sentGrace : sentGrace * 6) else { continue }
-                next.sent.removeAll { $0.key == key }
-                next.planned.append(sent.message)
-                startedCards.remove(sent.message.id)
-                back = back || sent.message.missedAt == nil
-            } else {
-                sentGone[key] = .now
-                Task { [weak self, wait = sentLive.contains(key) ? sentGrace : sentGrace * 6] in
-                    try? await Task.sleep(for: wait + .milliseconds(20))
-                    self?.refresh()
-                }
-            }
+    /// The card has the message again, and is the only one to send it: the
+    /// tab, started again, must not send it too.
+    private func didNotStart(_ tab: SessionTab) {
+        if app.openSessions.activeTab !== tab { say("An agent couldn’t start. Open its session to see why.") }
+        tab.launchPrompt = nil
+        objectWillChange.send()   // `missed` may have one more
+        starting[tab.id] = nil; tabColumns[tab.id] = nil; endedNameless[tab.id] = nil
+    }
+
+    /// The column each open session is in: closing its tab changes when it
+    /// was last used, and with that where it would go.
+    private var openColumns: [SessionKey: String] = [:]
+
+    /// Closing a session's tab, from anywhere, is being done with it, unless
+    /// it was kept for later.
+    private func settleClosed() {
+        guard !app.openSessions.isQuitting else { return }
+        let tabs = app.openSessions.tabs.filter { $0.sessionKey != nil }
+        let open = Set(tabs.compactMap(\.sessionKey))
+        var next = state
+        for (key, column) in openColumns where !open.contains(key) {
+            if app.overlay.rows[key] != nil { next.closed(key, from: column, now: app.now()) }
+            openColumns[key] = nil
+        }
+        for key in open where next.placements[key] == BoardState.done && finishing[key] == nil {
+            next.placements[key] = nil; next.doneAt[key] = nil
+        }
+        for tab in tabs where !app.openSessions.closingTabIDs.contains(tab.id) {
+            guard let key = tab.sessionKey, let session = session(key) else { continue }
+            openColumns[key] = next.column(of: key, facts(session, hasTab: true), now: app.now())
         }
         save(next)
-        if back { say("Message not sent. It’s a draft again.") }
+    }
+
+    /// What became of the messages given to agents. Only the transcript can
+    /// say one arrived; until it does, the text is kept. With its agent gone
+    /// and nothing written, it is a draft again. The file is read a moment
+    /// after it is written, and at launch a while after, so an agent that is
+    /// not there is given that long.
+    private func settleSent() {
+        guard !app.openSessions.isQuitting else { return }
+        for sent in state.sent where checking[sent.key] == nil {
+            let key = sent.key
+            if mayStillTake(key) { sentLive.insert(key); sentGone[key] = nil } else if sentGone[key] == nil { sentGone[key] = .now }
+            let locator = transcript(key)
+            let wait = sentLive.contains(key) ? sentGrace : sentGrace * 6
+            let gone = sentGone[key].map { ContinuousClock.now - $0 }
+            guard locator != nil || gone.map({ $0 >= wait }) == true else {
+                if gone != nil { checking[key] = lookAgain(key, after: wait) }
+                continue
+            }
+            checking[key] = Task { [weak self] in
+                guard let arrival = await self?.arrival(of: sent, in: locator), let self else { return }
+                self.checking[key] = nil
+                self.settle(sent, arrival)
+                guard self.state.sent.contains(where: { $0.key == key }) else { return self.refresh() }
+                self.checking[key] = self.lookAgain(key, after: min(self.sentGrace, .seconds(2)))
+            }
+        }
+    }
+
+    private func lookAgain(_ key: SessionKey, after wait: Duration) -> Task<Void, Never> {
+        Task { [weak self] in
+            try? await Task.sleep(for: wait + .milliseconds(20))
+            self?.checking[key] = nil
+            self?.refresh()
+        }
+    }
+
+    /// Where a session's transcript is, or was when last seen: at launch the
+    /// engine hasn't looked yet.
+    private func transcript(_ key: SessionKey) -> TranscriptLocator? {
+        session(key)?.transcript ?? app.overlay.rows[key]?.transcriptPath.map { TranscriptLocator(host: key.host, path: $0) }
+    }
+
+    private enum Arrival { case arrived, missing, unknown }
+
+    /// The session was started with the message, so anything said in it means
+    /// the message was taken.
+    private func arrival(of sent: BoardState.Sent, in locator: TranscriptLocator?) async -> Arrival {
+        if let locator {
+            guard let read = await app.history.readConversation(locator, sent.message.agent, 512 * 1024) else { return .unknown }
+            return read.events.isEmpty && read.start == 0 ? .missing : .arrived
+        }
+        // Temple only forgets a session it proved never started.
+        guard app.overlay.rows[sent.key] != nil else { return .missing }
+        let proof = await app.proveAbsence(sent.key.host, sent.message.agent, [sent.key.id])
+        return proof.proves(sent.key.id) ? .missing : .unknown
+    }
+
+    private func settle(_ sent: BoardState.Sent, _ arrival: Arrival) {
+        let key = sent.key
+        var next = state
+        next.sent.removeAll { $0.key == key }
+        if arrival != .arrived {
+            // Its agent may be about to take it, or its transcript is there
+            // and can't be read now (a host that is away): asked again.
+            guard !mayStillTake(key), let gone = sentGone[key].map({ ContinuousClock.now - $0 }), gone >= sentGrace else { return }
+            if arrival == .unknown, transcript(key) != nil || gone < sentGrace * 6 { return }
+            next.planned.append(sent.message)
+            startedCards.remove(sent.message.id)
+            if arrival == .unknown {
+                say("A message may not have been sent. It’s a draft again: check its session first.")
+            } else if sent.message.missedAt == nil {
+                say("Message not sent. It’s a draft again.")
+            }
+        }
+        sentGone[key] = nil; sentLive.remove(key)
+        save(next)
     }
 
     /// Its agent runs, or may on a host that is out of reach.
@@ -810,7 +937,7 @@ public final class BoardModel: ObservableObject {
             moving = cards.filter { $0.session != nil }
             guard !moving.isEmpty else {
                 return say(cards.allSatisfy { $0.planned != nil }
-                    ? "A draft can’t be done. Delete it instead." : "This agent is still starting.")
+                    ? "Drafts can’t go in Done. Delete it instead." : "This agent is still starting.")
             }
             let arriving = moving.filter { !shown.contains($0) }.compactMap(\.session)
             let working = arriving.filter(isWorking)
@@ -819,7 +946,7 @@ public final class BoardModel: ObservableObject {
         // A tab with no session id yet can change column, for this run.
         for case .tab(let id) in moving { tabColumns[id] = column }
         var change = Change(before: state, after: state)
-        change.after.place(moving.filter { if case .tab = $0 { false } else { true } }, in: column, at: slot, shown: shown)
+        change.after.place(moving.filter { if case .tab = $0 { false } else { true } }, in: column, at: slot, shown: shown, now: app.now())
         let arrived = moving.filter { !shown.contains($0) }
         if column == BoardState.done {
             change.finished = arrived.compactMap(\.session)
@@ -834,19 +961,22 @@ public final class BoardModel: ObservableObject {
         refresh()
         if !change.finished.isEmpty {
             clearSelection()
-            say(change.finished.count == 1 ? "Session archived" : "\(change.finished.count) sessions archived",
+            say(change.finished.count == 1 ? "Moved to Done" : "\(change.finished.count) sessions moved to Done",
                 undo: undoManager != nil)
         }
     }
 
     private func ask(_ cards: [BoardCardID], at slot: BoardState.Slot, working: [SessionKey]) {
-        question = DoneQuestion(cards: cards, slot: slot, working: working.map(title),
+        question = DoneQuestion(cards: cards, slot: slot, working: working.map(title), named: Set(working),
                                 uncertain: working.contains { key in
                                     app.openSessions.openTab(for: key).map { $0.activity != .running } ?? true })
     }
 
     func answerDone(_ question: DoneQuestion, undoManager: UndoManager?) {
         self.question = nil
+        // One given work while the question was up was not in it.
+        let working = question.cards.compactMap(\.session).filter(isWorking)
+        guard question.named.isSuperset(of: working) else { return ask(question.cards, at: question.slot, working: working) }
         move(question.cards, to: BoardState.done, at: question.slot, undoManager: undoManager, confirmed: true)
     }
 
@@ -855,7 +985,7 @@ public final class BoardModel: ObservableObject {
             return !key.host.isLocal && app.openSessions.remoteTabs.hasRun(sessionID: key.id, host: key.host)
         }
         // Cut off from its host, it works on there and nothing here says so.
-        if !tab.hasLiveProcess, tab.remote?.mayBeRunning == true { return true }
+        if tab.cutOffWhileRunning { return true }
         if app.openSessions.isAtRestNow(tab) { app.openSessions.settleNow(tab) }
         return (tab.hasLiveProcess && tab.activity == .running) || app.openSessions.chipMayBeRunning(tab)
     }
@@ -866,9 +996,8 @@ public final class BoardModel: ObservableObject {
         if let tab = app.openSessions.openTab(for: key) { app.openSessions.closeTab(tab.id) }
     }
 
-    /// Stop a session's agent and close its tab, then archive it: a row is
-    /// never archived from under its own tab, or from under an agent still
-    /// running on a host. If the agent won't stop, the card goes back.
+    /// Stop a session's agent and close its tab. The card is in Done once
+    /// both are gone; if the agent won't stop, it goes back.
     private func finish(_ key: SessionKey) {
         finishing[key]?.cancel()
         if !key.host.isLocal, app.openSessions.remoteTabs.hasRun(sessionID: key.id, host: key.host) {
@@ -877,7 +1006,7 @@ public final class BoardModel: ObservableObject {
             closeTab(key)
         }
         func archivable() -> Bool { session(key).map { app.archiveBlocker($0) == nil } ?? true }
-        guard !archivable() else { return archive(key) }
+        guard !archivable() else { return }
         let deadline = ContinuousClock.now + finishTimeout
         finishing[key] = Task { [weak self] in
             while !Task.isCancelled {
@@ -885,22 +1014,15 @@ public final class BoardModel: ObservableObject {
                 guard let self, !Task.isCancelled else { return }
                 if self.session(key).map({ self.app.archiveBlocker($0) == nil }) ?? true {
                     self.finishing[key] = nil
-                    self.archive(key)
                     return self.refresh()
                 }
                 if ContinuousClock.now > deadline {
                     self.finishing[key] = nil
                     self.refresh()
-                    return self.say("“\(self.title(key))” is still running, so it wasn’t archived.")
+                    return self.say("“\(self.title(key))” didn’t stop, so it isn’t in Done.")
                 }
             }
         }
-    }
-
-    /// A session whose row went with its tab (it never started) has nothing
-    /// to archive.
-    private func archive(_ key: SessionKey) {
-        if app.overlay.isTempleSession(key) { app.overlay.setArchived(true, session: key) }
     }
 
     /// The tabs among these cards that can close without stopping work.
@@ -912,16 +1034,21 @@ public final class BoardModel: ObservableObject {
     func closeTabs(_ keys: [SessionKey], undoManager: UndoManager?) {
         // One card is the tab strip's own close, which asks when it's working.
         if keys.count == 1, isWorking(keys[0]), let tab = app.openSessions.openTab(for: keys[0]) {
-            return app.openSessions.requestClose(tabID: tab.id)
+            // Cut off from its host, the strip's close stops it unasked.
+            if tab.cutOffWhileRunning { app.openSessions.pendingRemoteCloseTabID = tab.id } else { app.openSessions.requestClose(tabID: tab.id) }
+            return
         }
         let closing = closableTabs(keys.map(BoardCardID.session))
         guard !closing.isEmpty else { return }
         var change = Change(before: state, after: state)
         change.closedTabs = closing.compactMap(session)
-        // A closed tab is what kept an old Backlog session on the Board.
+        // Closed here, a card kept for later stays where it is; one in
+        // progress is done.
         for key in closing where change.after.placements[key] == nil {
-            if snapshot.column(of: .session(key))?.id == BoardState.backlog { change.after.placements[key] = BoardState.backlog }
+            guard let column = snapshot.column(of: .session(key))?.id, column != BoardState.inProgress else { continue }
+            change.after.placements[key] = column
         }
+        for key in closing { change.after.closed(key, now: app.now()) }
         reapply(change)
         register(change, name: closing.count == 1 ? "Close Tab" : "Close Tabs", undoManager: undoManager)
         refresh()
@@ -966,9 +1093,9 @@ public final class BoardModel: ObservableObject {
         let count = (placedCards(now: app.now())[id] ?? []).count
         arrange("Delete Column", undoManager: undoManager) { $0.deleteColumn(id) }
         for (tab, at) in tabColumns where at == id { tabColumns[tab] = nil }
-        let backlog = state.columns.first { $0.id == BoardState.backlog }?.name ?? "Backlog"
-        say("“\(column.name)” deleted." + (count == 0 ? "" : count == 1 ? " Its card moved to \(backlog)."
-            : " Its \(count) cards moved to \(backlog)."), undo: undoManager != nil)
+        let start = state.columns.first { $0.id == BoardState.later }?.name ?? "Later"
+        say("Column “\(column.name)” deleted." + (count == 0 ? "" : count == 1 ? " Its card moved to \(start)."
+            : " Its \(count) cards moved to \(start)."), undo: undoManager != nil)
     }
 
     func moveColumn(_ id: String, to index: Int, undoManager: UndoManager?) {
@@ -1044,7 +1171,7 @@ public final class BoardModel: ObservableObject {
         let project = project.flatMap { app.canStartSession(on: $0.host) ? $0 : nil } ?? defaultProject
         keepUnfinished()
         composer = Composer(column: column, project: project, agent: agents(for: project).first ?? .claude, atTop: atTop,
-                            outcome: column != BoardState.backlog && state.sendsNewMessages ? .send : .draft)
+                            outcome: column != BoardState.later && state.sendsNewMessages ? .send : .draft)
         unfoldComposer()
     }
 
@@ -1052,7 +1179,7 @@ public final class BoardModel: ObservableObject {
     /// first column in sight.
     func compose(for project: ProjectKey) {
         let shown = snapshot.columns.filter { !$0.collapsed && $0.id != BoardState.done }
-        guard let column = shown.first(where: { $0.id == BoardState.workingOn }) ?? shown.first else { return }
+        guard let column = shown.first(where: { $0.id == BoardState.inProgress }) ?? shown.first else { return }
         compose(in: column.id, project: project)
     }
 
@@ -1155,13 +1282,17 @@ public final class BoardModel: ObservableObject {
     private func keepUnfinished() -> Bool {
         guard let composer else { return false }
         // A draft belongs to a project; one is better than losing the text.
-        if composer.project == nil { self.composer?.project = projectChoices.first }
+        if composer.project == nil {
+            self.composer?.project = projectChoices.first ?? ProjectKey(host: .local, path: NSHomeDirectory())
+        }
         let text = composer.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let was = composer.editing.flatMap { id in state.planned.first { $0.id == id } }
         let same = was.map { $0.text == text && $0.project == composer.project && $0.agent == composer.agent } ?? false
         commitComposer(same ? was?.sendsAt.map(Outcome.schedule) ?? .draft : .draft, undoManager: nil)
         self.composer = nil
-        if !same, !text.isEmpty, was?.sendsAt != nil { say("Not scheduled any more. It’s a draft now.") }
+        // Emptied, it keeps its words but not its time.
+        if text.isEmpty, let was, was.sendsAt != nil { removeSchedule(was.id, undoManager: nil) }
+        if !same, was?.sendsAt != nil { say("Not scheduled any more. It’s a draft now.") }
         return !composer.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -1219,8 +1350,8 @@ public final class BoardModel: ObservableObject {
             return
         }
         // The next new message starts with what was done with this one. A
-        // time is for one message, and Backlog is for what is not sent.
-        if instead == nil, written.column != BoardState.backlog {
+        // time is for one message, and Later is for what is not sent.
+        if instead == nil, written.column != BoardState.later {
             if outcome == .send { adjust { $0.sendsNewMessages = true } }
             if outcome == .draft { adjust { $0.sendsNewMessages = false } }
         }

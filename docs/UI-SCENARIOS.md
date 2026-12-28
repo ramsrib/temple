@@ -875,6 +875,38 @@ Retired 2026-10-05. Outside the owner-defined Temple app UI scope. No executable
 - **Expected:** Changed outside facts refresh; shared Codex inputs are current; member title/membership/archive remain authoritative. Only completed coverage removes absent outside rows or establishes No transcript. Unreadable/mismatched candidate is not proof of absence. Cache fallback never breaks browsing or silently joins rows.
 - **Notes:** ADR-029/032. This scenario checks visible catalog consistency only. Cache mutation, parse reuse, filesystem timestamp edge cases and corruption recovery belong to integration tests.
 
+### 4.18 Board
+
+Use `make demo-board` for these: its agents are stand-ins and its state and settings are its own. `make demo-board-clean` removes both.
+
+#### BRD-001: Open, columns and where cards start
+- **Priority:** P0. **Safety:** Safe in the Board demo.
+- **Preconditions:** `make demo-board` running, target PID verified.
+- **Steps:** Press `⌘⇧B`, then View > Board. Read the columns' names, the project blocks and a few cards. Switch to a session's tab and back. Toggle the sidebar with `⌘B`. Repeat in light and dark.
+- **Expected:** One Board tab, first in the strip. Columns are In Progress, Needs Reply, Blocked, Later and Done, with counts. Titles read first; only a working, finished or asking agent has a dot. The sidebar stays as it was left on every page. Coming back selects the card of the tab just left.
+- **Notes:** A card may move from Later to Needs Reply a moment after the first launch, once replies are read.
+
+#### BRD-002: Move cards, Done and Undo
+- **Priority:** P0. **Safety:** Safe in the Board demo; Done stops a stand-in agent.
+- **Preconditions:** BRD-001; a card in In Progress, and one whose agent is working.
+- **Steps:** Drag a card to Blocked and press `⌘Z`. Move an idle card to Done with `⌘⌫`, then undo. Do the same with a working one. Close an open tab from the strip and look at its card.
+- **Expected:** The card in hand keeps its size and the space for it matches; no heading lights up. Undo puts back the card and its tab, not running. A working agent is asked about first. The closed tab's card is in Done, or still in Later or Needs Reply if it was there. Nothing is archived.
+- **Notes:** Drags need `Scripts/uiclick.swift`; without it, use right-click > Move To and mark the drag SKIP.
+
+#### BRD-003: Write, draft and schedule a message
+- **Priority:** P0. **Safety:** Safe in the Board demo only: Send runs an agent.
+- **Preconditions:** BRD-001.
+- **Steps:** Press New Session under a column. Type two lines with Return. Press `⇥` through the controls and change them with the arrows. Press `Esc`. Double-click the draft, choose Schedule, pick a time and press `⌘↩`. Edit it, clear the text and press `Esc`.
+- **Expected:** The box opens where the button was. `Esc` keeps a draft and sends nothing. The scheduled card shows a clock and its time. Emptied, it is a draft with its old text and no time.
+- **Notes:** The late-message bar needs a clock or a relaunch past the time; unit tests cover it (`BoardModelTests`).
+
+#### BRD-004: Columns, projects and a narrow window
+- **Priority:** P1. **Safety:** Safe in the Board demo.
+- **Preconditions:** BRD-001.
+- **Steps:** Add a column, name it, then add another and press `Esc`. Hide and show one in Display. Click one project, `⌘`-click another, then All Projects. Fold a project by its bar. Switch to Combined. Narrow the window to its minimum and scroll sideways.
+- **Expected:** `Esc` adds nothing. A hidden column leaves no gap. Columns never go below 340 points; the page scrolls and each project's name stays in sight. No scroll bar shows.
+- **Notes:** Column changes undo with `⌘Z`.
+
 ## 5. Regression watch list
 
 Status is dated 2026-10-05. Preserve failed results even if a workaround lets the pass continue. Update status only with a linked fix and a fresh reproduction result.
@@ -936,7 +968,8 @@ Before publishing an updated checklist, verify unique IDs, every scenario's prio
 | 4.15 Appearance | 2 |
 | 4.16 Quitting UI | 4 |
 | 4.17 Performance and catalog cache smoke checks | 3 |
-| Total | 89 |
+| 4.18 Board | 4 |
+| Total | 93 |
 
 Retired IDs: TER-001, TER-002, TER-003, TER-005. Their reserved headings remain in Section 4.12.
 
@@ -948,6 +981,8 @@ Retired IDs: TER-001, TER-002, TER-003, TER-005. Their reserved headings remain 
 - **2026-10-05, Pass 3:** Replaced the blocked entry with the partial hands-on run against demo PID 50265, HEAD `e2bda2e`. Verified original-title search, palette isolation/focus return, focused Restore undo and scrollable Shortcuts at 1000 by 700. Added PAL-006, HOM-004 and HIS-018. Recorded one immediate-History-input observation and the second screen lock that stopped testing and cleanup.
 
 - **2026-10-06, Pass 4:** Verified title-band zoom ownership and destination-command stay-put behavior on owner-prepared demo PID 21538. Recorded History-chip rename and launcher-only Control-Tab expectation mismatches, plus tool-limited resizing and movement. Updated WIN-006, HIS-001 and ARC-001 observations; preserved prior run results.
+
+- **2026-12-28:** Added BRD-001 to BRD-004 for the Board (ADR-071). Not run by Computer Use yet.
 
 ## 7. Result log
 

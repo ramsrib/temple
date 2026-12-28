@@ -51,6 +51,28 @@ BRANCHES = {
     "checkout button does nothing on mobile safari": "fix-safari-checkout", "rotate the signing keys": "key-rotation",
     "add full text search over the local database": "search",
 }
+# DEMO_SESSIONS=100: as many as a person who keeps every tab open has, most of them quiet.
+MANY = int(os.environ.get("DEMO_SESSIONS", "0"))
+ASKS = ["Both ways work. Should I keep the old endpoint for a release, or remove it now?",
+        "The change is ready on a branch. Do you want me to open the pull request?",
+        "I found two causes. The first is fixed; the second needs a schema change. Want me to go ahead?",
+        "The numbers are in the table above. Which of the three should I build first?",
+        "It passes here but not in CI. I need your call on whether to pin the version."]
+ENDS = ["Fixed, with a test for the case that failed. All tests pass.",
+        "The page now loads in 0.8 seconds instead of 3.1. The change is merged.",
+        "Written up in docs/notes.md, with the two options I ruled out and why.",
+        "Nothing is wrong with the code: the old value was cached. Clearing it is enough.",
+        "Renamed everywhere, and the old name still works for one release."]
+if MANY:
+    names = ["acme-api"] * 9 + ["storefront"] * 4 + ["pipeline"] * 2 + ["infra", "notes-app", "billing", "mobile-app", "docs-site"]
+    things = ["login page", "invoice export", "search index", "image uploads", "webhook retries", "settings screen", "email templates",
+              "cache keys", "release script", "error messages", "date parsing", "onboarding"]
+    verbs = ["fix the flaky test for the", "speed up the", "review the", "clean up the", "plan the next version of the", "find the bug in the",
+             "write docs for the", "simplify the", "add logging to the"]
+    ages = [0.3, 0.8, 1.6, 2.4, 3.5, 4.2, 5, 5.8, 6.5, 8, 9.5, 12, 13, 16, 20, 25]
+    for i in range(MANY - len(SESSIONS)):
+        SESSIONS.append((names[i % len(names)], "codex" if i % 6 == 5 else "claude", f"{verbs[i % len(verbs)]} {things[(i // len(verbs)) % len(things)]}",
+                         ages[(i * 7) % len(ages)] + i / 500, (ASKS if i % 5 in (1, 3) else ENDS)[(i // 5) % 5], i % 6 != 0, "yellow" if i % 29 == 7 else None))
 DONE = "the /orders endpoint returns 500 when the cart is empty"
 WAITING = "terraform wants to recreate the load balancer"
 PLANNED = [
@@ -120,9 +142,9 @@ def arrange():
         db.execute("UPDATE session_state SET archived = 1, archived_at = ? WHERE host = '' AND id = ?",
                    ((now - timedelta(hours=2)).strftime("%Y-%m-%d %H:%M:%S.000"), ids[DONE]))
         board = {
-            "placements": [{"session_id": ids[WAITING], "host": "", "column": "waiting"}],
+            "placements": [{"session_id": ids[WAITING], "host": "", "column": "blocked"}],
             "planned": [{"id": str(uuid.uuid4()), "text": text, "host": "", "directory": f"{PROJECTS}/{project}",
-                         "agent": agent, "column": "backlog",
+                         "agent": agent, "column": "later",
                          "created_at": (now - timedelta(hours=i)).strftime("%Y-%m-%dT%H:%M:%SZ")}
                         for i, (project, agent, text) in enumerate(PLANNED)],
         }

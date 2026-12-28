@@ -119,20 +119,13 @@ public struct TempleCommands: Commands {
         // Icons throughout: the system's Enter Full Screen item carries one
         // on macOS 26, which makes the menu reserve an icon column — lone
         // text items then read as misaligned.
+        // The pages first and together, then what is over or beside them,
+        // then what reads again.
         CommandGroup(replacing: .sidebar) {
-            Button {
-                withAnimation { model.toggleSidebar() }
-            } label: {
-                Label("Toggle Sidebar", systemImage: "sidebar.left")
+            Button { model.openSessions.showHome() } label: {
+                Label("Home", systemImage: "house")
             }
-            .keyboardShortcut("b")
-        }
-        CommandGroup(after: .sidebar) {
-            Divider()
-            Button { model.toggleCommandPalette() } label: {
-                Label("Command Palette", systemImage: "command")
-            }
-            .keyboardShortcut("k")
+            .keyboardShortcut("h", modifiers: [.command, .shift])
             Button { model.showBoard() } label: {
                 Label("Board", systemImage: "rectangle.split.3x1")
             }
@@ -141,6 +134,28 @@ public struct TempleCommands: Commands {
                 Label("Session History", systemImage: "clock.arrow.circlepath")
             }
             .keyboardShortcut("y")
+            Button { model.showArchived() } label: {
+                Label("Archived Sessions", systemImage: "archivebox")
+            }
+            .keyboardShortcut("y", modifiers: [.command, .shift])
+            Divider()
+            Button {
+                withAnimation { model.toggleSidebar() }
+            } label: {
+                Label("Toggle Sidebar", systemImage: "sidebar.left")
+            }
+            .keyboardShortcut("b")
+            Button { model.toggleCommandPalette() } label: {
+                Label("Command Palette", systemImage: "command")
+            }
+            .keyboardShortcut("k")
+            Button { model.toggleShortcuts() } label: {
+                Label("Keyboard Shortcuts", systemImage: "keyboard")
+            }
+            .keyboardShortcut("/")
+        }
+        CommandGroup(after: .sidebar) {
+            Divider()
             // ⌘R refreshes the page in front, retitled the way Find is: the
             // History snapshot, or Settings' agent check.
             Button {
@@ -156,25 +171,12 @@ public struct TempleCommands: Commands {
             }
             .keyboardShortcut("r")
             .disabled(!model.historyActive && !settingsActive)
-            Button { model.showArchived() } label: {
-                Label("Archived Sessions", systemImage: "archivebox")
-            }
-            .keyboardShortcut("y", modifiers: [.command, .shift])
-            Button { model.openSessions.showHome() } label: {
-                Label("Home", systemImage: "house")
-            }
-            .keyboardShortcut("h", modifiers: [.command, .shift])
-            Divider()
             // The footer shows numbers or nothing, so a Claude-only user whose
             // meter has never appeared needs a route to the one refresh that
             // may raise the Keychain prompt. This is it.
             Button { model.usage.manualRefresh(retryingCredentials: true) } label: {
                 Label("Refresh Usage", systemImage: "gauge.with.needle")
             }
-            Button { model.toggleShortcuts() } label: {
-                Label("Keyboard Shortcuts", systemImage: "keyboard")
-            }
-            .keyboardShortcut("/")
         }
 
         CommandMenu("Project") {

@@ -116,3 +116,19 @@ extension NavigationSplitViewVisibility {
         }
     }
 }
+
+/// The sidebar column as `UIStateStore` keeps it. Every change is saved,
+/// including the ones SwiftUI makes through the split view's binding; what is
+/// restored at launch is not written back.
+@MainActor
+final class SidebarColumn: ObservableObject {
+    @Published var visibility: NavigationSplitViewVisibility {
+        didSet { store.setSidebarVisibility(visibility) }
+    }
+    private let store: UIStateStore
+
+    init(_ store: UIStateStore) {
+        self.store = store
+        visibility = store.sidebarVisibility ?? .all
+    }
+}

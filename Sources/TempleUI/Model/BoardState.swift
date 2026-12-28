@@ -22,8 +22,10 @@ public enum BoardCardID: Hashable, Sendable {
 struct BoardState: Codable, Equatable {
     /// The columns every board has. They can be renamed and moved, not deleted:
     /// cards nobody placed have to go somewhere, and Done is the archive.
-    static let backlog = "backlog", workingOn = "working_on", waiting = "waiting", done = "done"
-    static let fixed: Set<String> = [backlog, workingOn, done]
+    /// Needs Reply and Blocked can be deleted: what would land in Needs Reply
+    /// is then in Later.
+    static let inProgress = "in_progress", needsReply = "needs_reply", blocked = "blocked", later = "later", done = "done"
+    static let fixed: Set<String> = [inProgress, later, done]
 
     struct Column: Codable, Equatable, Identifiable {
         var id: String
@@ -93,7 +95,7 @@ struct BoardState: Codable, Equatable {
             project = ProjectKey(host: HostID(rawValue: try values.decodeIfPresent(String.self, forKey: .host) ?? ""),
                                  path: try values.decode(String.self, forKey: .directory))
             agent = try values.decode(Agent.self, forKey: .agent)
-            column = try values.decodeIfPresent(String.self, forKey: .column) ?? BoardState.backlog
+            column = try values.decodeIfPresent(String.self, forKey: .column) ?? BoardState.later
             createdAt = try values.decodeIfPresent(Date.self, forKey: .createdAt) ?? .distantPast
             sendsAt = try values.decodeIfPresent(Date.self, forKey: .sendsAt)
             missedAt = try values.decodeIfPresent(Date.self, forKey: .missedAt)
@@ -139,6 +141,13 @@ struct BoardState: Codable, Equatable {
         }
     }
 
+    /// A session as saved.
+    private struct SavedSession: Codable {
+        var sessionID: String
+        var host: String
+        enum CodingKeys: String, CodingKey { case sessionID = "session_id", host }
+    }
+
     /// A project as saved.
     private struct SavedProject: Codable {
         var host: String
@@ -149,8 +158,13 @@ struct BoardState: Codable, Equatable {
     /// The column a person put each session in. A session with none goes by
     /// last use (`column(of:)`).
     var placements: [SessionKey: String] = [:]
+    /// When each session in Done got there: closed or moved there by hand.
+    var doneAt: [SessionKey: Date] = [:]
     var planned: [Planned] = []
     var sent: [Sent] = []
+    /// Sessions whose agent's last reply asks the person something, as last
+    /// read: kept so their cards are in place when the Board next opens.
+    var asking: Set<SessionKey> = []
     /// What the button under a new message does: the one of the two the
     /// person chose last.
     var sendsNewMessages = false
@@ -159,8 +173,8 @@ struct BoardState: Codable, Equatable {
     /// one panel across every column, so it folds as one.
     var foldedProjects: Set<ProjectKey> = []
 
-    static let shippedColumns = [Column(id: backlog, name: "Backlog"), Column(id: workingOn, name: "Working On"),
-                                 Column(id: waiting, name: "Waiting"), Column(id: done, name: "Done")]
+    static let shippedColumns = [Column(id: inProgress, name: "In Progress"), Column(id: needsReply, name: "Needs Reply"),
+                                 Column(id: blocked, name: "Blocked"), Column(id: later, name: "Later"), Column(id: done, name: "Done")]
 
     init() {}
 
@@ -172,10 +186,11 @@ struct BoardState: Codable, Equatable {
         var host: String?
         var plannedID: String?
         var column: String?
+        var doneAt: Date?
 
         enum CodingKeys: String, CodingKey {
             case host, column
-            case sessionID = "session_id", plannedID = "planned_id"
+            case sessionID = "session_id", plannedID = "planned_id", doneAt = "done_at"
         }
 
         init?(_ card: BoardCardID) {
@@ -186,7 +201,9 @@ struct BoardState: Codable, Equatable {
             }
         }
 
-        init(_ key: SessionKey, column: String) { sessionID = key.id; host = key.host.rawValue; self.column = column }
+        init(_ key: SessionKey, column: String, doneAt: Date?) {
+            sessionID = key.id; host = key.host.rawValue; self.column = column; self.doneAt = doneAt
+        }
 
         var id: BoardCardID? {
             if let sessionID { return .session(SessionKey(id: sessionID, host: HostID(rawValue: host ?? ""))) }
@@ -195,7 +212,7 @@ struct BoardState: Codable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case columns, placements, planned, sent
+        case columns, placements, planned, sent, asking
         case sendsNewMessages = "sends_new_messages"
         case groupsByProject = "groups_by_project", foldedProjects = "folded_projects"
     }
@@ -208,10 +225,12 @@ struct BoardState: Codable, Equatable {
             columns.insert(shipped, at: min(index, columns.count))
         }
         for saved in try values.decodeIfPresent([SavedCard].self, forKey: .placements) ?? [] {
-            if case .session(let key)? = saved.id, let column = saved.column { placements[key] = column }
+            if case .session(let key)? = saved.id, let column = saved.column { placements[key] = column; doneAt[key] = saved.doneAt }
         }
         planned = try values.decodeIfPresent([Planned].self, forKey: .planned) ?? []
         sent = try values.decodeIfPresent([Sent].self, forKey: .sent) ?? []
+        asking = Set((try values.decodeIfPresent([SavedSession].self, forKey: .asking) ?? [])
+            .map { SessionKey(id: $0.sessionID, host: HostID(rawValue: $0.host)) })
         sendsNewMessages = try values.decodeIfPresent(Bool.self, forKey: .sendsNewMessages) ?? false
         groupsByProject = try values.decodeIfPresent(Bool.self, forKey: .groupsByProject) ?? true
         foldedProjects = Set((try values.decodeIfPresent([SavedProject].self, forKey: .foldedProjects) ?? [])
@@ -221,9 +240,10 @@ struct BoardState: Codable, Equatable {
     func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(columns, forKey: .columns)
-        try values.encode(placements.sorted { $0.key < $1.key }.map { SavedCard($0.key, column: $0.value) }, forKey: .placements)
+        try values.encode(placements.sorted { $0.key < $1.key }.map { SavedCard($0.key, column: $0.value, doneAt: doneAt[$0.key]) }, forKey: .placements)
         try values.encode(planned, forKey: .planned)
         try values.encode(sent, forKey: .sent)
+        try values.encode(asking.sorted().map { SavedSession(sessionID: $0.id, host: $0.host.rawValue) }, forKey: .asking)
         try values.encode(sendsNewMessages, forKey: .sendsNewMessages)
         try values.encode(groupsByProject, forKey: .groupsByProject)
         try values.encode(foldedProjects.map { SavedProject(host: $0.host.rawValue, directory: $0.path) }
@@ -245,9 +265,11 @@ struct BoardState: Codable, Equatable {
 
     // MARK: Where a card is
 
-    /// How recently a session nobody placed must have been used to count as
-    /// being worked on.
+    /// How long a session stays in Done.
     static let recentWindow: TimeInterval = 7 * 24 * 3600
+    /// How long an open session nobody placed is in progress after its last
+    /// use: Friday's work is still there on Monday.
+    static let quietAfter: TimeInterval = 3 * 24 * 3600
 
     /// What decides an unplaced session's column.
     struct Facts {
@@ -257,23 +279,30 @@ struct BoardState: Codable, Equatable {
         var archivedAt: Date?
         var lastUsed: Date
         var hasTab = false
+        /// The person gave it a colour: it matters, so it doesn't go quiet.
+        var marked = false
+        /// The agent's last reply asks the person something.
+        var asks = false
     }
 
     /// The column a session is in, or nil when it is not on the Board.
     ///
-    /// Done is the archive: a session archived anywhere in the last week.
-    /// Otherwise the column the person put it in; otherwise Working On when
-    /// it was used within the week, and Backlog when it was not but its tab
-    /// is still open. A closed session nobody placed leaves after a week, so
-    /// one-off sessions don't pile up.
+    /// Done is what the person finished with in the last week: moved there,
+    /// its tab closed, or archived. Otherwise the column they put it in.
+    /// Otherwise, with its tab open, In Progress until it has been quiet for
+    /// three days, and then Needs Reply if its agent is left with a question,
+    /// or Later.
     func column(of key: SessionKey, _ facts: Facts, now: Date) -> String? {
         if facts.archived {
             guard let at = facts.archivedAt, now.timeIntervalSince(at) < Self.recentWindow else { return nil }
             return Self.done
         }
         if let placed = placements[key], placed != Self.done, columns.contains(where: { $0.id == placed }) { return placed }
-        if now.timeIntervalSince(facts.lastUsed) < Self.recentWindow { return Self.workingOn }
-        return facts.hasTab ? Self.backlog : nil
+        guard facts.hasTab else {
+            return now.timeIntervalSince(doneAt[key] ?? facts.lastUsed) < Self.recentWindow ? Self.done : nil
+        }
+        if facts.marked || now.timeIntervalSince(facts.lastUsed) < Self.quietAfter { return Self.inProgress }
+        return facts.asks && columns.contains { $0.id == Self.needsReply } ? Self.needsReply : Self.later
     }
 
     /// A column's cards, top first: the order the person gave them, with
@@ -297,7 +326,7 @@ struct BoardState: Codable, Equatable {
     /// screen (unfiltered), which the new order is written from. Cards already
     /// there only change places: a session that got there by last use still
     /// leaves the same way.
-    mutating func place(_ cards: [BoardCardID], in column: String, at slot: Slot, shown: [BoardCardID]) {
+    mutating func place(_ cards: [BoardCardID], in column: String, at slot: Slot, shown: [BoardCardID], now: Date = Date()) {
         guard let index = columns.firstIndex(where: { $0.id == column }) else { return }
         let moving = Set(cards), already = Set(shown)
         var list = shown.filter { !moving.contains($0) }
@@ -311,7 +340,7 @@ struct BoardState: Codable, Equatable {
         columns[index].order = list
         for card in cards where !already.contains(card) {
             switch card {
-            case .session(let key): placements[key] = column == Self.done ? nil : column
+            case .session(let key): placements[key] = column; doneAt[key] = column == Self.done ? now : nil
             case .planned(let id):
                 if let at = planned.firstIndex(where: { $0.id == id }) { planned[at].column = column }
             case .tab: break
@@ -319,22 +348,32 @@ struct BoardState: Codable, Equatable {
         }
     }
 
-    /// The session got new work from the person: out of Backlog, wherever
-    /// it was put, since it would be easy to lose there (and Backlog is often
-    /// collapsed). Every other column keeps its cards.
+    /// The session's tab was closed: the person is done with it, unless they
+    /// put it somewhere to keep.
+    /// `column`: where it was, for one nobody placed.
+    mutating func closed(_ key: SessionKey, from column: String = inProgress, now: Date) {
+        guard (placements[key] ?? column) == Self.inProgress else {
+            if placements[key] == nil { placements[key] = column }
+            return
+        }
+        placements[key] = Self.done; doneAt[key] = now
+    }
+
+    /// The session got new work from the person: answered, or taken up
+    /// again. Blocked and the person's own columns keep their cards.
     mutating func workStarted(_ key: SessionKey) {
-        guard placements[key] == Self.backlog else { return }
-        placements[key] = nil
+        guard let placed = placements[key], [Self.later, Self.needsReply, Self.done].contains(placed) else { return }
+        placements[key] = nil; doneAt[key] = nil
         for index in columns.indices { columns[index].order.removeAll { $0 == .session(key) } }
     }
 
     /// A planned card became `key`. It keeps its place, unless it was in
-    /// Backlog, which starting it takes it out of.
+    /// Later or Needs Reply, which starting it takes it out of.
     mutating func started(planned id: String, as key: SessionKey) {
         guard let card = planned.first(where: { $0.id == id }) else { return }
         planned.removeAll { $0.id == id }
         sent.append(Sent(key: key, message: card))
-        let stays = card.column != Self.backlog && card.column != Self.done
+        let stays = ![Self.later, Self.needsReply, Self.done].contains(card.column)
             && columns.contains { $0.id == card.column }
         if stays { placements[key] = card.column }
         for index in columns.indices {
@@ -351,12 +390,12 @@ struct BoardState: Codable, Equatable {
         return column.id
     }
 
-    /// Its cards go to Backlog.
+    /// Its cards go to Later.
     mutating func deleteColumn(_ id: String) {
         guard !Self.fixed.contains(id) else { return }
         columns.removeAll { $0.id == id }
-        for (key, column) in placements where column == id { placements[key] = Self.backlog }
-        for index in planned.indices where planned[index].column == id { planned[index].column = Self.backlog }
+        for (key, column) in placements where column == id { placements[key] = Self.later }
+        for index in planned.indices where planned[index].column == id { planned[index].column = Self.later }
     }
 
     mutating func moveColumn(_ id: String, to index: Int) {
@@ -392,14 +431,26 @@ struct BoardState: Codable, Equatable {
             }
         }
         for key in Set(placements.keys).union(other.placements.keys) where placements[key] != other.placements[key] {
-            next.placements[key] = placements[key]
+            next.placements[key] = placements[key]; next.doneAt[key] = doneAt[key]
         }
         for id in Set((planned + other.planned).map(\.id)) {
             func card(_ state: BoardState) -> Planned? { state.planned.first { $0.id == id } }
             let mine = card(self)
             guard mine != card(other) else { continue }
             if let at = next.planned.firstIndex(where: { $0.id == id }) {
-                if let mine { next.planned[at] = mine } else { next.planned.remove(at: at) }
+                guard let mine else { next.planned.remove(at: at); continue }
+                guard let far = card(other) else { next.planned[at] = mine; continue }
+                // Part by part: a move put back must not bring old words, or
+                // a time that was taken off since.
+                if mine.column != far.column { next.planned[at].column = mine.column }
+                if mine.text != far.text { next.planned[at].text = mine.text }
+                if mine.project != far.project { next.planned[at].project = mine.project }
+                if mine.agent != far.agent { next.planned[at].agent = mine.agent }
+                if mine.missedAt != far.missedAt { next.planned[at].missedAt = mine.missedAt }
+                // A time is for the words it was set for.
+                if mine.sendsAt != far.sendsAt, mine.sendsAt == nil || next.planned[at].text == mine.text {
+                    next.planned[at].sendsAt = mine.sendsAt
+                }
             } else if let mine, card(other) == nil {
                 next.planned.append(mine)
             }

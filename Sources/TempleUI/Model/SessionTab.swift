@@ -384,3 +384,9 @@ public struct LaunchFailure: Equatable, Sendable {
     public let category: LaunchFailureCategory
     public let message: String
 }
+
+extension SessionTab {
+    /// Cut off from its host, where its agent may be working on: nothing here
+    /// can say.
+    var cutOffWhileRunning: Bool { !hasLiveProcess && remote?.mayBeRunning == true }
+}

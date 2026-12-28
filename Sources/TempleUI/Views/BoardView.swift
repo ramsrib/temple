@@ -9,6 +9,8 @@ struct BoardView: View {
     @ObservedObject private var drag: BoardDrag
     @Environment(\.undoManager) private var undoManager
     @Environment(\.overlayActive) private var overlayActive
+    @State private var settledWidth: CGFloat?
+    @State private var settling: DispatchWorkItem?
 
     init(board: BoardModel) {
         self.board = board
@@ -27,10 +29,11 @@ struct BoardView: View {
                         Button("Show All") { board.showAllColumns() }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if board.snapshot.grouped {
-                    projects(width: width)
                 } else {
-                    columns(width: width)
+                    BoardPage(board: board, drag: drag, width: laidOut(for: width)).equatable()
+                        .frame(width: width, alignment: .leading)
+                        .clipped()
+                        .onChange(of: width, initial: true) { _, width in settle(width) }
                 }
             }
         }
@@ -56,6 +59,28 @@ struct BoardView: View {
             } message: { Text($0.message) }
     }
 
+    /// Columns at their narrowest scroll sideways and are the same on a page
+    /// of any width, so there is nothing to lay out again.
+    private func laidOut(for width: CGFloat) -> CGFloat {
+        let columns = board.snapshot.columns.count { !$0.collapsed } + (board.renaming?.isNew == true ? 1 : 0)
+        let least = BoardLayout.least(columns)
+        return width <= least ? least : max(least, settledWidth ?? width)
+    }
+
+    /// The width the cards are laid out for. It follows the page's once that
+    /// stands still: the sidebar changes it at every frame of its slide, and
+    /// each change measures every card again, which stopped the slide.
+    private func settle(_ width: CGFloat) {
+        settling?.cancel()
+        guard let settled = settledWidth, settled != width, !(board.geometry.root?.window?.inLiveResize ?? false) else {
+            settledWidth = width
+            return
+        }
+        let work = DispatchWorkItem { settledWidth = width }
+        settling = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.09, execute: work)
+    }
+
     /// After the page has laid out what it was told to show.
     private func reveal() {
         guard let reveal = board.reveal, reveal.serial != board.revealed else { return }
@@ -63,6 +88,64 @@ struct BoardView: View {
             board.revealed = reveal.serial
             board.geometry.reveal(reveal.card)
         }
+    }
+
+    // MARK: Over the page
+
+    @ViewBuilder
+    private var floating: some View {
+        if let cards = drag.cards {
+            GhostCard(ghost: drag.ghost, cards: cards, grouped: board.snapshot.grouped || board.filter.count == 1)
+        } else if drag.column == nil, !overlayActive, let id = board.peek,
+                  let card = board.snapshot.card(id), let frame = board.geometry.frame(.card(id)) {
+            TipPlacement(card: frame) { BoardTipView(board: board, card: card).id(id) }
+                .allowsHitTesting(false)
+        }
+    }
+
+    private var notice: some View {
+        Group {
+            if let notice = board.notice {
+                HStack(spacing: 10) {
+                    Text(notice.text).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                    if notice.offersUndo {
+                        Button { undoManager?.undo() } label: {
+                            HStack(spacing: 4) {
+                                Text("Undo").fontWeight(.semibold)
+                                Text("⌘Z").foregroundStyle(Palette.quietText)
+                            }
+                            .font(.system(size: 11.5))
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Palette.controlFill, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .frame(height: 36)
+                .background(Palette.floatingSurface, in: Capsule())
+                .overlay(Capsule().strokeBorder(Palette.hairline))
+                .shadow(color: .black.opacity(0.16), radius: 14, y: 4)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 22)
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: board.notice)
+    }
+}
+
+/// The columns and their cards. Equal while its width is: what moves around
+/// it (the sidebar) must not have it worked out again.
+private struct BoardPage: View, Equatable {
+    @ObservedObject var board: BoardModel
+    @ObservedObject var drag: BoardDrag
+    let width: CGFloat
+
+    nonisolated static func == (a: BoardPage, b: BoardPage) -> Bool { a.width == b.width }
+
+    var body: some View {
+        if board.snapshot.grouped { projects(width: width) } else { columns(width: width) }
     }
 
     // MARK: Columns
@@ -140,7 +223,7 @@ struct BoardView: View {
                     VStack(spacing: BoardLayout.projectGap) {
                         ForEach(shownProjects, id: \.self) { project in
                             ProjectPanel(board: board, drag: drag, project: project, order: order, frames: frames,
-                                         columns: columns, visible: width - 2 * BoardLayout.inset,
+                                         columns: columns,
                                          items: sections.mapValues { $0.first { $0.project == project }?.items ?? [] })
                         }
                     }
@@ -197,50 +280,6 @@ struct BoardView: View {
             if let view = board.geometry.view(.column("")) { view.scrollToVisible(view.bounds) }
         }
     }
-
-    // MARK: Over the page
-
-    @ViewBuilder
-    private var floating: some View {
-        if let cards = drag.cards {
-            GhostCard(ghost: drag.ghost, cards: cards, grouped: board.snapshot.grouped || board.filter.count == 1)
-        } else if drag.column == nil, !overlayActive, let id = board.peek,
-                  let card = board.snapshot.card(id), let frame = board.geometry.frame(.card(id)) {
-            TipPlacement(card: frame) { BoardTipView(board: board, card: card).id(id) }
-                .allowsHitTesting(false)
-        }
-    }
-
-    private var notice: some View {
-        Group {
-            if let notice = board.notice {
-                HStack(spacing: 10) {
-                    Text(notice.text).font(.system(size: 12, weight: .medium)).lineLimit(1)
-                    if notice.offersUndo {
-                        Button { undoManager?.undo() } label: {
-                            HStack(spacing: 4) {
-                                Text("Undo").fontWeight(.semibold)
-                                Text("⌘Z").foregroundStyle(Palette.quietText)
-                            }
-                            .font(.system(size: 11.5))
-                            .padding(.horizontal, 8).padding(.vertical, 3)
-                            .background(Palette.controlFill, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 14)
-                .frame(height: 36)
-                .background(Palette.floatingSurface, in: Capsule())
-                .overlay(Capsule().strokeBorder(Palette.hairline))
-                .shadow(color: .black.opacity(0.16), radius: 14, y: 4)
-                .padding(.horizontal, 20)
-                .padding(.bottom, 22)
-                .transition(.opacity)
-            }
-        }
-        .animation(.easeOut(duration: 0.15), value: board.notice)
-    }
 }
 
 /// The lines between the page's panes, as History draws its own.
@@ -294,6 +333,11 @@ enum BoardLayout {
     static let projectBar: CGFloat = 42
     /// Between two projects: more than between anything inside one.
     static let projectGap: CGFloat = 22
+
+    /// The width of so many columns at their narrowest.
+    static func least(_ columns: Int) -> CGFloat {
+        2 * inset + narrowest * CGFloat(columns) + gap * CGFloat(max(0, columns - 1))
+    }
 
     static func frames(_ order: [String], width: CGFloat) -> [String: CGRect] {
         let room = width - 2 * inset - gap * CGFloat(max(0, order.count - 1))
@@ -622,10 +666,11 @@ private struct BoardColumnView: View {
     private var emptyText: String {
         if !board.filter.isEmpty { return "" }   // the heading's 0 says it
         return switch column.id {
-        case BoardState.backlog: "For later"
-        case BoardState.workingOn: "This week’s sessions"
-        case BoardState.waiting: "Held up by someone else"
-        case BoardState.done: "Drop here to archive"
+        case BoardState.inProgress: "No sessions in progress"
+        case BoardState.needsReply: "No questions for you"
+        case BoardState.blocked: "Drop here what waits on something else"
+        case BoardState.later: "Nothing kept for later"
+        case BoardState.done: "Nothing finished this week"
         default: ""
         }
     }
@@ -795,9 +840,6 @@ private struct ProjectPanel: View {
     let order: [String]
     let frames: [String: CGRect]
     let columns: [String: BoardSnapshot.Column]
-    /// The page's width: the bar keeps its name and buttons in it when the
-    /// columns scroll sideways.
-    let visible: CGFloat
     let items: [String: [BoardSection.Item]]
     static let space = "board-projects", page = "board-page"
 
@@ -837,7 +879,7 @@ private struct ProjectPanel: View {
             GeometryReader { panel in
                 let aside = max(0, BoardLayout.inset - panel.frame(in: .named(Self.page)).minX)
                 let down = min(max(0, -panel.frame(in: .named(Self.space)).minY), max(0, panel.size.height - BoardLayout.projectBar))
-                ProjectBar(board: board, project: project, folded: folded, held: down > 0, visible: visible, aside: aside, order: order, frames: frames)
+                ProjectBar(board: board, project: project, folded: folded, held: down > 0, aside: aside, order: order, frames: frames).equatable()
                     .offset(y: down)
             }
         }
@@ -846,18 +888,23 @@ private struct ProjectPanel: View {
 }
 
 /// The project's bar. Anywhere on it folds the project.
-private struct ProjectBar: View {
+private struct ProjectBar: View, Equatable {
     @ObservedObject var board: BoardModel
     let project: ProjectKey?
     let folded: Bool
     /// Held at the top of the page while its cards scroll under it.
     let held: Bool
-    let visible: CGFloat
+    /// How far the columns are scrolled sideways: the name stays in sight.
     let aside: CGFloat
     let order: [String]
     let frames: [String: CGRect]
     @State private var hovering = false
     @Environment(\.overlayActive) private var overlayActive
+
+    /// The page asks at every step of a scroll or a slide.
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.project == b.project && a.folded == b.folded && a.held == b.held && a.aside == b.aside && a.order == b.order && a.frames == b.frames
+    }
 
     /// The bar's colour, opaque.
     private var fill: some View {
@@ -911,10 +958,8 @@ private struct ProjectBar: View {
                     .contextMenu { if let project { menu(project) } }
             }
         }
-        .padding(.leading, 12)
+        .padding(.leading, 12 + aside)
         .padding(.trailing, 8)
-        .frame(width: visible)
-        .offset(x: aside)
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: BoardLayout.projectBar)
         // Opaque: the project's cards scroll under it.
@@ -1134,7 +1179,7 @@ private struct BoardCardRow: View, Equatable {
         // forward: it keeps its own white, with a line round it and a lift.
         CardFace(card: card, grouped: grouped, lastMessage: lastMessage, branch: branch, lit: over || selected,
                  fill: selected ? CardFace.raised : over ? CardFace.raised.opacity(0.5) : .clear,
-                 line: selected ? Palette.cardEdgeSelected : over ? Palette.cardEdgeHover : Palette.hairline)
+                 line: selected ? Palette.cardEdgeSelected : over ? Palette.cardEdgeHover : Palette.cardEdge)
             .compositingGroup()
             .shadow(color: .black.opacity(selected ? 0.14 : 0), radius: 5, y: 2)
             .overlay {
@@ -1223,23 +1268,25 @@ struct CardFace: View {
                 .frame(width: Self.mark)
                 .padding(.top, 1)
                 Text(card.title)
-                    .font(.system(size: 14, weight: quiet ? .regular : .medium))
+                    .font(.system(size: 14, weight: quiet ? .medium : .semibold))
+                    .foregroundStyle(Palette.cardTitle)
                     .lineSpacing(2)
                     // A draft's title is the whole message.
                     .lineLimit(card.status == .notStarted ? 6 : 4)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                // As in the sidebar: only an open session has a dot.
-                if card.hasTab, !WorkingMark.moves(working: card.reportsWorking, reduceMotion: reduceMotion) {
+                // Only what is going on has a dot: with a hundred cards, one
+                // for "idle" on nearly all of them says nothing.
+                if card.hasTab, card.status != .idle, !WorkingMark.moves(working: card.reportsWorking, reduceMotion: reduceMotion) {
                     StatusDot(status: card.status).padding(.top, 5)
                 }
             }
             Group {
                 if let text = card.question ?? lastMessage {
                     Text(text.replacingOccurrences(of: "\n", with: " "))
-                        .font(.system(size: 13))
+                        .font(.system(size: 12.5))
                         .lineSpacing(2)
-                        .foregroundStyle(card.question == nil ? .secondary : .primary)
+                        .foregroundStyle(card.question == nil ? Palette.cardReply : Palette.cardTitle)
                         .lineLimit(card.question == nil ? 2 : 4)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 6)

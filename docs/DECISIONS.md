@@ -4970,17 +4970,29 @@ sessions and projects on, to open tabs from and go back to.
 - **Two facts, never mixed.** The column says what the person decided; the dot
   on the card says what the agent is doing. Agent activity does not move cards:
   a board that rearranges itself can't be learned. One exception: submitting work
-  to a session in Backlog takes it out, since Backlog is often collapsed and the
-  session would be lost in it.
-- **Done is `archived`, not a second flag.** A session is in Done because the
-  person archived it in the last week, from anywhere. A Done column with its own
-  state would disagree with the sidebar and History.
-- **A tab is closed before its session is archived.** Moving to Done waits for
-  the agent to end, then archives; a stuck agent leaves the card where it was,
-  and says so. Undo in that moment wins.
-- **Unplaced sessions follow last use**, a week either way, so the Board is full
-  on first open and one-off sessions leave by themselves. Reordering within a
-  column is not placing.
+  to a session in Needs Reply, Later or Done takes it out, or it would be lost there.
+- **Five columns: In Progress, Needs Reply, Blocked, Later, Done.** The first set
+  (Backlog, Working On, Waiting, Done) described a team's queue. The owner keeps
+  tabs open so that nothing is lost, hardly ever archives, and colours the few that
+  matter; most users keep the columns they are given, so they have to suit that. Many
+  of his tabs were quiet, and many of those ended on a question to him. So quiet tabs
+  leave In Progress by themselves, and those left with a question are apart from the rest. "Now" and
+  "Next" said less than In Progress and Later. Blocked is only ever a person's
+  choice: nothing Temple can read says a session waits on someone else.
+- **Unplaced sessions follow their tab and last use.** Open and used within three days
+  (Friday's work is there on Monday), or coloured: In Progress. Quiet: Needs Reply
+  if the last reply ends by asking (`BoardModel.asks`, a few phrases and a question
+  mark near the end), else Later. The answer is saved (`asking`), so
+  cards don't change columns while transcripts are read at launch. Reordering
+  within a column is not placing.
+- **Done is not the archive.** It was, first: the owner doesn't archive, because
+  there may be something to come back to, so Done would have stayed empty. Now a
+  closed tab is what done means, from the Board or the tab strip, and Done holds a
+  week of them (`done_at`). A session closed out of Later or Needs Reply stays
+  there: closing many quiet tabs should be safe. What a person archived in the last
+  week is in Done too, and moving it out unarchives it.
+- **A stuck agent is not done.** Moving to Done shows the card there while its agent
+  ends; if it won't, the card goes back and the page says so. Undo in that moment wins.
 - **Cards not started are the Board's own.** They are text, a project and an
   agent; no `session_state` row exists until the agent runs, so a plan is never
   mistaken for a session. The card is kept until the agent has taken its first
@@ -5028,15 +5040,29 @@ sessions and projects on, to open tabs from and go back to.
   than ten minutes late is not sent at all: an agent starting days later on an old
   message is a surprise. It is a draft again, its lost time saved (`missed_at`)
   until the owner has answered the bar that says so.
-- **A message is kept until its session's transcript exists.** A started agent is
+- **Only the transcript says a message arrived.** A started agent is
   not one that took its message: with a login that ran out it ends with nothing
-  written, and the card, already a session, took the only copy with it (GPT Sol's
-  review, 2026-12-28). It is kept as `sent` until the row has a transcript, and is a
-  draft again if the agent is gone without one. Never sent again by itself: that it
-  did not arrive can't be proven, only that nothing shows it did.
+  written, and the card, already a session, took the only copy with it. Nor is a
+  transcript file: Codex writes its header first (GPT Sol's two reviews,
+  2026-12-28). So the text is kept as `sent` until something said in the session is
+  read there. With the agent gone and nothing said, or the host's proof that there is
+  no transcript, it is a draft again. A transcript that can't be read now is asked
+  again; with none found and no proof, it is a draft and the page says it may not
+  have been sent. Never sent again by itself. A tab whose agent never started gives
+  up its copy, so that only the draft can send it.
 - **Undo puts back what the change changed, not the whole Board.** It was a snapshot,
-  so undoing a renamed column also removed a draft written since. Undo and redo of
-  Done check again, at that moment, what is open and working.
+  so undoing a renamed column also removed a draft written since. A card goes back part
+  by part too: undoing a move must not bring back old words, and a time comes back
+  only with the words it was set for. Undo and redo of Done check again, at that
+  moment, what is open and working, and an answer covers only the agents it named.
+- **What redraws, and when.** With a hundred sessions, `⌘B` stopped the window for up to
+  0.3 s: whether the sidebar shows was published by `AppModel`, which every row and
+  tab watches. It is its own object now (`SidebarColumn`), and the Board lays its
+  cards out once the width stands still. The slide is better, not yet smooth on the
+  Board; building only the cards in sight is the next step.
+- **A project is a folder on one machine**, as everywhere in Temple (`ProjectKey`). The same
+  repository on two Macs is two blocks: folders with one name are not always
+  one project, and a wrong match mixes unrelated work.
 - **A column is a surface, and its name is the top of it.** The names were small
   text over floating panels, then a tall row between hairlines; the owner could
   not see the first and found the second outside the board. An outside review

@@ -69,6 +69,8 @@ What the owner has asked for, across the app.
   outline is read before the title. No grey wash either: that dulls the words.
 - In dark, depth is dark: columns are darker than the page and cards lighter than the
   columns, as in light. Layers of grey a shade apart read as one flat grey.
+- In dark, no part of a page has the sidebar's gray: it looks like a hole in the page. What
+  is read (a card) is the lightest gray at rest; a bar that only names a group is quieter.
 - One thing is highlighted at a time. While a card is dragged that is the space it would
   land in; its column's name stays as it is.
 - The pointer makes a control stronger, never different: no words that come and go, and

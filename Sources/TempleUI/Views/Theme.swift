@@ -178,17 +178,25 @@ enum Palette {
     /// while keeping open rows clearly dominant.
     static let closedRowText = mono(light: 0, 0.54, dark: 1, 0.58)
 
-    /// The Board: columns sit below the page and cards lie on them, in both
-    /// appearances. Adding white for each layer in dark gave four mid grays
-    /// a shade apart, the emptiest of them (a project's bar) the brightest.
-    static let laneFill = mono(light: 0.0, 0.035, dark: 0.0, 0.42)
-    static let laneBar = mono(light: 0.0, 0.085, dark: 1.0, 0.055)
+    /// The Board: columns sit a little below the page and cards lie on them,
+    /// in both appearances. In dark, from the back: the sidebar, the columns,
+    /// the page, a project's bar, a card. A card is the clear step, since it
+    /// is what is read; the columns stay above the sidebar's gray, or they
+    /// look like holes in the page.
+    static let laneFill = mono(light: 0.0, 0.035, dark: 0.0, 0.20)
+    static let laneBar = mono(light: 0.0, 0.085, dark: 1.0, 0.03)
     static let laneCard = Color(light: .windowBackgroundColor,
-                                dark: NSColor(srgbRed: 0.125, green: 0.125, blue: 0.134, alpha: 1))
+                                dark: NSColor(srgbRed: 0.15, green: 0.15, blue: 0.157, alpha: 1))
+    /// A card's title leads and its reply waits: at one strength, with every
+    /// card on the page the same, nothing on it was read first.
+    static let cardTitle = mono(light: 0.0, 0.92, dark: 1.0, 0.96)
+    static let cardReply = mono(light: 0.0, 0.54, dark: 1.0, 0.50)
+    /// A card at rest: in dark its own gray sets it apart.
+    static let cardEdge = mono(light: 0.0, 0.11, dark: 1.0, 0.055)
     /// The edge of a card under the pointer, and of a selected one: a step
     /// or two past `hairline`, never a ring. The card's words come first.
-    static let cardEdgeHover = mono(light: 0.0, 0.17, dark: 1.0, 0.17)
-    static let cardEdgeSelected = mono(light: 0.0, 0.27, dark: 1.0, 0.24)
+    static let cardEdgeHover = mono(light: 0.0, 0.17, dark: 1.0, 0.12)
+    static let cardEdgeSelected = mono(light: 0.0, 0.27, dark: 1.0, 0.20)
 
     /// The window's own background, opaque: pages (History), popovers and
     /// the small bars that float over a terminal. The translucent material
@@ -283,6 +291,7 @@ extension View {
                 dark: NSColor(srgbRed: 0.10, green: 0.10, blue: 0.115, alpha: 0.72)
             )
             self
+                .background(Color(light: NSColor(white: 1, alpha: 0.84), dark: .clear), in: shape)
                 .glassEffect(.regular.tint(glassTint), in: shape)
                 .overlay(shape.strokeBorder(
                     Color(light: .clear,
@@ -291,7 +300,6 @@ extension View {
                 ))
                 .shadow(color: Color(light: NSColor(white: 0, alpha: 0.14),
                                      dark: NSColor(white: 0, alpha: 0.60)),
-                .background(Color(light: NSColor(white: 1, alpha: 0.84), dark: .clear), in: shape)
                         radius: 28, y: 12)
         } else {
             self

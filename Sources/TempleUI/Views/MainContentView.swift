@@ -22,7 +22,7 @@ struct MainContentView: View {
             .background(TitlebarTabStripInstaller())
             .overlay(alignment: model.openSessions.activeTab?.kind == .session ? .top : .bottom) { MissedMessages(board: model.board) }
             .modifier(PageFrame(tabs: !model.openSessions.visibleTabs.isEmpty,
-                                sidebar: !model.sidebarVisibility.isSidebarHidden))
+                                sidebar: model.sidebarColumn))
     }
 
     @ViewBuilder
@@ -745,7 +745,7 @@ private extension View {
 /// line drawn 1 pt up into the band.
 private struct PageFrame: ViewModifier {
     let tabs: Bool
-    let sidebar: Bool
+    @ObservedObject var sidebar: SidebarColumn
 
     static let gap: CGFloat = 8
     static let radius = Radius.card
@@ -754,7 +754,7 @@ private struct PageFrame: ViewModifier {
         GeometryReader { pane in
             // With no tabs the band is empty, and the panel takes its room;
             // not with the sidebar away, when the window's buttons are there.
-            let rise = tabs || !sidebar ? 1 : max(1, pane.safeAreaInsets.top - Self.gap)
+            let rise = tabs || sidebar.visibility.isSidebarHidden ? 1 : max(1, pane.safeAreaInsets.top - Self.gap)
             content
                 .background(alignment: .bottom) {
                     Palette.panelBackground.padding(.top, -rise)
@@ -771,7 +771,7 @@ private struct PageFrame: ViewModifier {
                     .allowsHitTesting(false)
                 }
                 // Less beside the sidebar, whose rows keep a margin already.
-                .padding(.leading, sidebar ? 4 : Self.gap)
+                .padding(.leading, !sidebar.visibility.isSidebarHidden ? 4 : Self.gap)
                 .padding([.trailing, .bottom], Self.gap)
         }
         .background(Palette.tabStripBackground, ignoresSafeAreaEdges: .all)

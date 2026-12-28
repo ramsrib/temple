@@ -772,11 +772,13 @@ public final class AppModel: ObservableObject {
     /// store, and dropped once the row has a title fact.
     @Published private(set) var titleHints: [SessionKey: String] = [:]
 
-    /// Restored from `UIStateStore` in `init` (property observers don't fire
-    /// there, so the restore doesn't write itself straight back). Every later
-    /// change persists — including the ones SwiftUI makes through the binding.
-    @Published public var sidebarVisibility: NavigationSplitViewVisibility {
-        didSet { uiState.setSidebarVisibility(sidebarVisibility) }
+    /// Whether the sidebar shows. Its own object, watched by the few views
+    /// that need it: as a `@Published` here, ⌘B had every row and tab in the
+    /// window built again, which stopped the slide it starts.
+    let sidebarColumn: SidebarColumn
+    public var sidebarVisibility: NavigationSplitViewVisibility {
+        get { sidebarColumn.visibility }
+        set { sidebarColumn.visibility = newValue }
     }
     /// The one definition of what ⌘B does. Both callers — the key handler and
     /// the View menu item — go through here: when this lived inline in two
@@ -1037,7 +1039,7 @@ public final class AppModel: ObservableObject {
         self.settings = settings
         self.overlay = overlay
         self.uiState = uiState
-        self.sidebarVisibility = uiState.sidebarVisibility ?? .all
+        self.sidebarColumn = SidebarColumn(uiState)
         self.sidebarOptions = uiState.sidebarOptions(customByDefault: !overlay.projectKeyOrder.isEmpty)
         self.engineSet = engineSet
         self.databaseDirectory = database.fileURL?.deletingLastPathComponent()

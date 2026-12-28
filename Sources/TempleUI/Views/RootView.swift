@@ -11,9 +11,7 @@ public struct RootView: View {
         // A window-level ZStack so the ⌘K palette centers over the WHOLE window
         // (Spotlight-style), not just the detail pane.
         ZStack {
-            TempleSplitView(columnVisibility: $model.sidebarVisibility) {
-                MainContentView()
-            }
+            SidebarSplit(column: model.sidebarColumn)
             .background(KeyCatcher())
             // AppKit spring-loads sidebar items: a drag hovering the collapsed
             // edge, or a force click on it, pops the sidebar open behind the
@@ -104,10 +102,10 @@ public struct RootView: View {
                     if model.board.snapshot.grouped { model.board.toggleGrouping() }
                 case "board-display": model.showBoard(); DispatchQueue.main.asyncAfter(deadline: .now() + 1) { model.board.displayPresented = true }
                 case "board-schedule", "board-schedule-time":
-                    model.showBoard(); model.board.compose(in: BoardState.workingOn, project: model.board.snapshot.projects.first)
+                    model.showBoard(); model.board.compose(in: BoardState.inProgress, project: model.board.snapshot.projects.first)
                     model.board.composer?.text = "Check the nightly run and fix what failed"
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1) { model.board.chooseSchedule(); if panel == "board-schedule-time" { model.board.composer?.picksTime = true } }
-                case "board-writing": model.showBoard(); model.board.compose(in: BoardState.backlog)
+                case "board-writing": model.showBoard(); model.board.compose(in: BoardState.later)
                 case "board-tooltip":
                     model.showBoard()
                     model.board.moveSelection(.right) { _, _ in nil }
@@ -267,7 +265,7 @@ public struct RootView: View {
         guard let tab = model.openSessions.pendingRemoteCloseTab else { return "" }
         // Just reattached, or never opened this run, and nothing has said
         // yet: "may still be working".
-        return model.openSessions.workingIsUncertain(tab) || model.openSessions.chipMayBeRunning(tab)
+        return model.openSessions.workingIsUncertain(tab) || model.openSessions.chipMayBeRunning(tab) || tab.cutOffWhileRunning
             ? RemoteCopy.mayStillBeWorking(tab.host.rawValue, agent: tab.agent)
             : RemoteCopy.stillWorking(tab.host.rawValue, agent: tab.agent)
     }
@@ -298,7 +296,7 @@ public struct RootView: View {
     private var projectSwitcherOverlay: some View {
         GeometryReader { geo in
             PaneRegion(layout: model.paneLayout,
-                       sidebarShown: !model.sidebarVisibility.isSidebarHidden) { sidebarWidth in
+                       sidebar: model.sidebarColumn) { sidebarWidth in
                 let room = PaneLayout.room(windowWidth: geo.size.width, sidebarWidth: sidebarWidth,
                                            minimumRoom: ProjectSwitcherHUD.minimumRoom,
                                            margin: ProjectSwitcherHUD.windowMargin)
@@ -330,7 +328,7 @@ public struct RootView: View {
     private var tabSwitcherOverlay: some View {
         GeometryReader { geo in
             PaneRegion(layout: model.paneLayout,
-                       sidebarShown: !model.sidebarVisibility.isSidebarHidden) { sidebarWidth in
+                       sidebar: model.sidebarColumn) { sidebarWidth in
                 ZStack(alignment: .top) {
                     OverlayBackdrop { model.cancelTabSwitcher() }
                         .ignoresSafeArea()
@@ -363,7 +361,7 @@ public struct RootView: View {
     private var shortcutsOverlay: some View {
         GeometryReader { geo in
             PaneRegion(layout: model.paneLayout,
-                       sidebarShown: !model.sidebarVisibility.isSidebarHidden) { sidebarWidth in
+                       sidebar: model.sidebarColumn) { sidebarWidth in
                 ZStack {
                     OverlayBackdrop { model.shortcutsPresented = false }
                         .ignoresSafeArea()
@@ -407,7 +405,7 @@ public struct RootView: View {
                                                       margin: Self.overlayMargin)
             let availableHeight = max(240, geo.size.height - topInset - Self.overlayMargin)
             PaneRegion(layout: model.paneLayout,
-                       sidebarShown: !model.sidebarVisibility.isSidebarHidden) { sidebarWidth in
+                       sidebar: model.sidebarColumn) { sidebarWidth in
                 ZStack(alignment: .top) {
                     OverlayBackdrop { model.commandPalettePresented = false }
                         .ignoresSafeArea()
@@ -438,7 +436,7 @@ public struct RootView: View {
                                                       margin: Self.overlayMargin)
             let availableHeight = max(240, geo.size.height - topInset - Self.overlayMargin)
             PaneRegion(layout: model.paneLayout,
-                       sidebarShown: !model.sidebarVisibility.isSidebarHidden) { sidebarWidth in
+                       sidebar: model.sidebarColumn) { sidebarWidth in
                 ZStack(alignment: .top) {
                     OverlayBackdrop { model.newSessionPickerPresented = false }
                         .ignoresSafeArea()
@@ -550,11 +548,21 @@ final class PaneLayout: ObservableObject {
 /// so only the overlay redraws as it changes.
 private struct PaneRegion<Content: View>: View {
     @ObservedObject var layout: PaneLayout
-    let sidebarShown: Bool
+    @ObservedObject var sidebar: SidebarColumn
     @ViewBuilder let content: (_ sidebarWidth: CGFloat) -> Content
 
     var body: some View {
-        content(sidebarShown ? layout.sidebarWidth : 0)
+        content(sidebar.visibility.isSidebarHidden ? 0 : layout.sidebarWidth)
+    }
+}
+
+/// The split view, and all of the window that hears of the sidebar's coming
+/// and going besides what asks for it.
+private struct SidebarSplit: View {
+    @ObservedObject var column: SidebarColumn
+
+    var body: some View {
+        TempleSplitView(columnVisibility: $column.visibility) { MainContentView() }
     }
 }
 

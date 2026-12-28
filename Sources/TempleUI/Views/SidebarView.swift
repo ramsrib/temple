@@ -122,12 +122,7 @@ struct SidebarView: View {
                 }
                 .help("Search sessions")
                 SidebarViewOptionsMenu()
-                Button {
-                    withAnimation { model.toggleSidebar() }
-                } label: {
-                    Image(systemName: "sidebar.leading")
-                }
-                .help(model.sidebarVisibility.isSidebarHidden ? "Show Sidebar" : "Hide Sidebar")
+                SidebarToggle(model: model, column: model.sidebarColumn)
             }
             // Toolbar-style hover pills on each button, without item padding:
             // ~36pt pitch against the ~44pt of separate items. The small
@@ -1851,3 +1846,18 @@ enum SessionReorderMath {
     }
 }
 
+
+/// The toggle, by itself: its tooltip is all in the rail that changes with it.
+private struct SidebarToggle: View {
+    let model: AppModel
+    @ObservedObject var column: SidebarColumn
+
+    var body: some View {
+        Button {
+            withAnimation { model.toggleSidebar() }
+        } label: {
+            Image(systemName: "sidebar.leading")
+        }
+        .help(column.visibility.isSidebarHidden ? "Show Sidebar" : "Hide Sidebar")
+    }
+}

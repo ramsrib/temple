@@ -1053,35 +1053,40 @@ and Settings, first in the strip whatever project is in front, so it is always
 in the same place to go back to; it comes back after a relaunch if it was open.
 Home is unchanged.
 
-- **Columns.** Backlog, Working On, Waiting and Done to start with.
+- **Columns.** In Progress, Needs Reply, Blocked, Later and Done to start with.
   **Add Column**, at the top right, makes your own. **Display** beside it shows and hides them; double-click a name
   to rename it, drag a heading to move it. With the pointer on a heading, the
   crossed-out eye hides the column and **…** turns its cards' last replies off,
-  closes its tabs, and deletes it (its cards go to Backlog). Backlog, Working On and Done can be renamed, not deleted. Columns
+  closes its tabs, and deletes it (its cards go to Later). In Progress, Later and Done can be renamed, not deleted. Columns
   are shared by all projects.
 - **Hidden columns** take no room on the page. **Display** lists every column with
   its count and a switch, and a dot if an agent in a hidden one needs you. Columns
   share the page's width down to 340 points each, then scroll sideways.
+- **Where a card starts.** A session with an open tab is In Progress. Unused for
+  three days, it moves to Needs Reply if its agent's last reply ends by asking you
+  something, or else to Later; one you gave a colour stays In Progress. Closing its
+  tab moves it to Done, except from Needs Reply, Blocked, Later or a column of your
+  own, where it stays. Nothing goes to Blocked by itself. A card you move stays
+  where you put it. Whether a reply asks something is a guess from its last lines.
 - **What is on it.** Every session with an open tab, every one you put in a
-  column, and every one used in the last week. A session you never placed goes
-  to Working On, or to Backlog once its open tab has gone unused for a week; with
-  no tab it leaves the Board then. Sessions on a host are there too, with the
-  host's name. Archived projects are not.
+  column, and every one closed or used in the last week. A project on a host is a
+  project of its own, with the host's name, as in the sidebar: the same folder on
+  two machines is two projects. Archived projects are not there.
 - **The column is yours; the mark and the dot are the agent's.** They are the
   sidebar's: the agent's mark moves while it works, and an open session's dot
   is green, gray, orange or red as in
   [Notifications & activity](#notifications--activity). An agent that asks
   something has its question on the card; otherwise the card has the first lines of its
   last reply, and below them the git branch, unless it is the main one. A closed session is dimmer and has no
-  dot. The time is when you last used it. What an agent does never moves a card, except that giving a Backlog session new work moves it to Working On.
+  dot. The time is when you last used it. What an agent does never moves a card, except that giving a session in Needs Reply, Later or Done new work moves it to In Progress.
 - **Opening.** Double-click, Return, or right-click ▸ Open. A click only
   selects. Space shows the selected card's last messages
   beside it, until you scroll, click or press it again; the pointer alone shows nothing. Coming back from a tab selects its card.
 - **Moving.** Drag a card, or several (⌘-click, ⇧-click), or right-click ▸
   Move To, which also reaches a hidden column.
-- **Done is the archive.** Moving a card to Done (`⌘⌫`) closes its tab and
-  archives the session; it asks first if the agent is working. Moving it out, or
-  opening it, unarchives. Done shows what you archived in the last week.
+- **Done.** Moving a card to Done (`⌘⌫`) closes its tab; it asks first if the agent
+  is working. It archives nothing. Opening it again takes it out. Done shows the
+  last week: what you moved there, closed or archived.
 - **Starting agents from here.** **+** after a column's last card opens a text box
   in its place, and the card stays there: what the agent should do, over one row of
   icons. The agents are at the left, one click to choose. The button at the right
@@ -1092,7 +1097,7 @@ Home is unchanged.
   typing goes on in the text. In the calendar the arrows move the day or the hour, and
   `⇥` goes between the two. Send runs the agent in the background while
   you stay on the Board, so several can be started one after another, and the next
-  box starts with what you did last (in Backlog, a draft). The project is named only
+  box starts with what you did last (in Later, a draft). The project is named only
   where the page doesn't show it. The corner button opens the same text in a large
   box over the dimmed page; `Esc` goes back to the small one. `Esc`
   in the small box, or opening another, keeps what was written as a draft and never
@@ -1100,10 +1105,11 @@ Home is unchanged.
   keeps it as a draft too, and says so. Drafts are saved as they are made,
   and quitting, or hiding the column, keeps what is still in the box as one. A
   scheduled message left with `Esc` keeps its time if you changed nothing;
-  changed, it is a draft, so that nothing half written goes out.
+  changed or emptied, it is a draft, so that nothing half written goes out.
 - **Drafts.** Double-click edits one: it has no session to open until it is sent.
   Right-click ▸ Send Now sends it. If its agent ends without taking the message (a
-  login that ran out, say), it is a draft again.
+  login that ran out, say), it is a draft again. Temple looks in the session's
+  transcript for it; if it can't tell, it says the message may not have been sent.
 - **Scheduled messages.** The clock beside the button is dim until Schedule is chosen; it
   then opens a month and the day's hours, and has the day and time beside it, with In 1
   hour, This evening and Tomorrow morning above. The card shows a clock and when.
@@ -1488,20 +1494,20 @@ temple sessions new [dir] [--cli NAME] [--host NAME] [--prompt TEXT | --prompt-f
 temple sessions open <id> [--force] [--host NAME] | close <id> [--force] [--host NAME]
 temple sessions send <id> [MESSAGE | --file PATH] | wait <id>... [--timeout SECONDS] | read <id> [--limit N] [--screen]
 temple history ls [--project DIR] [--cli NAME] | search <term> | get <id> [--host NAME]
+temple skill
 temple --version
 ```
 
-**For agents, too** ([ADR-061](./DECISIONS.md#adr-061--agents-drive-temple-sessions-new-with-a-prompt-send-wait-read)).
-Any agent, or a script, can start a session of any agent, give it work,
-wait for it, read what it said and reply, on this Mac or on a host, the
-temple skill
-same way for Claude Code, Codex and Antigravity:
-
-```
 **`temple skill`** (or `temple --skill`) prints how an agent should use this
 command, for the version installed: have an agent run it, or keep it as a skill
 with `temple skill > ~/.claude/skills/temple/SKILL.md`.
 
+**For agents, too** ([ADR-061](./DECISIONS.md#adr-061--agents-drive-temple-sessions-new-with-a-prompt-send-wait-read)).
+Any agent, or a script, can start a session of any agent, give it work,
+wait for it, read what it said and reply, on this Mac or on a host, the
+same way for Claude Code, Codex and Antigravity:
+
+```
 h=$(temple sessions new ~/repo --cli codex --prompt "Fix the failing test" --background --json | jq -r .handle)
 r=$(temple sessions wait "$h" --timeout 1800 --json)    # exit 3: still working at the timeout
 case $(jq -r .reason <<<"$r") in
