@@ -120,7 +120,7 @@ public final class BoardModel: ObservableObject {
     @Published var renaming: Renaming?
     @Published private(set) var notice: Notice?
     @Published var question: DoneQuestion?
-    @Published private(set) var lastMessages: [BoardCardID: Said] = [:]
+    @Published var lastMessages: [BoardCardID: Said] = [:]
 
     /// What a transcript's end says about a session.
     struct Said: Equatable {
@@ -205,6 +205,10 @@ public final class BoardModel: ObservableObject {
     /// Planned cards that became sessions this run (an undo doesn't bring
     /// them back as not started).
     private var startedCards: Set<String> = []
+    /// Sent messages whose agent was seen running, and since when it is not.
+    private var sentLive: Set<SessionKey> = []
+    private var sentGone: [SessionKey: ContinuousClock.Instant] = [:]
+    var sentGrace: Duration = .seconds(5)
     /// Tabs started from a card whose session id is not known yet: the
     /// column their card had.
     private var tabColumns: [UUID: String] = [:]
@@ -613,12 +617,21 @@ public final class BoardModel: ObservableObject {
 
     /// Send a card's text to a new agent, in the background: the person stays
     /// on the Board, where the card shows it.
-    func start(_ id: String) {
+    /// `due`: Temple sends it, at its time. Until it has gone it counts as
+    /// missed, so one that can't go is said like any other.
+    func start(_ id: String, due: Bool = false) {
         guard let card = state.planned.first(where: { $0.id == id }), !starting.values.contains(id) else { return }
         guard app.canStartSession(on: card.project.host) else {
             let host = card.project.host
             say("\(host.isLocal ? "This Mac" : "The host “\(host.rawValue)”") can’t start a session right now.")
             return
+        }
+        // Its time is over before its agent runs: a quit or a crash on the way
+        // must not leave one that has gone to go again.
+        adjust { state in
+            guard let at = state.planned.firstIndex(where: { $0.id == id }) else { return }
+            state.planned[at].missedAt = due ? state.planned[at].sendsAt : nil
+            state.planned[at].sendsAt = nil
         }
         let title = card.text
         let tab = app.openSessions.newSession(agent: card.agent, project: card.project, prompt: card.text, background: true)
@@ -634,8 +647,10 @@ public final class BoardModel: ObservableObject {
     /// session, and its card with it; one whose tab went first leaves the
     /// card as it was.
     private func settleStarts() {
+        settleSent()
         for (tabID, planned) in starting {
             guard let tab = app.openSessions.tabs.first(where: { $0.id == tabID }) else {
+                objectWillChange.send()   // `missed` may have one more
                 starting[tabID] = nil; tabColumns[tabID] = nil
                 continue
             }
@@ -644,6 +659,7 @@ public final class BoardModel: ObservableObject {
                 // says why, and the card is there to start again.
                 if tab.activity.isExited {
                     if app.openSessions.activeTab !== tab { say("An agent couldn’t start. Open its session to see why.") }
+                    objectWillChange.send()
                     starting[tabID] = nil; tabColumns[tabID] = nil
                 }
                 continue
@@ -675,6 +691,43 @@ public final class BoardModel: ObservableObject {
         }
     }
 
+    /// What became of the messages given to agents: in the transcript, it
+    /// arrived; its agent gone with nothing written, it is a draft again. The
+    /// file is read a moment after it is written, and at launch a while after,
+    /// so an agent that is not there is given that long.
+    private func settleSent() {
+        guard !state.sent.isEmpty, !app.openSessions.isQuitting else { return }
+        var next = state, back = false
+        for sent in state.sent {
+            let key = sent.key
+            if app.overlay.rows[key]?.transcriptPath != nil {
+                next.sent.removeAll { $0.key == key }
+            } else if mayStillTake(key) {
+                sentLive.insert(key); sentGone[key] = nil
+            } else if let gone = sentGone[key] {
+                guard ContinuousClock.now - gone >= (sentLive.contains(key) ? sentGrace : sentGrace * 6) else { continue }
+                next.sent.removeAll { $0.key == key }
+                next.planned.append(sent.message)
+                startedCards.remove(sent.message.id)
+                back = back || sent.message.missedAt == nil
+            } else {
+                sentGone[key] = .now
+                Task { [weak self, wait = sentLive.contains(key) ? sentGrace : sentGrace * 6] in
+                    try? await Task.sleep(for: wait + .milliseconds(20))
+                    self?.refresh()
+                }
+            }
+        }
+        save(next)
+        if back { say("Message not sent. It’s a draft again.") }
+    }
+
+    /// Its agent runs, or may on a host that is out of reach.
+    private func mayStillTake(_ key: SessionKey) -> Bool {
+        if let tab = app.openSessions.openTab(for: key), tab.hasLiveProcess || tab.remote?.mayBeRunning == true { return true }
+        return !key.host.isLocal && app.openSessions.remoteTabs.hasRun(sessionID: key.id, host: key.host)
+    }
+
     private func workStarted(_ key: SessionKey) {
         var next = state
         next.workStarted(key)
@@ -703,7 +756,14 @@ public final class BoardModel: ObservableObject {
         undoManager.registerUndo(withTarget: self) { [weak undoManager] board in
             MainActor.assumeIsolated {
                 board.notice = nil
+                // Its agent has been given work since: asked about again, as a
+                // move to Done is.
+                let working = undoing ? [] : change.finished.filter(board.isWorking)
+                guard working.isEmpty else {
+                    return board.ask(change.finished.map(BoardCardID.session), at: .top, working: working)
+                }
                 if undoing { board.revert(change) } else { board.reapply(change) }
+                board.armSchedule()   // a time may be back
                 board.register(change, name: name, undoManager: undoManager, undoing: !undoing)
                 board.refresh()
             }
@@ -717,15 +777,22 @@ public final class BoardModel: ObservableObject {
             if app.overlay.isArchived(key) { app.overlay.setArchived(false, session: key) }
             if change.pinned.contains(key), !app.overlay.isPinned(key) { app.overlay.togglePin(key) }
         }
-        for key in change.restored { app.overlay.setArchived(true, session: key) }
+        for key in change.restored {
+            // Opened since: never archived from under its tab or its agent.
+            if session(key).map({ app.archiveBlocker($0) == nil }) ?? true {
+                app.overlay.setArchived(true, session: key)
+            } else {
+                say("“\(title(key))” is open, so it wasn’t archived.")
+            }
+        }
         for session in change.closedTabs { app.openSessions.addInertTab(for: session) }
-        save(change.before.restored(over: state, started: startedCards))
+        save(change.before.restored(over: state, from: change.after, started: startedCards))
     }
 
     private func reapply(_ change: Change) {
         for key in change.restored { app.overlay.setArchived(false, session: key) }
-        for session in change.closedTabs where !change.finished.contains(session.id) { closeTab(session.id) }
-        save(change.after.restored(over: state, started: startedCards))
+        for session in change.closedTabs where !change.finished.contains(session.id) && !isWorking(session.id) { closeTab(session.id) }
+        save(change.after.restored(over: state, from: change.before, started: startedCards))
         change.finished.forEach(finish)
     }
 
@@ -747,12 +814,7 @@ public final class BoardModel: ObservableObject {
             }
             let arriving = moving.filter { !shown.contains($0) }.compactMap(\.session)
             let working = arriving.filter(isWorking)
-            if !confirmed, !working.isEmpty {
-                question = DoneQuestion(cards: moving, slot: slot, working: working.map(title),
-                                        uncertain: working.contains { key in
-                                            app.openSessions.openTab(for: key).map { $0.activity != .running } ?? true })
-                return
-            }
+            if !confirmed, !working.isEmpty { return ask(moving, at: slot, working: working) }
         }
         // A tab with no session id yet can change column, for this run.
         for case .tab(let id) in moving { tabColumns[id] = column }
@@ -777,6 +839,12 @@ public final class BoardModel: ObservableObject {
         }
     }
 
+    private func ask(_ cards: [BoardCardID], at slot: BoardState.Slot, working: [SessionKey]) {
+        question = DoneQuestion(cards: cards, slot: slot, working: working.map(title),
+                                uncertain: working.contains { key in
+                                    app.openSessions.openTab(for: key).map { $0.activity != .running } ?? true })
+    }
+
     func answerDone(_ question: DoneQuestion, undoManager: UndoManager?) {
         self.question = nil
         move(question.cards, to: BoardState.done, at: question.slot, undoManager: undoManager, confirmed: true)
@@ -786,6 +854,8 @@ public final class BoardModel: ObservableObject {
         guard let tab = app.openSessions.openTab(for: key) else {
             return !key.host.isLocal && app.openSessions.remoteTabs.hasRun(sessionID: key.id, host: key.host)
         }
+        // Cut off from its host, it works on there and nothing here says so.
+        if !tab.hasLiveProcess, tab.remote?.mayBeRunning == true { return true }
         if app.openSessions.isAtRestNow(tab) { app.openSessions.settleNow(tab) }
         return (tab.hasLiveProcess && tab.activity == .running) || app.openSessions.chipMayBeRunning(tab)
     }
@@ -918,7 +988,7 @@ public final class BoardModel: ObservableObject {
     }
 
     func toggleCollapsed(_ id: String) {
-        if composer?.column == id { composer = nil }
+        if composer?.column == id { keepUnfinished() }
         if let column = snapshot.columns.first(where: { $0.id == id }) { selection.subtract(column.cards.map(\.id)) }
         adjust { state in
             if let at = state.columns.firstIndex(where: { $0.id == id }) { state.columns[at].collapsed.toggle() }
@@ -1077,17 +1147,21 @@ public final class BoardModel: ObservableObject {
 
     /// The box closes without its button (Esc, or another box opening): what
     /// is in it is kept as a draft, never thrown away. Whatever was chosen in
-    /// the menu, nothing is sent or scheduled by this; a draft that already
-    /// had a time keeps it.
+    /// the menu, nothing is sent or scheduled by this. A message with a time
+    /// keeps it only as it was: changed, it may be half written, and must not
+    /// go out by itself.
     /// True when there was something to keep.
     @discardableResult
     private func keepUnfinished() -> Bool {
         guard let composer else { return false }
         // A draft belongs to a project; one is better than losing the text.
         if composer.project == nil { self.composer?.project = projectChoices.first }
-        let had = composer.editing.flatMap { id in state.planned.first { $0.id == id }?.sendsAt }
-        commitComposer(had.map(Outcome.schedule) ?? .draft, undoManager: nil)
+        let text = composer.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let was = composer.editing.flatMap { id in state.planned.first { $0.id == id } }
+        let same = was.map { $0.text == text && $0.project == composer.project && $0.agent == composer.agent } ?? false
+        commitComposer(same ? was?.sendsAt.map(Outcome.schedule) ?? .draft : .draft, undoManager: nil)
         self.composer = nil
+        if !same, !text.isEmpty, was?.sendsAt != nil { say("Not scheduled any more. It’s a draft now.") }
         return !composer.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -1199,10 +1273,7 @@ public final class BoardModel: ObservableObject {
             guard let date = card.sendsAt, date <= now, app.canStartSession(on: card.project.host) else { continue }
             // Being rewritten: sent when that is done.
             if composer?.editing == card.id { continue }
-            adjust { state in
-                if let at = state.planned.firstIndex(where: { $0.id == card.id }) { state.planned[at].sendsAt = nil }
-            }
-            start(card.id)
+            start(card.id, due: true)
         }
         armSchedule()
     }
@@ -1228,10 +1299,14 @@ public final class BoardModel: ObservableObject {
     }
 
     /// Not sent, and the person has not said they know.
-    var missed: [BoardState.Planned] { state.planned.filter { $0.missedAt != nil } }
+    var missed: [BoardState.Planned] {
+        let starting = Set(starting.values)
+        return state.planned.filter { $0.missedAt != nil && !starting.contains($0.id) }
+    }
 
     func dismissMissed() {
-        adjust { state in for at in state.planned.indices { state.planned[at].missedAt = nil } }
+        let known = Set(missed.map(\.id))
+        adjust { state in for at in state.planned.indices where known.contains(state.planned[at].id) { state.planned[at].missedAt = nil } }
     }
 
     /// The Board with them selected, wherever they are on it.

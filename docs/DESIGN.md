@@ -20,7 +20,10 @@ What the owner has asked for, across the app.
   projects, 8 pt between cards). A line or a small heading alone is not enough.
 - A group's name is the top of its block, not a row above it.
 - A division shown in a header goes on through the content under it, at the same
-  place: one surface for the whole header, a thin line between its parts.
+  place, as a thin line between its parts.
+- Names that belong to every block below (the Board's columns, grouped by project) stand
+  on the page itself, with no surface. A surface is for one block; in the blocks' own
+  colour such a header looks like a piece of the first one, cut off.
 - A block is round at every corner in every state, also folded and scrolled.
 - Start with things grouped by project. A view of everything together is what you
   switch to.
@@ -66,6 +69,8 @@ What the owner has asked for, across the app.
   outline is read before the title. No grey wash either: that dulls the words.
 - In dark, depth is dark: columns are darker than the page and cards lighter than the
   columns, as in light. Layers of grey a shade apart read as one flat grey.
+- One thing is highlighted at a time. While a card is dragged that is the space it would
+  land in; its column's name stays as it is.
 - The pointer makes a control stronger, never different: no words that come and go, and
   only when it is on the control itself.
 - A button says what happens (Draft, Send), not what the app makes (Add Card).

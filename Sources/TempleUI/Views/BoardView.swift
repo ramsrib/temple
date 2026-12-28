@@ -119,7 +119,7 @@ struct BoardView: View {
                     ForEach(order, id: \.self) { id in
                         Group {
                             if let column = columns[id] {
-                                ColumnHeading(board: board, column: column, isTarget: drag.target?.column == id, alone: true)
+                                ColumnHeading(board: board, column: column, alone: true)
                                     // One bar holds all the names, so the one
                                     // in hand needs a surface to be lifted on.
                                     .background(drag.column?.id == id ? Palette.floatingSurface : .clear,
@@ -133,8 +133,9 @@ struct BoardView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                // No surface of its own: in the columns' colour it was a piece
+                // of them that the first project's lighter bar cut off.
                 .background { ColumnLines(order: order, frames: frames) }
-                .background(ColumnSurface())
                 ScrollView(.vertical) {
                     VStack(spacing: BoardLayout.projectGap) {
                         ForEach(shownProjects, id: \.self) { project in
@@ -589,7 +590,7 @@ private struct BoardColumnView: View {
 
     private var full: some View {
         VStack(spacing: 0) {
-            ColumnHeading(board: board, column: column, isTarget: isTarget).frame(height: BoardLayout.heading)
+            ColumnHeading(board: board, column: column).frame(height: BoardLayout.heading)
             ScrollView(.vertical) {
                 VStack(spacing: 8) {
                     let writing = board.composer.map { $0.column == column.id && $0.editing == nil } ?? false
@@ -657,7 +658,6 @@ private struct ColumnHeading: View {
     @ObservedObject var board: BoardModel
     let column: BoardSnapshot.Column
     /// A card in hand would land in this column.
-    let isTarget: Bool
     /// In the bar over the projects' blocks. A card is then written inside a
     /// project, so there is no + here.
     var alone = false
@@ -666,12 +666,6 @@ private struct ColumnHeading: View {
     @State private var hovering = false
 
     private var lit: Bool { hovering && !overlayActive }
-
-    private var shape: UnevenRoundedRectangle {
-        let bottom = alone ? Radius.control : 0, top = alone ? Radius.control : Radius.card
-        return UnevenRoundedRectangle(topLeadingRadius: top, bottomLeadingRadius: bottom, bottomTrailingRadius: bottom,
-                                      topTrailingRadius: top, style: .continuous)
-    }
 
     var body: some View {
         Group {
@@ -715,7 +709,6 @@ private struct ColumnHeading: View {
             }
         }
         .frame(maxHeight: .infinity)
-        .background(shape.fill(isTarget ? Palette.selectionFill : .clear).padding(alone ? 4 : 0))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
     }
@@ -1839,13 +1832,13 @@ private struct LargeComposer: View {
 
 // MARK: - In hand
 
-private struct GhostCard: View {
+struct GhostCard: View {
     @ObservedObject var ghost: BoardGhost
     let cards: BoardDrag.Cards
     let grouped: Bool
 
     var body: some View {
-        CardFace(card: cards.lead, grouped: grouped, fill: Palette.floatingSurface)
+        CardFace(card: cards.lead, grouped: grouped, lastMessage: cards.lastMessage, branch: cards.branch, lit: true, fill: Palette.floatingSurface)
             .overlay(alignment: .topTrailing) {
                 if cards.ids.count > 1 {
                     Text("\(cards.ids.count)")

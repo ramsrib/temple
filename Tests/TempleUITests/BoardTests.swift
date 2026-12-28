@@ -80,7 +80,7 @@ final class BoardStateTests: XCTestCase {
         var current = before
         current.columns[0].collapsed = true
         current.groupsByProject = true
-        let back = before.restored(over: current, started: ["p"])
+        let back = before.restored(over: current, from: BoardState(), started: ["p"])
         XCTAssertTrue(back.columns[0].collapsed)
         XCTAssertTrue(back.groupsByProject)
         XCTAssertTrue(back.planned.isEmpty)
@@ -94,6 +94,7 @@ final class BoardStateTests: XCTestCase {
         state.planned = [.init(id: "p", text: "x", project: .init(host: .local, path: "/p"), agent: .codex,
                                column: BoardState.backlog, createdAt: now, sendsAt: now)]
         state.planned[0].missedAt = now
+        state.sent = [.init(key: b, message: state.planned[0])]
         state.foldedProjects = [.init(host: .local, path: "/p")]
         let text = try state.encoded()
         var keys: Set<String> = []
@@ -104,7 +105,7 @@ final class BoardStateTests: XCTestCase {
         walk(try JSONSerialization.jsonObject(with: Data(text.utf8)))
         XCTAssertEqual(keys, ["columns", "placements", "planned", "sends_new_messages", "groups_by_project", "folded_projects", "id", "name", "collapsed",
                               "shows_last_messages", "order", "session_id", "host", "planned_id", "column", "text", "directory",
-                              "agent", "created_at", "sends_at", "missed_at"])
+                              "agent", "created_at", "sends_at", "missed_at", "sent", "message"])
         XCTAssertTrue(text.contains("\"created_at\":\"2027-01-15T08:00:00Z\""), "an ISO-8601 time with its offset")
         var expected = state
         expected.columns[0].order.removeLast()   // a tab is of this run only
@@ -480,6 +481,162 @@ final class BoardModelTests: XCTestCase {
         XCTAssertEqual(board.snapshot.card(.planned(board.state.planned[0].id))?.brief, "Draft")
     }
 
+    /// An agent that ends without taking its message (a login that ran out)
+    /// must not take the only copy with it.
+    func testAMessageItsAgentNeverTookIsADraftAgain() async throws {
+        await open([("a", 1)])
+        board.sentGrace = .milliseconds(50)
+        func send(_ text: String) -> SessionTab? {
+            board.compose(for: Fixture.key("/p"))
+            board.composer?.text = text
+            board.commitComposer(.send, undoManager: nil)
+            return app.openSessions.tabs.last { $0.kind == .session }
+        }
+        let lost = try XCTUnwrap(send("Lost one"))
+        await settle("given to its agent") { board.refresh(); return board.state.sent.count == 1 && board.state.planned.isEmpty }
+        XCTAssertEqual(makeApp().board.state.sent.first?.message.text, "Lost one", "and kept over a crash")
+        (lost.surface as? FakeTerminalSurface)?.simulateExit(status: 1)
+        await settle("a draft again") { board.state.planned.map(\.text) == ["Lost one"] }
+        XCTAssertTrue(board.state.sent.isEmpty)
+        XCTAssertNil(board.state.planned[0].sendsAt)
+
+        board.deleteCards(board.state.planned.map(\.id), undoManager: nil)
+        let taken = try XCTUnwrap(send("Taken one")), id = try XCTUnwrap(taken.sessionKey).id
+        await settle { board.refresh(); return board.state.sent.count == 1 }
+        _ = try db.join(sessionID: id, via: .created, agent: .claude, locator: TranscriptLocator(host: .local, path: "/t/\(id).jsonl"))
+        await settle("its transcript has it") { board.refresh(); return board.state.sent.isEmpty }
+        (taken.surface as? FakeTerminalSurface)?.simulateExit(status: 1)
+        try await Task.sleep(for: .milliseconds(150))
+        board.refresh()
+        XCTAssertTrue(board.state.planned.isEmpty)
+    }
+
+    /// A quit or crash right after a send leaves nothing on disk to send again.
+    func testAMessageSentEarlyLosesItsTimeBeforeItsAgentRuns() async throws {
+        await open([("a", 1)])
+        board.compose(for: Fixture.key("/p"))
+        board.composer?.text = "Later"
+        board.commitComposer(.schedule(app.now().addingTimeInterval(3600)), undoManager: nil)
+        board.start(try XCTUnwrap(board.state.planned.first?.id))
+        let saved = makeApp().board.state
+        XCTAssertTrue((saved.planned + saved.sent.map(\.message)).allSatisfy { $0.sendsAt == nil })
+        XCTAssertTrue(board.missed.isEmpty)
+    }
+
+    /// Esc on a scheduled message: as it was, it keeps its time; changed, it
+    /// may be half written and must not go by itself.
+    func testEscOnAScheduledMessageKeepsItsTimeOnlyUnchanged() async throws {
+        await open([("a", 1)])
+        board.compose(for: Fixture.key("/p"))
+        board.composer?.text = "Later"
+        board.commitComposer(.schedule(app.now().addingTimeInterval(3600)), undoManager: nil)
+        let id = try XCTUnwrap(board.state.planned.first?.id)
+        board.edit(id)
+        board.stopWriting()
+        XCTAssertNotNil(board.state.planned.first?.sendsAt)
+        board.edit(id)
+        board.composer?.text = "Later, and also"
+        board.stopWriting()
+        XCTAssertEqual(board.state.planned.map(\.text), ["Later, and also"])
+        XCTAssertNil(board.state.planned.first?.sendsAt)
+    }
+
+    func testUndoPutsBackOnlyWhatItChanged() async throws {
+        await open([("a", 1)])
+        board.addColumn()
+        undoable { board.finishRenaming("Review", undoManager: undo) }
+        board.compose(for: Fixture.key("/p"))
+        board.composer?.text = "Written since"
+        board.stopWriting()
+        undo.undo()
+        XCTAssertFalse(board.state.columns.contains { $0.name == "Review" })
+        XCTAssertEqual(board.state.planned.map(\.text), ["Written since"])
+        undo.redo()
+        XCTAssertTrue(board.state.columns.contains { $0.name == "Review" })
+        XCTAssertEqual(board.state.planned.map(\.text), ["Written since"])
+    }
+
+    /// The timer stops with the last schedule: an undo that brings one back
+    /// starts it again.
+    func testAScheduleBroughtBackByUndoStillGoes() async throws {
+        await open([("a", 1)])
+        board.compose(for: Fixture.key("/p"))
+        board.composer?.text = "Later"
+        board.commitComposer(.schedule(app.now().addingTimeInterval(0.4)), undoManager: nil)
+        let id = try XCTUnwrap(board.state.planned.first?.id)
+        undoable { board.removeSchedule(id, undoManager: undo) }
+        undo.undo()
+        await settle("sent by the timer") { app.openSessions.tabs.contains { $0.kind == .session } }
+    }
+
+    func testUndoNeverArchivesASessionOpenedSince() async throws {
+        await open([("a", 1)])
+        board.move([card("a")], to: BoardState.done, undoManager: nil)
+        await settle { app.overlay.isArchived(key("a")) }
+        undoable { board.move([card("a")], to: BoardState.waiting, undoManager: undo) }
+        await settle { !app.overlay.isArchived(key("a")) }
+        board.open(card("a"))
+        fake("a")?.simulateSubmitInput()
+        undo.undo()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(app.overlay.isArchived(key("a")))
+        XCTAssertNotNil(app.openSessions.openTab(for: key("a")))
+    }
+
+    func testRedoAsksBeforeItStopsNewWork() async throws {
+        await open([("a", 1)])
+        board.open(card("a"))
+        fake("a")?.simulateProgramStatus(.init(state: .idle))
+        app.showBoard()
+        undoable { board.move([card("a")], to: BoardState.done, undoManager: undo, confirmed: true) }
+        await settle { app.overlay.isArchived(key("a")) }
+        undo.undo()
+        await settle { !app.overlay.isArchived(key("a")) && app.openSessions.openTab(for: key("a")) != nil }
+        board.open(card("a"))
+        fake("a")?.simulateSubmitInput()
+        undo.redo()
+        XCTAssertEqual(board.question?.cards, [card("a")])
+        XCTAssertEqual(app.openSessions.openTab(for: key("a"))?.hasLiveProcess, true)
+        XCTAssertFalse(app.overlay.isArchived(key("a")))
+    }
+
+    /// Cut off from its host, an agent may be working there: closing several
+    /// tabs at once leaves it out.
+    func testATabCutOffFromItsHostIsNotClosedWithOthers() async throws {
+        await open([("a", 1), ("b", 1)])
+        for id in ["a", "b"] { app.openSessions.addInertTab(for: try XCTUnwrap(app.sessions.first { $0.sessionID == id })) }
+        var away = RemoteTabState(phase: .disconnected)
+        away.handle = "h"
+        app.openSessions.openTab(for: key("a"))?.remote = away
+        XCTAssertEqual(board.closableTabs([card("a"), card("b")]), [key("b")])
+    }
+
+    func testHidingAColumnKeepsTheMessageBeingWritten() async throws {
+        await open([("a", 1)])
+        board.compose(in: BoardState.waiting)
+        board.composer?.text = "Half a thought"
+        board.toggleCollapsed(BoardState.waiting)
+        XCTAssertNil(board.composer)
+        XCTAssertEqual(board.state.planned.map(\.text), ["Half a thought"])
+    }
+
+    /// Sent at its time and its agent never ran: said like any missed one.
+    func testAScheduledMessageThatCouldNotGoIsSaid() async throws {
+        await open([("a", 1)])
+        board.compose(for: Fixture.key("/p"))
+        board.composer?.text = "Later"
+        board.commitComposer(.schedule(app.now().addingTimeInterval(-1)), undoManager: nil)
+        board.sentGrace = .milliseconds(50)
+        board.sendDue()
+        XCTAssertTrue(board.missed.isEmpty, "not while it is on its way")
+        let tab = try XCTUnwrap(app.openSessions.tabs.last { $0.kind == .session })
+        await settle { board.refresh(); return board.state.sent.count == 1 }
+        (tab.surface as? FakeTerminalSurface)?.simulateExit(status: 1)
+        await settle("said") { board.missed.map(\.text) == ["Later"] }
+        board.sendDue()
+        XCTAssertNil(board.state.planned.first?.sendsAt, "and not sent again by itself")
+    }
+
     func testAMessageBackToADraftIsNotSent() async throws {
         await open([("a", 1)])
         board.compose(for: Fixture.key("/p"))
@@ -591,10 +748,17 @@ final class BoardModelTests: XCTestCase {
         for _ in 0..<2 {
             board.compose(in: BoardState.workingOn, project: Fixture.key("/p"))
             var heights: [CGFloat] = []
-            for outcome in [BoardModel.Outcome.draft, .send, .schedule(Date().addingTimeInterval(60)), .schedule(far)] {
+            for outcome in [BoardModel.Outcome.draft, .send, .schedule(Date().addingTimeInterval(60)), .schedule(far), .draft] {
                 board.composer?.outcome = outcome
-                try await Task.sleep(for: .milliseconds(200))
-                heights.append(try XCTUnwrap(board.geometry.frame(.composer)).height)
+                // Until it has stood still: a box just opened is still being laid out.
+                var last: CGFloat?, still = 0
+                for _ in 0..<60 where still < 5 {
+                    try await Task.sleep(for: .milliseconds(40))
+                    let now = board.geometry.frame(.composer)?.height
+                    still = now != nil && now == last ? still + 1 : 0
+                    last = now
+                }
+                heights.append(try XCTUnwrap(last))
             }
             XCTAssertEqual(Set(heights).count, 1, "\(heights)")
             board.composer = nil
@@ -992,6 +1156,9 @@ final class BoardModelTests: XCTestCase {
         let undo = try XCTUnwrap(window.undoManager)
         host.layoutSubtreeIfNeeded()
         await settle("cards are placed") { board.geometry.frame(.card(card("b"))) != nil }
+        let bare = board.geometry.frame(.card(card("b")))!.height
+        board.lastMessages[card("b")] = .init(you: "Do it", reply: "It runs one worker per partition now, and finishes in 48 minutes instead of six hours, with the same rows.", branch: "parallel")
+        await settle("it says more") { (board.geometry.frame(.card(card("b")))?.height ?? 0) > bare + 20 }
         func send(_ type: NSEvent.EventType, _ point: CGPoint) {
             // The page's coordinates count from its top left corner.
             let inWindow = board.geometry.root!.convert(point, to: nil)
@@ -1020,6 +1187,10 @@ final class BoardModelTests: XCTestCase {
         send(.leftMouseDragged, CGPoint(x: from.x + 20, y: from.y))
         followDrag(send, to)
         XCTAssertEqual(board.drag.target, .init(column: BoardState.waiting, before: nil))
+        let hand = try XCTUnwrap(board.drag.cards)
+        XCTAssertEqual(hand.size.height, start.height)
+        XCTAssertEqual(NSHostingView(rootView: GhostCard(ghost: board.drag.ghost, cards: hand, grouped: true)).fittingSize.height,
+                       start.height, accuracy: 1, "in hand it is the size it was, and the size of the space for it")
         if let directory = ProcessInfo.processInfo.environment["BOARD_TEST_SHOTS"] {
             try? await Task.sleep(for: .milliseconds(300))
             let image = host.bitmapImageRepForCachingDisplay(in: host.bounds)!

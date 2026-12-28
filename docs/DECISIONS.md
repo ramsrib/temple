@@ -4998,8 +4998,9 @@ sessions and projects on, to open tabs from and go back to.
 - **Grouped by project is how it opens.** The owner thinks in projects; every
   project's cards together (**Combined**) is what he switches to. Each project is a
   block of its own with space around it: bars across whole columns still read as
-  one table. The columns' names stay above the blocks in one bar. A thin line
-  between columns runs through that bar and, at the same place, through every
+  one table. The columns' names stay above the blocks, on the page itself: on a
+  surface in the columns' colour they looked like a piece of the first project,
+  cut off by its bar. A thin line between columns runs through them and, at the same place, through every
   project (`ColumnLines`): with cuts in the names alone, an empty stretch of a
   project belonged to no column.
 - **One way to make a session: say what it should do.** The page's header had a New
@@ -5027,6 +5028,15 @@ sessions and projects on, to open tabs from and go back to.
   than ten minutes late is not sent at all: an agent starting days later on an old
   message is a surprise. It is a draft again, its lost time saved (`missed_at`)
   until the owner has answered the bar that says so.
+- **A message is kept until its session's transcript exists.** A started agent is
+  not one that took its message: with a login that ran out it ends with nothing
+  written, and the card, already a session, took the only copy with it (GPT Sol's
+  review, 2026-12-28). It is kept as `sent` until the row has a transcript, and is a
+  draft again if the agent is gone without one. Never sent again by itself: that it
+  did not arrive can't be proven, only that nothing shows it did.
+- **Undo puts back what the change changed, not the whole Board.** It was a snapshot,
+  so undoing a renamed column also removed a draft written since. Undo and redo of
+  Done check again, at that moment, what is open and working.
 - **A column is a surface, and its name is the top of it.** The names were small
   text over floating panels, then a tall row between hairlines; the owner could
   not see the first and found the second outside the board. An outside review

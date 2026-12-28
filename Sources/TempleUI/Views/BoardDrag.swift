@@ -271,6 +271,10 @@ final class BoardDrag: ObservableObject {
         var ids: [BoardCardID]
         /// The card under the pointer.
         var lead: BoardCard
+        /// What it says under its title, as in its column: without these it
+        /// is shorter in hand than the space it leaves and lands in.
+        var lastMessage: String?
+        var branch: String?
         var size: CGSize
     }
 
@@ -312,7 +316,8 @@ final class BoardDrag: ObservableObject {
         ghost.landing = false
         ghost.origin = frame.origin
         self.undoManager = undoManager
-        cards = Cards(ids: board.targets(of: id), lead: lead, size: frame.size)
+        let said = board.lastMessages[id], shows = board.snapshot.column(of: id)?.showsLastMessages ?? false
+        cards = Cards(ids: board.targets(of: id), lead: lead, lastMessage: shows ? said?.reply : nil, branch: said?.branch, size: frame.size)
         follow()
         moved(geometry.point(event))
     }

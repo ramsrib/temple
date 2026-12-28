@@ -1098,9 +1098,12 @@ Home is unchanged.
   in the small box, or opening another, keeps what was written as a draft and never
   sends it; × discards it, with Undo. Showing only another project
   keeps it as a draft too, and says so. Drafts are saved as they are made,
-  and quitting keeps what is still in the box as one.
+  and quitting, or hiding the column, keeps what is still in the box as one. A
+  scheduled message left with `Esc` keeps its time if you changed nothing;
+  changed, it is a draft, so that nothing half written goes out.
 - **Drafts.** Double-click edits one: it has no session to open until it is sent.
-  Right-click ▸ Send Now sends it.
+  Right-click ▸ Send Now sends it. If its agent ends without taking the message (a
+  login that ran out, say), it is a draft again.
 - **Scheduled messages.** The clock beside the button is dim until Schedule is chosen; it
   then opens a month and the day's hours, and has the day and time beside it, with In 1
   hour, This evening and Tomorrow morning above. The card shows a clock and when.
@@ -1123,7 +1126,9 @@ Home is unchanged.
   the pointer is over the Board. A card stays in its project when
   dragged.
 - **⌘Z** undoes a move, a new or deleted card, a closed tab and every column
-  change. A tab it brings back is not running.
+  change, and nothing else you did since. A tab it brings back is not running. It
+  never archives a session you have opened since, and a redo that would stop new
+  work asks first.
 
 `make demo-board` opens it with made-up sessions and stand-in agents.
 

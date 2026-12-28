@@ -113,6 +113,32 @@ struct BoardState: Codable, Equatable {
         }
     }
 
+    /// A message given to an agent, kept until the session's transcript shows
+    /// it arrived: an agent that starts and ends without taking it (a login
+    /// that ran out) must not be the end of the only copy.
+    struct Sent: Codable, Equatable {
+        var key: SessionKey
+        var message: Planned
+
+        enum CodingKeys: String, CodingKey { case sessionID = "session_id", host, message }
+
+        init(key: SessionKey, message: Planned) { self.key = key; self.message = message }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            key = SessionKey(id: try values.decode(String.self, forKey: .sessionID),
+                             host: HostID(rawValue: try values.decode(String.self, forKey: .host)))
+            message = try values.decode(Planned.self, forKey: .message)
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var values = encoder.container(keyedBy: CodingKeys.self)
+            try values.encode(key.id, forKey: .sessionID)
+            try values.encode(key.host.rawValue, forKey: .host)
+            try values.encode(message, forKey: .message)
+        }
+    }
+
     /// A project as saved.
     private struct SavedProject: Codable {
         var host: String
@@ -124,6 +150,7 @@ struct BoardState: Codable, Equatable {
     /// last use (`column(of:)`).
     var placements: [SessionKey: String] = [:]
     var planned: [Planned] = []
+    var sent: [Sent] = []
     /// What the button under a new message does: the one of the two the
     /// person chose last.
     var sendsNewMessages = false
@@ -168,7 +195,7 @@ struct BoardState: Codable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case columns, placements, planned
+        case columns, placements, planned, sent
         case sendsNewMessages = "sends_new_messages"
         case groupsByProject = "groups_by_project", foldedProjects = "folded_projects"
     }
@@ -184,6 +211,7 @@ struct BoardState: Codable, Equatable {
             if case .session(let key)? = saved.id, let column = saved.column { placements[key] = column }
         }
         planned = try values.decodeIfPresent([Planned].self, forKey: .planned) ?? []
+        sent = try values.decodeIfPresent([Sent].self, forKey: .sent) ?? []
         sendsNewMessages = try values.decodeIfPresent(Bool.self, forKey: .sendsNewMessages) ?? false
         groupsByProject = try values.decodeIfPresent(Bool.self, forKey: .groupsByProject) ?? true
         foldedProjects = Set((try values.decodeIfPresent([SavedProject].self, forKey: .foldedProjects) ?? [])
@@ -195,6 +223,7 @@ struct BoardState: Codable, Equatable {
         try values.encode(columns, forKey: .columns)
         try values.encode(placements.sorted { $0.key < $1.key }.map { SavedCard($0.key, column: $0.value) }, forKey: .placements)
         try values.encode(planned, forKey: .planned)
+        try values.encode(sent, forKey: .sent)
         try values.encode(sendsNewMessages, forKey: .sendsNewMessages)
         try values.encode(groupsByProject, forKey: .groupsByProject)
         try values.encode(foldedProjects.map { SavedProject(host: $0.host.rawValue, directory: $0.path) }
@@ -304,6 +333,7 @@ struct BoardState: Codable, Equatable {
     mutating func started(planned id: String, as key: SessionKey) {
         guard let card = planned.first(where: { $0.id == id }) else { return }
         planned.removeAll { $0.id == id }
+        sent.append(Sent(key: key, message: card))
         let stays = card.column != Self.backlog && card.column != Self.done
             && columns.contains { $0.id == card.column }
         if stays { placements[key] = card.column }
@@ -342,18 +372,38 @@ struct BoardState: Codable, Equatable {
         }
     }
 
-    /// This arrangement put back by an undo or a redo: how the page is being
-    /// looked at (collapsed columns and projects) stays as it is now, and a
-    /// card started since does not come back as not started.
-    func restored(over current: BoardState, started: Set<String>) -> BoardState {
-        var next = self
+    /// This arrangement put back by an undo or a redo. `other` is the one on
+    /// the change's far side: only what differs between the two is put back,
+    /// so a draft kept by Esc, a message sent or a card moved by new work
+    /// since stays as it is now. How the page is looked at (hidden columns,
+    /// collapsed projects) stays too, and a card started since does not come
+    /// back as not started.
+    func restored(over current: BoardState, from other: BoardState, started: Set<String>) -> BoardState {
+        var next = current
+        if columns.map(\.id) != other.columns.map(\.id) { next.columns = columns }
         for index in next.columns.indices {
-            guard let live = current.columns.first(where: { $0.id == next.columns[index].id }) else { continue }
-            next.columns[index].collapsed = live.collapsed
-            next.columns[index].showsLastMessages = live.showsLastMessages
+            let id = next.columns[index].id
+            func column(_ state: BoardState) -> Column? { state.columns.first { $0.id == id } }
+            guard let live = column(current) else { continue }
+            next.columns[index] = live
+            if let mine = column(self), let far = column(other) {
+                if mine.name != far.name { next.columns[index].name = mine.name }
+                if mine.order != far.order { next.columns[index].order = mine.order }
+            }
         }
-        next.groupsByProject = current.groupsByProject
-        next.foldedProjects = current.foldedProjects
+        for key in Set(placements.keys).union(other.placements.keys) where placements[key] != other.placements[key] {
+            next.placements[key] = placements[key]
+        }
+        for id in Set((planned + other.planned).map(\.id)) {
+            func card(_ state: BoardState) -> Planned? { state.planned.first { $0.id == id } }
+            let mine = card(self)
+            guard mine != card(other) else { continue }
+            if let at = next.planned.firstIndex(where: { $0.id == id }) {
+                if let mine { next.planned[at] = mine } else { next.planned.remove(at: at) }
+            } else if let mine, card(other) == nil {
+                next.planned.append(mine)
+            }
+        }
         next.deletePlanned(started)
         return next
     }
