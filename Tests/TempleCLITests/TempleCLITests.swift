@@ -76,6 +76,43 @@ final class ArgumentParserTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testSkillPrintsASkillFile() async {
+        XCTAssertEqual(parse("skill"), .skill)
+        XCTAssertEqual(parse("--skill"), .skill)
+        XCTAssertEqual(parse("skill --help"), .help(nil))
+        for line in ["skill extra", "skill --json", "--skill sessions"] {
+            guard case .usageError = parse(line) else { return XCTFail("\"\(line)\" should be a usage error") }
+        }
+        var out: [String] = []
+        let exit = await TempleCLI.main(["temple", "skill"], console: .init(out: { out.append($0) }, err: { _ in XCTFail() }))
+        XCTAssertEqual(exit, .ok)
+        XCTAssertTrue(out.joined().hasPrefix("---\nname: temple\ndescription: "), "saved as SKILL.md, it loads")
+    }
+
+    /// The instructions are what an agent runs: each command in them is one
+    /// this version takes, and the verbs an agent needs are all there.
+    func testTheSkillsCommandsAreRealOnes() throws {
+        let command = try NSRegularExpression(pattern: #"temple ((?:sessions|projects|history) (?:"[^"]*"|[^\s"`;)#]+)(?: (?:"[^"]*"|[^\s"`;)#]+))*)"#)
+        let text = Skill.text as NSString
+        var verbs: Set<String> = []
+        for match in command.matches(in: Skill.text, range: NSRange(location: 0, length: text.length)) {
+            let line = text.substring(with: match.range(at: 1))
+            let words = try NSRegularExpression(pattern: #""([^"]*)"|\S+"#).matches(in: line, range: NSRange(location: 0, length: (line as NSString).length))
+                .map { (line as NSString).substring(with: $0.range).trimmingCharacters(in: ["\""]) }
+            switch ArgumentParser.parse(words) {
+            case .run(let invocation): verbs.insert("\(invocation.noun.rawValue) \(invocation.verb.rawValue)")
+            case .help: break
+            default: XCTFail("the skill says `temple \(line)`, which is not a command")
+            }
+        }
+        XCTAssertEqual(verbs, ["sessions new", "sessions wait", "sessions read", "sessions close", "sessions ls", "sessions open",
+                               "projects ls", "history search"])
+        for flag in ["--prompt-file", "--file", "--name", "--host", "--force"] {
+            XCTAssertTrue(ArgumentParser.helpText(.sessions).contains(flag) && Skill.text.contains(flag), flag)
+        }
+    }
+
     func testVersionTextReadsTheEnclosingApp() throws {
         let app = URL(fileURLWithPath: "/private/tmp/temple-cli-version-\(UUID().uuidString)/Temple.app")
         let contents = app.appendingPathComponent("Contents")

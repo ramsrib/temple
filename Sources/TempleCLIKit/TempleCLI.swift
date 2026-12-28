@@ -56,6 +56,9 @@ public enum TempleCLI {
         case .version:
             console.out(versionText(app: AppLauncher.enclosingApp()))
             return .ok
+        case .skill:
+            console.out(Skill.text)
+            return .ok
         case .usageError(let message, let noun):
             console.err("temple: \(message)")
             console.err("Run `temple \(noun.map { "\($0.rawValue) " } ?? "")--help` for usage.")

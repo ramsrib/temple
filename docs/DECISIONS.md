@@ -5105,3 +5105,23 @@ it. The thin scroller is deleted. `DesignRulesTests` fails on a scroll view that
 doesn't hide its bar, and the rule is in `docs/DESIGN.md` with the owner's others.
 
 **Accepted.** In a long page of History nothing shows how far down you are.
+
+---
+
+## ADR-074 — `temple skill`: the command line explains itself to agents
+
+**Date:** 2026-12-28 · **Status:** Accepted
+
+**Context.** Agents drive Temple from the command line (ADR-061), and need more than
+`--help`: how to wait for an answer, what to do when an agent asks something. The
+owner kept that in a skill file of his own, which nobody else had and which could
+fall behind the version installed.
+
+**Decision.** `temple skill`, also `temple --skill`, prints a complete skill file, header
+included, so its output can be read as it is or saved as `SKILL.md`. The text is in
+the source beside the command (`Skill.swift`), and `TempleCLITests` parses every
+command in it, so a verb or flag that changes fails there. It needs neither the app
+nor a network.
+
+**Rejected.** `temple skill install`, which writes into an agent's folder: each agent has
+its own place and people keep theirs in repositories. A shell redirect does it.

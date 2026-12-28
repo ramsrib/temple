@@ -1494,9 +1494,14 @@ temple --version
 **For agents, too** ([ADR-061](./DECISIONS.md#adr-061--agents-drive-temple-sessions-new-with-a-prompt-send-wait-read)).
 Any agent, or a script, can start a session of any agent, give it work,
 wait for it, read what it said and reply, on this Mac or on a host, the
+temple skill
 same way for Claude Code, Codex and Antigravity:
 
 ```
+**`temple skill`** (or `temple --skill`) prints how an agent should use this
+command, for the version installed: have an agent run it, or keep it as a skill
+with `temple skill > ~/.claude/skills/temple/SKILL.md`.
+
 h=$(temple sessions new ~/repo --cli codex --prompt "Fix the failing test" --background --json | jq -r .handle)
 r=$(temple sessions wait "$h" --timeout 1800 --json)    # exit 3: still working at the timeout
 case $(jq -r .reason <<<"$r") in

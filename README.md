@@ -116,7 +116,8 @@ The cask puts it on your PATH. From the DMG, link it yourself:
 ln -s /Applications/Temple.app/Contents/Helpers/temple /usr/local/bin/temple
 ```
 
-`temple --help` lists the rest.
+`temple --help` lists the rest. `temple skill` prints instructions for an AI
+agent, so one session can start and follow others.
 
 ## Privacy and how it works locally
 
