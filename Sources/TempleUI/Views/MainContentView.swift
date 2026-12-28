@@ -1,7 +1,7 @@
 import SwiftUI
 import TempleCore
 
-/// The right pane: the active tab's terminal (or Settings, or History), or the launcher when
+/// The right pane: the active tab's terminal (or Settings, History or the Board), or the launcher when
 /// nothing is open (UX §Main content). The per-project tab strip lives in the
 /// native title-bar band as a titlebar ACCESSORY, not a toolbar item — an item
 /// wider than the band overflows all-or-nothing into the `»` menu. The installer
@@ -20,6 +20,7 @@ struct MainContentView: View {
             // The band itself never moved (TitleBandHeightTests).
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
             .background(TitlebarTabStripInstaller())
+            .overlay(alignment: model.openSessions.activeTab?.kind == .session ? .top : .bottom) { MissedMessages(board: model.board) }
             .modifier(PageFrame(tabs: !model.openSessions.visibleTabs.isEmpty,
                                 sidebar: !model.sidebarVisibility.isSidebarHidden))
     }
@@ -32,6 +33,8 @@ struct MainContentView: View {
                 SettingsView(settings: model.settings)
             case .history:
                 HistoryTabView(history: model.history)
+            case .board:
+                BoardView(board: model.board)
             case .session:
                 terminal(for: active)
             }

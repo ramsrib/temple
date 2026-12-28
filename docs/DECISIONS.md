@@ -4956,6 +4956,107 @@ agent or refuses a free one. A tab whose Claude moved still names the first
 session. After its agent ends, the conversation is opened by its new id (File ▸
 Open Session by ID).
 
+## ADR-071 — The Board: the column is the person's, the dot is the agent's
+
+**Date:** 2026-12-28 · **Status:** Accepted; a page of its own for now, not Home
+
+**Context.** With forty-odd tabs, the sidebar says which sessions exist and the
+strip which are open, but nothing says which ones you are on, which wait for
+someone else and which you put off. The owner asked for a board to organise
+sessions and projects on, to open tabs from and go back to.
+
+**Decision.**
+
+- **Two facts, never mixed.** The column says what the person decided; the dot
+  on the card says what the agent is doing. Agent activity does not move cards:
+  a board that rearranges itself can't be learned. One exception: submitting work
+  to a session in Backlog takes it out, since Backlog is often collapsed and the
+  session would be lost in it.
+- **Done is `archived`, not a second flag.** A session is in Done because the
+  person archived it in the last week, from anywhere. A Done column with its own
+  state would disagree with the sidebar and History.
+- **A tab is closed before its session is archived.** Moving to Done waits for
+  the agent to end, then archives; a stuck agent leaves the card where it was,
+  and says so. Undo in that moment wins.
+- **Unplaced sessions follow last use**, a week either way, so the Board is full
+  on first open and one-off sessions leave by themselves. Reordering within a
+  column is not placing.
+- **Cards not started are the Board's own.** They are text, a project and an
+  agent; no `session_state` row exists until the agent runs, so a plan is never
+  mistaken for a session. The card is kept until the agent has taken its first
+  message, so a launch that fails loses nothing.
+- **Stored as one `ui_state` value** (`board`, snake_case JSON). No migration, so
+  an older Temple on the same file is unaffected and the page can be dropped.
+  A value that can't be read is kept under `board_unreadable`, never overwritten:
+  it holds text the person wrote.
+- **Columns are shared by projects**, with a filter and a grouped layout. Grouped,
+  a project is one section across every column, under a bar that folds all of it.
+  Headings inside each column came first, since most of the owner's tabs are in
+  one project and its section is tall. The owner rejected them: a project had to be
+  folded once per column, and a heading looked like less than the column's. The
+  bar stays at the top while its cards scroll, which answers the tall section.
+- **Grouped by project is how it opens.** The owner thinks in projects; every
+  project's cards together (**Combined**) is what he switches to. Each project is a
+  block of its own with space around it: bars across whole columns still read as
+  one table. The columns' names stay above the blocks in one bar. A thin line
+  between columns runs through that bar and, at the same place, through every
+  project (`ColumnLines`): with cuts in the names alone, an empty stretch of a
+  project belonged to no column.
+- **One way to make a session: say what it should do.** The page's header had a New
+  Session button and a project's bar a +, which opened an empty session in a tab,
+  beside a column's +, which wrote a card. The owner found two ways in one place
+  confusing and the empty session useless, and liked typing the work and running it
+  there. So only a column's + is left, always in sight, and **Start** runs the agent
+  in the background: several can be started without opening a terminal. An empty
+  session is still the tab strip's + and `⌘T`.
+- **The filter is a row of projects, not a menu.** Which projects there are, which
+  are shown and which one needs you are read without opening anything. The layout
+  is a two-part switch at the right, apart from the filter: one says what is
+  shown, the other how.
+- **A hidden column leaves the grid.** It was a narrow strip in its place, folded
+  with a down-pointing chevron. Grouped, the strip cut an empty lane through
+  every project, and the chevron said the wrong direction. Then all of them were
+  tabs in a strip at the edge, with Add Column: it held a place all the time for
+  what is seldom used, and a tab that opened its column on a click surprised the
+  owner. Now they are only in Display, with a switch each, and **Add Column** is in
+  the top bar, always in sight. One state, `collapsed`.
+- **A scheduled message is sent at most once.** Its time (`sends_at`) comes off, and
+  is saved, before its agent starts, so an agent that can't run leaves a draft, not a
+  loop. The app looks once a minute while anything is scheduled instead of setting a
+  timer for the hour, which is late after a sleep or a clock change. One more
+  than ten minutes late is not sent at all: an agent starting days later on an old
+  message is a surprise. It is a draft again, its lost time saved (`missed_at`)
+  until the owner has answered the bar that says so.
+- **A column is a surface, and its name is the top of it.** The names were small
+  text over floating panels, then a tall row between hairlines; the owner could
+  not see the first and found the second outside the board. An outside review
+  (GPT Astra, 2026-12-28) said why: the row had the toolbar's background and a line
+  under it, so the page read as a table with cards in its cells, and a bigger row
+  made that worse. The name is in the sidebar's heading
+  capitals, with a smaller, quieter count, since at one size and case it looked like
+  a card's title. Both are centred, the same room kept at both ends
+  so that buttons shown on hover never move them.
+- **Columns scroll by themselves; grouped, the page scrolls as one.** The owner
+  asked for both. Scrolled apart, a project's cards would leave its bar, and a
+  scrolling box per project and column would be twenty of them. So the layouts
+  differ, and choosing one project gives its columns their own scrolling.
+- **It looks like the rest of Temple.** Neutral `Palette` surfaces; a card is the
+  sidebar's row with more room (the agent's mark, the title, the activity dot).
+  An earlier round gave each project a hue, with tinted sections, status rings
+  and an orange card for a question. The owner rejected all of it: no other page
+  of the app looks like that. Colour stays with agents and the marks a person
+  gives sessions.
+- **A click selects; opening takes a double-click, Return or the menu.** The
+  prototype's click opened a popover with buttons, and the owner rejected it.
+  The preview is a tooltip with nothing to press, on Space alone: on hover it came
+  up unasked while he scrolled, over cards it was not about.
+
+**Rejected.** Replacing Home (the owner wants to live with it first). A board per
+project (a second place to look for what needs you). Moving cards from agent
+status (see above).
+
+---
+
 ## ADR-072 — The page is a rounded panel on the window's own surface
 
 **Date:** 2026-12-28 · **Status:** Proposed; in the demo, not released

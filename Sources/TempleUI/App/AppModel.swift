@@ -880,6 +880,8 @@ public final class AppModel: ObservableObject {
     }
 
     /// The History tab is on screen: ⌘F, ⌘R, ⌘A, arrows and Esc are its.
+    public var boardActive: Bool { openSessions.activeTab?.kind == .board }
+
     public var historyActive: Bool {
         openSessions.activeTab?.kind == .history
     }
@@ -915,6 +917,8 @@ public final class AppModel: ObservableObject {
     public let toolchain: ToolchainModel
     /// The History tab: every session on disk, read on demand (ADR-027).
     public let history: HistoryModel
+    /// The Board page (ADR-071).
+    public private(set) lazy var board = BoardModel(app: self)
 
     // Seams (Track C)
     /// Where the database lives; nil for an in-memory one. Startup
@@ -1087,6 +1091,7 @@ public final class AppModel: ObservableObject {
             .store(in: &cancellables)
         wire()
         wireHistory(database: database)
+        wireBoard()
         knownRemoteHostNames = Set(self.remoteHosts.records.map(\.name))
         self.remoteHosts.onChange = { [weak self] in
             self?.noteRemovedRemoteHosts()
@@ -1435,6 +1440,40 @@ public final class AppModel: ObservableObject {
             .store(in: &cancellables)
     }
 
+    /// The Board hears of the page coming and going as it happens, so its
+    /// first frame is its cards, and which tab it was opened from.
+    private func wireBoard() {
+        _ = board   // it hears of new work whether or not its page is open
+        openSessions.$activeTabID
+            .sink { [weak self] id in
+                guard let self else { return }
+                let next = id.flatMap { id in self.openSessions.tabs.first { $0.id == id } }
+                let current = self.openSessions.activeTab   // the one being left
+                if next?.kind == .board {
+                    if !self.board.shown { self.board.returned(from: current) }
+                } else if self.board.shown {
+                    self.board.shownChanged(false)
+                }
+            }
+            .store(in: &cancellables)
+        // Saved as the tabs are: what is there at quit is what comes back.
+        openSessions.$tabs.map { _ in () }.merge(with: openSessions.$activeTabID.map { _ in () })
+            .receive(on: RunLoop.main)
+            .sink { [weak self] in
+                guard let self, !self.openSessions.isQuitting, self.boardTabRestored else { return }
+                let value = self.openSessions.boardTab.map { $0.id == self.openSessions.activeTabID ? "active" : "open" }
+                if self.uiState.string(UIStateStore.Key.boardTab) != value { self.uiState.write(value, UIStateStore.Key.boardTab) }
+            }
+            .store(in: &cancellables)
+    }
+    private var boardTabRestored = false
+
+    /// ⌘⇧B, View ▸ Board. Like ⌘Y it only ever goes there.
+    public func showBoard() {
+        putFloatingPanelsAway()
+        openSessions.openBoard()
+    }
+
     private func publishOpenTabs() {
         var open: [SessionKey: ActivityState] = [:]
         for tab in openSessions.tabs where tab.kind == .session {
@@ -1597,11 +1636,17 @@ public final class AppModel: ObservableObject {
         beginSidebarRanking()
         applyAppearance()
         openSessions.restore()
+        if let saved = uiState.string(UIStateStore.Key.boardTab) { openSessions.restoreBoard(active: saved == "active") }
+        boardTabRestored = true
         retireIndexCacheOnce()
         contactHostsWithSessionsLeftRunning()
         // Pending Codex sessions on hosts come back as chips from their runs;
         // a claim whose core join never happened is joined (phase 1b).
         openSessions.remoteTabs.restorePending(hosts: remoteHostIDs)
+        // The Board's scheduled messages go out whatever page is in front,
+        // and one that missed its time is said at once.
+        board.returnMissed()
+        board.armSchedule(after: 5)
         engineSet.start { [weak self] snapshot in
             // Every snapshot lands here; republishing an unchanged flag
             // re-renders everything that observes the model.
@@ -1833,6 +1878,7 @@ public final class AppModel: ObservableObject {
         // The last title an agent gave itself may still be coalescing.
         overlay.flushPendingTitles()
         overlay.flushPendingTouches()
+        board.prepareForQuit()
         // Freeze the open-tab set BEFORE the agents start dying, so their exits
         // can't be mistaken for "the agent finished" and close the tabs we are
         // meant to reopen next launch.
@@ -2159,6 +2205,10 @@ public final class AppModel: ObservableObject {
     /// items in a project's context menu act on. Reordering while a search
     /// hides half the rail must not persist an order derived from that
     /// half-list.
+    /// Every project in the order the sidebar has it now (its sort, and held
+    /// while the pointer is over it), with those Open Only leaves out.
+    var sidebarProjectOrder: [ProjectKey] { sidebarProjects(matching: "", includeClosed: true).map(\.key) }
+
     public var orderedVisibleProjectKeys: [ProjectKey] { sidebarProjects(matching: "").map(\.key) }
 
     /// The project header being dragged, from grab to drop. Drop targets read

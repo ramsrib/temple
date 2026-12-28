@@ -3,7 +3,7 @@ APP := dist/$(APP_NAME).app
 DEST := /Applications/$(APP_NAME).app
 BUNDLE_ID := com.sriramb.temple
 
-.PHONY: build test run demo demo-clean readme-images ghostty app open install stage release release-notes version clean
+.PHONY: build test run demo demo-clean demo-board demo-board-clean readme-images ghostty app open install stage release release-notes version clean
 
 # The SDK the SwiftPM targets build and link against, resolved once and shared
 # with Scripts/check-sdk-linkage.sh: Package.swift hands SDKROOT to the link
@@ -43,6 +43,19 @@ demo: build ## Run against a fake session store (screenshots, demos — no real 
 
 readme-images: ## Retake assets/screenshot.png and redraw assets/social-card.png (demo data, dark, under GitHub's 1 MB limit)
 	@./Scripts/readme-images.sh
+
+DEMO_BOARD := /private/tmp/temple-demo-board
+DEMO_BOARD_ENV := TEMPLE_CLAUDE_ROOT=$(DEMO_BOARD)/claude-store TEMPLE_CODEX_ROOT=$(DEMO_BOARD)/codex-store \
+	TEMPLE_ANTIGRAVITY_ROOT=$(DEMO_BOARD)/antigravity-store TEMPLE_STATE_DIR=$(DEMO_BOARD)/state \
+	TEMPLE_DEFAULTS_SUITE=com.sriramb.temple.demo.board.settings
+
+demo-board: build ## The Board with made-up sessions and stand-in agents; keeps its state until demo-board-clean
+	@if [ ! -d $(DEMO_BOARD)/claude-store ]; then ./Scripts/demo-board.py seed && $(DEMO_BOARD_ENV) .build/debug/templectl --import-all \
+	  && ./Scripts/demo-board.py arrange && touch $(DEMO_BOARD)/new; fi
+	@if [ -f $(DEMO_BOARD)/new ]; then rm $(DEMO_BOARD)/new; ./Scripts/demo-board.py wake & fi; $(DEMO_BOARD_ENV) .build/debug/temple-app
+
+demo-board-clean: ## Remove the Board's demo
+	@rm -rf $(DEMO_BOARD); defaults delete com.sriramb.temple.demo.board.settings 2>/dev/null || true
 
 demo-clean: ## Remove the demo store, demo state, and the sessions it started in the agents' real stores
 	@./Scripts/demo-clean.py

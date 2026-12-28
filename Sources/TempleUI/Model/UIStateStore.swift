@@ -23,6 +23,9 @@ public final class UIStateStore {
         public static let projectRecency = "projectRecency"
         /// Also `DBTabPersistence`'s: the tabs in the order you visited them.
         public static let tabVisitTrail = "tabVisitTrail"
+        /// The Board's tab at quit: "active", "open", or absent. (What is on
+        /// it is `BoardModel.key`.)
+        static let boardTab = "board_tab"
     }
 
     private let db: TempleDB

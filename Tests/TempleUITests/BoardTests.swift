@@ -1,0 +1,1083 @@
+import AppKit
+import SwiftUI
+import XCTest
+@testable import TempleCore
+@testable import TempleUI
+import TempleTerminalAPI
+
+/// The Board's rules (ADR-071), with no app behind them.
+final class BoardStateTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private let a = SessionKey(id: "a", host: .local), b = SessionKey(id: "b", host: .local)
+    private func ago(_ days: Double) -> Date { now.addingTimeInterval(-days * 86400) }
+
+    func testWhereASessionNobodyPlacedGoes() {
+        let state = BoardState()
+        XCTAssertEqual(state.column(of: a, .init(lastUsed: ago(1)), now: now), BoardState.workingOn)
+        XCTAssertEqual(state.column(of: a, .init(lastUsed: ago(9), hasTab: true), now: now), BoardState.backlog)
+        XCTAssertNil(state.column(of: a, .init(lastUsed: ago(9)), now: now), "closed and unused for a week: not on the Board")
+    }
+
+    func testAPlacedSessionStaysWhereItWasPut() {
+        var state = BoardState()
+        state.placements[a] = BoardState.waiting
+        XCTAssertEqual(state.column(of: a, .init(lastUsed: ago(40)), now: now), BoardState.waiting)
+        state.placements[a] = "gone"
+        XCTAssertEqual(state.column(of: a, .init(lastUsed: ago(1)), now: now), BoardState.workingOn, "its column was deleted")
+        XCTAssertEqual(state.column(of: SessionKey(id: "a", host: HostID(rawValue: "box")), .init(lastUsed: ago(1)), now: now),
+                       BoardState.workingOn, "the same id on another machine is another session")
+    }
+
+    func testDoneIsTheArchive() {
+        var state = BoardState()
+        state.placements[a] = BoardState.waiting
+        XCTAssertEqual(state.column(of: a, .init(archived: true, archivedAt: ago(1), lastUsed: ago(1)), now: now), BoardState.done)
+        XCTAssertNil(state.column(of: a, .init(archived: true, archivedAt: ago(8), lastUsed: ago(8)), now: now))
+        XCTAssertNil(state.column(of: a, .init(archived: true, lastUsed: ago(1)), now: now), "Temple archived it, not the person")
+    }
+
+    func testAnArrangedColumnKeepsItsOrderWithNewcomersOnTop() {
+        let ids = (0..<4).map { BoardCardID.planned("\($0)") }
+        let cards = ids.enumerated().map { (id: $1, date: ago(Double($0))) }
+        XCTAssertEqual(BoardState.arranged(cards, order: []), ids, "newest first until it is arranged")
+        XCTAssertEqual(BoardState.arranged(cards, order: [ids[3], ids[1]]), [ids[0], ids[2], ids[3], ids[1]])
+    }
+
+    func testReorderingIsNotPlacing() {
+        var state = BoardState()
+        state.place([.session(b)], in: BoardState.workingOn, at: .before(.session(a)), shown: [.session(a), .session(b)])
+        XCTAssertEqual(state.columns[1].order, [.session(b), .session(a)])
+        XCTAssertTrue(state.placements.isEmpty, "it still leaves when it goes unused")
+        state.place([.session(b)], in: BoardState.waiting, at: .top, shown: [])
+        XCTAssertEqual(state.placements, [b: BoardState.waiting])
+        XCTAssertEqual(state.columns[1].order, [.session(a)], "and leaves the order it was in")
+    }
+
+    func testNewWorkTakesACardOutOfBacklogOnly() {
+        var state = BoardState()
+        state.placements = [a: BoardState.backlog, b: BoardState.waiting]
+        state.workStarted(a); state.workStarted(b)
+        XCTAssertEqual(state.placements, [b: BoardState.waiting])
+    }
+
+    func testDeletingAColumnKeepsItsCards() {
+        var state = BoardState()
+        let id = state.addColumn(named: "Review")
+        XCTAssertEqual(state.columns.map(\.name), ["Backlog", "Working On", "Waiting", "Review", "Done"])
+        state.placements[a] = id
+        state.planned = [.init(id: "p", text: "Later", project: .init(host: .local, path: "/p"), agent: .claude, column: id, createdAt: now)]
+        state.deleteColumn(id)
+        XCTAssertEqual(state.placements[a], BoardState.backlog)
+        XCTAssertEqual(state.planned[0].column, BoardState.backlog)
+        state.deleteColumn(BoardState.done)
+        XCTAssertEqual(state.columns.count, 4, "Done cannot be deleted")
+    }
+
+    func testUndoDoesNotReopenColumnsOrBringBackAStartedCard() {
+        var before = BoardState()
+        before.planned = [.init(id: "p", text: "x", project: .init(host: .local, path: "/p"), agent: .claude,
+                                column: BoardState.backlog, createdAt: now)]
+        var current = before
+        current.columns[0].collapsed = true
+        current.groupsByProject = true
+        let back = before.restored(over: current, started: ["p"])
+        XCTAssertTrue(back.columns[0].collapsed)
+        XCTAssertTrue(back.groupsByProject)
+        XCTAssertTrue(back.planned.isEmpty)
+    }
+
+    func testTheSavedFormHasExactlyTheseKeysAndReadsBack() throws {
+        var state = BoardState()
+        state.placements[SessionKey(id: "a", host: HostID(rawValue: "box"))] = BoardState.waiting
+        state.columns[0].order = [.planned("p"), .session(a), .tab(UUID())]
+        state.columns[0].collapsed = true
+        state.planned = [.init(id: "p", text: "x", project: .init(host: .local, path: "/p"), agent: .codex,
+                               column: BoardState.backlog, createdAt: now, sendsAt: now)]
+        state.planned[0].missedAt = now
+        state.foldedProjects = [.init(host: .local, path: "/p")]
+        let text = try state.encoded()
+        var keys: Set<String> = []
+        func walk(_ value: Any) {
+            if let object = value as? [String: Any] { keys.formUnion(object.keys); object.values.forEach(walk) }
+            (value as? [Any])?.forEach(walk)
+        }
+        walk(try JSONSerialization.jsonObject(with: Data(text.utf8)))
+        XCTAssertEqual(keys, ["columns", "placements", "planned", "sends_new_messages", "groups_by_project", "folded_projects", "id", "name", "collapsed",
+                              "shows_last_messages", "order", "session_id", "host", "planned_id", "column", "text", "directory",
+                              "agent", "created_at", "sends_at", "missed_at"])
+        XCTAssertTrue(text.contains("\"created_at\":\"2027-01-15T08:00:00Z\""), "an ISO-8601 time with its offset")
+        var expected = state
+        expected.columns[0].order.removeLast()   // a tab is of this run only
+        XCTAssertEqual(try BoardState.decode(text), expected)
+    }
+
+    func testAnOlderOrShorterSavedFormStillReads() throws {
+        let state = try BoardState.decode(#"{"columns":[{"id":"waiting","name":"Blocked"}],"planned":[{"id":"p","text":"x","directory":"/p","agent":"claude"}]}"#)
+        XCTAssertEqual(state.columns.map(\.id), ["backlog", "working_on", "waiting", "done"], "the columns cards need are put back")
+        XCTAssertEqual(state.columns[2].name, "Blocked")
+        XCTAssertEqual(state.planned.first?.column, BoardState.backlog)
+        XCTAssertThrowsError(try BoardState.decode("[]"))
+    }
+
+    func testColumnsShareTheWidthBetweenTheirLimits() {
+        let order = ["a", "b", "c", "d"]
+        let wide = BoardLayout.frames(order, width: 1600)
+        XCTAssertEqual(wide["d"]!.maxX, 1600 - BoardLayout.inset, accuracy: 4)
+        XCTAssertEqual(BoardLayout.frames(order, width: 600)["a"]!.width, BoardLayout.narrowest)
+        let fewer = BoardLayout.frames(["b", "d"], width: 1600)
+        XCTAssertEqual(fewer["d"]!.maxX, 1600 - BoardLayout.inset, accuracy: 4, "the others take a hidden one's room")
+    }
+
+    /// A column is dragged among those shown; the hidden keep their places.
+    func testAColumnDroppedAmongTheShownKeepsTheHiddenInPlace() {
+        func index(_ order: [String], _ id: String = "d") -> Int { BoardDrag.index(of: .init(id: id, order: order), among: ["a", "b", "c", "d"]) }
+        XCTAssertEqual(index(["d", "b"]), 1, "a and c are hidden: before b")
+        XCTAssertEqual(index(["b", "d"]), 2)
+        XCTAssertEqual(index(["a", "b", "d"]), 2)
+        XCTAssertEqual(index(["b", "a", "d"], "a"), 1)
+    }
+
+    func testKeys() {
+        func route(_ key: UInt16, _ flags: NSEvent.ModifierFlags = [], editing: Bool = false, writing: Bool = false,
+                   message: Bool = false, control: Bool = false) -> BoardKeyCommand? {
+            BoardKeys.route(keyCode: key, modifiers: flags, editing: editing, writing: writing, message: message, control: control)
+        }
+        func onControl(_ key: UInt16, _ flags: NSEvent.ModifierFlags = []) -> BoardKeyCommand? {
+            route(key, flags, editing: true, writing: true, message: true, control: true)
+        }
+        XCTAssertEqual(route(48, editing: true, writing: true, message: true), .nextControl)
+        XCTAssertEqual(onControl(48, .shift), .previousControl)
+        XCTAssertNil(route(48, editing: true, writing: true), "a column's name has no controls")
+        XCTAssertNil(route(124, editing: true, writing: true, message: true), "the text's own arrows")
+        XCTAssertEqual(onControl(124, [.numericPad, .function]), .changeControl(1))
+        XCTAssertEqual(onControl(126), .changeControl(-1))
+        XCTAssertEqual(onControl(36), .pressControl)
+        XCTAssertEqual(onControl(49), .pressControl)
+        XCTAssertEqual(onControl(53), .leaveControl)
+        XCTAssertEqual(onControl(36, .command), .submit)
+        XCTAssertNil(onControl(0), "a letter is typed in the text")
+        XCTAssertEqual(route(125, [.numericPad, .function]), .move(.down), "arrows carry these flags")
+        XCTAssertEqual(route(36), .open)
+        XCTAssertEqual(route(49), .peek)
+        XCTAssertEqual(route(51, .command), .done)
+        XCTAssertNil(route(51), "Delete alone does nothing")
+        XCTAssertNil(route(36, .option))
+        XCTAssertNil(route(125, .control))
+        for key: UInt16 in [123, 36, 49, 53, 51] { XCTAssertNil(route(key, editing: true), "another field's own") }
+        XCTAssertNil(route(51, .command, editing: true, writing: true), "⌘⌫ deletes the line being typed")
+        XCTAssertEqual(route(53, editing: true, writing: true), .stopWriting)
+        XCTAssertEqual(route(36, .command, editing: true, writing: true, message: true), .submit)
+        XCTAssertEqual(route(36, editing: true, writing: true, message: true), .newLine)
+        XCTAssertEqual(route(36, .shift, editing: true, writing: true, message: true), .newLine)
+        XCTAssertNil(route(36, editing: true, writing: true), "Return finishes a column's name")
+    }
+}
+
+/// The Board over a real model, a database in memory and fake terminals.
+@MainActor
+final class BoardModelTests: XCTestCase {
+    private var app: AppModel!
+    private var db: TempleDB!
+    private var undo: UndoManager!
+    private var defaults: UserDefaults!
+    private var board: BoardModel { app.board }
+    private let day: TimeInterval = 86400
+
+    override func setUp() async throws {
+        db = try TempleDB.inMemory()
+        defaults = Fixture.uniqueDefaults()
+        undo = UndoManager()
+        undo.groupsByEvent = false
+        app = makeApp()
+    }
+
+    override func tearDown() async throws { app = nil; db = nil }
+
+    private func makeApp() -> AppModel {
+        AppModel(surfaceFactory: FakeTerminalSurfaceFactory(), engines: [],
+                 persistence: UserDefaultsTabPersistence(defaults: defaults), database: db,
+                 settings: SettingsStore(defaults: defaults), hostRegistry: Fixture.hostsWithoutFolderEvidence())
+    }
+
+    private func join(_ id: String, project: String = "/p", daysAgo: Double = 1) {
+        Fixture.join([Fixture.row(id, project: project, title: "Title \(id)",
+                                  updated: Date().timeIntervalSince1970 - daysAgo * day)], to: db)
+    }
+
+    private func settle(_ message: String = "", _ condition: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(3)
+        while !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(condition(), message)
+    }
+
+    private func undoable(_ change: () -> Void) {
+        undo.beginUndoGrouping(); change(); undo.endUndoGrouping()
+    }
+
+    private func cards(_ column: String) -> [BoardCardID] {
+        board.refresh()
+        return board.snapshot.columns.first { $0.id == column }?.cards.map(\.id) ?? []
+    }
+
+    private func card(_ id: String) -> BoardCardID { .session(SessionKey(id: id, host: .local)) }
+    private func key(_ id: String) -> SessionKey { SessionKey(id: id, host: .local) }
+
+    /// The page open over these sessions.
+    private func open(_ sessions: [(String, Double)], project: (String) -> String = { _ in "/p" }) async {
+        for (id, days) in sessions { join(id, project: project(id), daysAgo: days) }
+        await settle("rows arrive") { app.overlay.rows.count == sessions.count && app.sessions.count == sessions.count }
+        app.showBoard()
+    }
+
+    private func fake(_ id: String) -> FakeTerminalSurface? {
+        app.openSessions.openTab(for: key(id))?.surface as? FakeTerminalSurface
+    }
+
+    func testThePageIsOneTabAtTheFrontOfTheStrip() async {
+        await open([("a", 1)])
+        app.openSessions.openHistory()
+        app.showBoard(); app.showBoard()
+        XCTAssertEqual(app.openSessions.tabs.filter { $0.kind == .board }.count, 1)
+        XCTAssertEqual(app.openSessions.visibleTabs.first?.kind, .board)
+        XCTAssertEqual(app.openSessions.visibleTabs.last?.kind, .history)
+    }
+
+    func testMovingACardIsKeptAndUndone() async throws {
+        await open([("a", 1), ("b", 2)])
+        XCTAssertEqual(cards(BoardState.workingOn), [card("a"), card("b")])
+        undoable { board.move([card("a")], to: BoardState.waiting, undoManager: undo) }
+        XCTAssertEqual(cards(BoardState.waiting), [card("a")])
+        let again = makeApp()
+        XCTAssertEqual(again.board.state.placements, [key("a"): BoardState.waiting], "saved")
+        undo.undo()
+        XCTAssertEqual(cards(BoardState.workingOn), [card("a"), card("b")])
+        undo.redo()
+        XCTAssertEqual(cards(BoardState.waiting), [card("a")])
+    }
+
+    func testDoneClosesTheTabAndArchivesAndUndoPutsBothBack() async throws {
+        await open([("a", 1)])
+        board.open(card("a"))
+        XCTAssertNotNil(app.openSessions.openTab(for: key("a")))
+        fake("a")?.simulateProgramStatus(.init(state: .idle))
+        app.showBoard()
+        undoable { board.move([card("a")], to: BoardState.done, undoManager: undo, confirmed: true) }
+        await settle("archived") { app.overlay.isArchived(key("a")) }
+        XCTAssertNil(app.openSessions.openTab(for: key("a")))
+        XCTAssertEqual(cards(BoardState.done), [card("a")])
+        undo.undo()
+        await settle("back") { !app.overlay.isArchived(key("a")) }
+        XCTAssertEqual(cards(BoardState.workingOn), [card("a")])
+        let tab = try XCTUnwrap(app.openSessions.openTab(for: key("a")), "its tab is back")
+        XCTAssertFalse(tab.hasLiveProcess, "without running anything")
+    }
+
+    func testAWorkingAgentIsAskedAboutBeforeDone() async {
+        await open([("a", 1)])
+        board.open(card("a"))
+        fake("a")?.simulateSubmitInput()
+        app.showBoard()
+        board.move([card("a")], to: BoardState.done, undoManager: undo)
+        XCTAssertEqual(board.question?.cards, [card("a")])
+        XCTAssertFalse(app.overlay.isArchived(key("a")))
+        XCTAssertNotNil(app.openSessions.openTab(for: key("a")))
+        if let question = board.question { undoable { board.answerDone(question, undoManager: undo) } }
+        await settle("stopped, then archived") { app.overlay.isArchived(key("a")) && app.openSessions.openTab(for: key("a")) == nil }
+        XCTAssertNil(board.question)
+    }
+
+    /// The row must not be archived while its agent is still ending, and an
+    /// undo in that moment must win.
+    func testUndoWhileTheAgentIsStillStopping() async {
+        await open([("a", 1)])
+        board.open(card("a"))
+        fake("a")?.behavior = .slow(0.4)
+        app.showBoard()
+        undoable { board.move([card("a")], to: BoardState.done, undoManager: undo, confirmed: true) }
+        XCTAssertFalse(app.overlay.isArchived(key("a")), "not from under its own tab")
+        XCTAssertEqual(cards(BoardState.done), [card("a")], "but the card is where it was dropped")
+        undo.undo()
+        await settle("the tab comes back once the old one is gone") {
+            app.openSessions.openTab(for: key("a")).map { !$0.hasLiveProcess } ?? false
+        }
+        XCTAssertFalse(app.overlay.isArchived(key("a")))
+        XCTAssertEqual(cards(BoardState.workingOn), [card("a")])
+    }
+
+    func testMovingOutOfDoneUnarchives() async {
+        await open([("a", 1)])
+        board.move([card("a")], to: BoardState.done, undoManager: nil)
+        await settle { app.overlay.isArchived(key("a")) }
+        XCTAssertEqual(cards(BoardState.done), [card("a")])
+        board.move([card("a")], to: BoardState.waiting, undoManager: nil)
+        await settle { !app.overlay.isArchived(key("a")) }
+        XCTAssertEqual(cards(BoardState.waiting), [card("a")])
+    }
+
+    /// A blocked agent and one that finished unseen are both "attention" to
+    /// a tab; a card tells them apart, and quotes the question.
+    func testACardSaysWhetherItsAgentAsksOrFinished() async {
+        await open([("a", 1)])
+        board.open(card("a"))
+        let surface = fake("a")
+        app.showBoard()
+        func shown() -> BoardCard? { board.refresh(); return board.snapshot.card(card("a")) }
+        surface?.simulateProgramStatus(.init(state: .working))
+        XCTAssertEqual(shown()?.status, .working)
+        surface?.simulateProgramStatus(.init(state: .blocked, kind: .permission, message: "Run it?"))
+        XCTAssertEqual(shown()?.status, .needsYou)
+        XCTAssertEqual(shown()?.question, "Run it?")
+        surface?.simulateProgramStatus(.init(state: .working))
+        surface?.simulateProgramStatus(.init(state: .done))
+        XCTAssertEqual(shown()?.status, .finished)
+        XCTAssertNil(shown()?.question)
+        surface?.simulateExit(status: 1)
+        XCTAssertEqual(shown()?.status, .exited)
+    }
+
+    func testClosingATabKeepsItsCard() async {
+        await open([("old", 20), ("new", 1)])
+        for id in ["old", "new"] { board.open(card(id)); fake(id)?.simulateProgramStatus(.init(state: .idle)) }
+        app.showBoard()
+        board.refresh()
+        XCTAssertEqual(Set(app.openSessions.tabs.compactMap(\.sessionID)), ["old", "new"])
+        let before = Set(board.snapshot.columns.flatMap(\.cards).map(\.id))
+        undoable { board.closeTabs([key("old"), key("new")], undoManager: undo) }
+        await settle { app.openSessions.tabs.allSatisfy { $0.kind == .board } }
+        board.refresh()
+        XCTAssertEqual(Set(board.snapshot.columns.flatMap(\.cards).map(\.id)), before)
+        undo.undo()
+        XCTAssertEqual(Set(app.openSessions.tabs.compactMap(\.sessionID)), ["old", "new"])
+    }
+
+    func testNewWorkTakesASessionOutOfBacklog() async {
+        await open([("a", 1)])
+        board.move([card("a")], to: BoardState.backlog, undoManager: nil)
+        XCTAssertEqual(cards(BoardState.backlog), [card("a")])
+        board.open(card("a"))
+        app.showBoard()
+        XCTAssertEqual(cards(BoardState.backlog), [card("a")], "looking at it is not working on it")
+        fake("a")?.simulateSubmitInput()
+        XCTAssertEqual(cards(BoardState.workingOn), [card("a")])
+    }
+
+    func testAWrittenCardStartsItsAgentWithItsText() async throws {
+        await open([("a", 1)])
+        board.compose(in: BoardState.waiting)
+        XCTAssertEqual(board.composer?.project, Fixture.key("/p"))
+        board.composer?.text = "  Write the restore drill \n"
+        undoable { board.commitComposer(undoManager: undo) }
+        guard let written = cards(BoardState.waiting).first, let id = written.planned else { return XCTFail("no card") }
+        XCTAssertEqual(board.snapshot.card(written)?.title, "Write the restore drill")
+        XCTAssertEqual(board.snapshot.card(written)?.status, .notStarted)
+        XCTAssertEqual(app.openSessions.tabs.filter { $0.kind == .session }.count, 0, "nothing runs until it is started")
+
+        board.open(written)
+        XCTAssertEqual(board.composer?.editing, id, "a double-click edits it: there is no session to open")
+        XCTAssertEqual(app.openSessions.tabs.filter { $0.kind == .session }.count, 0)
+        board.composer = nil
+        board.start(id)
+        let tab = try XCTUnwrap(app.openSessions.tabs.first { $0.kind == .session })
+        let surface = try XCTUnwrap(tab.surface as? FakeTerminalSurface)
+        XCTAssertTrue(String(describing: surface.startedCommand).contains("Write the restore drill"),
+                      "\(String(describing: surface.startedCommand))")
+        app.showBoard()
+        await settle("the card became the session") { cards(BoardState.waiting) == [.session(tab.sessionKey!)] }
+        XCTAssertTrue(board.state.planned.isEmpty)
+        undo.undo()
+        board.refresh()
+        XCTAssertNil(board.snapshot.card(.planned(id)), "an undo doesn't bring back a card that was started")
+    }
+
+    /// Typed and started on the Board: the agent runs, the Board stays.
+    func testAnAgentStartedHereLeavesTheBoardInFront() async throws {
+        await open([("a", 1)])
+        board.compose(for: Fixture.key("/p"))
+        XCTAssertEqual(board.composer?.column, BoardState.workingOn)
+        XCTAssertEqual(board.composer?.outcome, .draft, "a draft, until one has been sent")
+        let front = app.openSessions.activeTab
+        for text in ["First job", "Second job"] {
+            board.compose(for: Fixture.key("/p"))
+            board.composer?.outcome = .send
+            board.commitComposer(undoManager: nil)
+            XCTAssertNotNil(board.composer, "nothing is sent without a message")
+            board.composer?.text = text
+            board.commitComposer(undoManager: nil)
+        }
+        XCTAssertNil(board.composer)
+        XCTAssertTrue(app.openSessions.activeTab === front, "no tab was opened in front of it")
+        let tabs = app.openSessions.tabs.filter { $0.kind == .session }
+        XCTAssertEqual(tabs.count, 2)
+        for (tab, text) in zip(tabs, ["First job", "Second job"]) {
+            let surface = try XCTUnwrap(tab.surface as? FakeTerminalSurface, "its agent runs")
+            XCTAssertTrue(String(describing: surface.startedCommand).contains(text))
+        }
+        await settle("both are sessions in Working On") {
+            board.state.planned.isEmpty && Set(tabs.compactMap(\.sessionKey).map(BoardCardID.session)).isSubset(of: cards(BoardState.workingOn))
+        }
+        board.compose(for: Fixture.key("/p"))
+        XCTAssertEqual(board.composer?.outcome, .send, "the button starts with what was done last")
+        board.compose(in: BoardState.backlog)
+        XCTAssertEqual(board.composer?.outcome, .draft, "Backlog is for what is not sent")
+    }
+
+    func testAScheduledMessageIsSentOnceAtItsTime() async throws {
+        await open([("a", 1)])
+        var now = Date()
+        app.now = { now }
+        func sessions() -> Int { app.openSessions.tabs.filter { $0.kind == .session }.count }
+        let before = sessions()
+        board.compose(for: Fixture.key("/p"))
+        board.chooseSchedule()
+        XCTAssertTrue(board.state.planned.isEmpty, "choosing does nothing by itself")
+        board.composer?.outcome = .schedule(now.addingTimeInterval(600))
+        board.composer?.text = "Check the nightly run"
+        board.commitComposer(undoManager: nil)
+        let card = try XCTUnwrap(cards(BoardState.workingOn).first { $0.planned != nil })
+        XCTAssertEqual(board.snapshot.card(card)?.scheduled, true)
+        XCTAssertFalse(board.state.sendsNewMessages, "scheduling one doesn't change what the button does")
+        let saved = try BoardState.decode(board.state.encoded())
+        XCTAssertEqual(saved.planned.first?.sendsAt?.timeIntervalSince(now) ?? 0, 600, accuracy: 1)
+
+        board.sendDue()
+        XCTAssertEqual(sessions(), before, "not before its time")
+        now += 601
+        board.sendDue()
+        board.sendDue()
+        XCTAssertEqual(sessions(), before + 1)
+        await settle("it became the session") { board.state.planned.isEmpty }
+    }
+
+    /// Temple was closed at its time: said on the next run until answered,
+    /// and never sent by itself. A few minutes late it still goes.
+    func testAMissedMessageIsADraftAgainAndSaid() async throws {
+        await open([("a", 1)])
+        let due = Date().addingTimeInterval(3600)
+        for text in ["Check the nightly run", "Tidy up"] {
+            board.compose(for: Fixture.key("/p"))
+            board.composer?.text = text
+            board.commitComposer(.schedule(due), undoManager: nil)
+        }
+        app = makeApp()
+        await settle("the next run") { app.sessions.count == 1 }
+        app.now = { due.addingTimeInterval(660) }
+        board.returnMissed()
+        XCTAssertEqual(board.missed.map(\.text), ["Check the nightly run", "Tidy up"])
+        XCTAssertTrue(board.state.planned.allSatisfy { $0.sendsAt == nil })
+        board.sendDue()
+        XCTAssertEqual(app.openSessions.tabs.filter { $0.kind == .session }.count, 0)
+        XCTAssertEqual(makeApp().board.missed.count, 2, "a quit doesn't lose it")
+
+        app.showBoard()
+        board.toggleProject(Fixture.key("/p"))
+        board.filter = [Fixture.key("/other")]
+        board.showMissed()
+        XCTAssertTrue(app.boardActive)
+        XCTAssertTrue(board.missed.isEmpty)
+        XCTAssertEqual(board.selection, Set(board.state.planned.map { .planned($0.id) }))
+        XCTAssertTrue(board.filter.isEmpty)
+        XCTAssertFalse(board.state.foldedProjects.contains(Fixture.key("/p")))
+        XCTAssertEqual(board.snapshot.card(.planned(board.state.planned[0].id))?.brief, "Draft")
+    }
+
+    func testAMessageBackToADraftIsNotSent() async throws {
+        await open([("a", 1)])
+        board.compose(for: Fixture.key("/p"))
+        board.composer?.text = "Later"
+        board.commitComposer(.schedule(app.now().addingTimeInterval(-1)), undoManager: nil)
+        let id = try XCTUnwrap(board.state.planned.first?.id)
+        board.edit(id)
+        board.sendDue()
+        XCTAssertEqual(board.state.planned.count, 1, "not while it is being rewritten")
+        board.composer?.outcome = .draft
+        board.commitComposer(undoManager: nil)
+        board.sendDue()
+        XCTAssertNil(board.state.planned.first?.sendsAt)
+        XCTAssertEqual(board.snapshot.card(.planned(id))?.brief, "Draft")
+    }
+
+    func testWhatWasBeingWrittenIsKeptWhenAnotherBoxOpens() async throws {
+        await open([("a", 1)])
+        board.compose(for: Fixture.key("/p"))
+        board.composer?.text = "Half written"
+        board.compose(in: BoardState.backlog)
+        XCTAssertEqual(board.state.planned.map(\.text), ["Half written"])
+        XCTAssertEqual(board.composer?.text, "")
+        board.edit(try XCTUnwrap(board.state.planned.first?.id))
+        XCTAssertEqual(board.state.planned.count, 1, "an empty box leaves nothing")
+    }
+
+    /// The card stays where its box was: at the end from the +, on top from
+    /// a column's heading.
+    func testANewCardIsWhereItWasWritten() async {
+        await open([("a", 1)])
+        for (text, atTop) in [("Last", false), ("First", true)] {
+            board.compose(in: BoardState.workingOn, atTop: atTop)
+            board.composer?.text = text
+            board.commitComposer(undoManager: nil)
+        }
+        XCTAssertEqual(cards(BoardState.workingOn).map { board.snapshot.card($0)?.title }.first, "First")
+        XCTAssertEqual(cards(BoardState.workingOn).map { board.snapshot.card($0)?.title }.last, "Last")
+        XCTAssertEqual(cards(BoardState.workingOn)[1], card("a"))
+    }
+
+    func testEscKeepsWhatWasWritten() async throws {
+        await open([("a", 1)])
+        board.compose(for: Fixture.key("/p"))
+        XCTAssertFalse(board.composerNamesProject, "its project's block already says so")
+        board.composer?.text = "Half a thought"
+        board.composer?.expanded = true
+        board.stopWriting()
+        XCTAssertEqual(board.composer?.text, "Half a thought")
+        XCTAssertEqual(board.composer?.expanded, false)
+        board.composer?.outcome = .send
+        board.stopWriting()
+        XCTAssertNil(board.composer)
+        XCTAssertEqual(board.state.planned.map(\.text), ["Half a thought"], "Esc again keeps it as a draft")
+        let id = try XCTUnwrap(board.state.planned.first?.id)
+        board.edit(id)
+        board.composer?.text = "A whole thought"
+        board.composer?.outcome = .send
+        board.stopWriting()
+        XCTAssertEqual(board.state.planned.map(\.text), ["A whole thought"])
+        XCTAssertEqual(app.openSessions.tabs.filter { $0.kind == .session }.count, 0, "Esc never sends")
+        board.compose(for: Fixture.key("/p"))
+        board.stopWriting()
+        XCTAssertEqual(board.state.planned.count, 1, "an empty box leaves nothing")
+    }
+
+    func testDraftsAndWhatIsStillBeingWrittenSurviveAQuit() async throws {
+        await open([("a", 1)])
+        let later = Date().addingTimeInterval(86_400)
+        for (text, outcome) in [("A draft", BoardModel.Outcome.draft), ("For tomorrow", .schedule(later))] {
+            board.compose(for: Fixture.key("/p"))
+            board.composer?.text = text
+            board.composer?.outcome = outcome
+            board.commitComposer(undoManager: nil)
+        }
+        XCTAssertEqual(makeApp().board.state.planned.map(\.text), ["A draft", "For tomorrow"], "saved at once, not at quit")
+        board.compose(for: Fixture.key("/p"))
+        board.composer?.text = "Line one\nline two"
+        board.composer?.outcome = .send
+        await withCheckedContinuation { done in app.drainForQuit { done.resume() } }
+        app.now = { later.addingTimeInterval(60) }
+        board.sendDue()
+        let again = makeApp().board.state.planned
+        XCTAssertEqual(again.map(\.text), ["A draft", "For tomorrow", "Line one\nline two"])
+        XCTAssertNil(again[0].sendsAt)
+        XCTAssertEqual(try XCTUnwrap(again[1].sendsAt).timeIntervalSince(later), 0, accuracy: 1)
+        XCTAssertNil(again[2].sendsAt, "a quit never sends or schedules")
+        XCTAssertEqual(app.openSessions.tabs.filter { $0.kind == .session }.count, 0)
+    }
+
+    func testANarrowTimeStillHasItsDay() {
+        let now = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 28, hour: 9))!
+        let time = now.formatted(date: .omitted, time: .shortened)
+        XCTAssertEqual(BoardModel.shortWhen(now, now: now), "Today, \(time)")
+        XCTAssertEqual(BoardModel.shortWhen(now.addingTimeInterval(86_400), now: now), "Tomorrow, \(time)")
+        let own = now.addingTimeInterval(2 * 86_400)
+        XCTAssertEqual(BoardModel.shortWhen(own, now: now), "\(own.formatted(.dateTime.month(.abbreviated).day())), \(time)")
+    }
+
+    /// In the narrowest column, grouped or not.
+    func testSettingATimeNeverChangesTheBoxsHeight() async throws {
+        await open([("a", 1)])
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: BoardView(board: board))
+        window.setFrameOrigin(NSPoint(x: -9000, y: -9000)); window.orderBack(nil)
+        defer { window.close() }
+        let far = Calendar.current.date(from: DateComponents(year: 2027, month: 8, day: 28, hour: 12, minute: 30))!
+        for _ in 0..<2 {
+            board.compose(in: BoardState.workingOn, project: Fixture.key("/p"))
+            var heights: [CGFloat] = []
+            for outcome in [BoardModel.Outcome.draft, .send, .schedule(Date().addingTimeInterval(60)), .schedule(far)] {
+                board.composer?.outcome = outcome
+                try await Task.sleep(for: .milliseconds(200))
+                heights.append(try XCTUnwrap(board.geometry.frame(.composer)).height)
+            }
+            XCTAssertEqual(Set(heights).count, 1, "\(heights)")
+            board.composer = nil
+            board.toggleGrouping()
+        }
+    }
+
+    func testADiscardedMessageCanComeBack() async {
+        await open([("a", 1)])
+        board.compose(for: Fixture.key("/p"))
+        board.composer?.text = "Not this"
+        undoable { board.discardWriting(undoManager: undo) }
+        XCTAssertNil(board.composer)
+        XCTAssertTrue(board.state.planned.isEmpty)
+        XCTAssertEqual(board.notice?.offersUndo, true)
+        undo.undo()
+        XCTAssertEqual(board.state.planned.map(\.text), ["Not this"])
+    }
+
+    func testADoneCardMustHaveBeenStarted() async {
+        await open([("a", 1)])
+        board.compose(in: BoardState.backlog)
+        board.composer?.text = "Later"
+        board.commitComposer(undoManager: nil)
+        let written = cards(BoardState.backlog)
+        board.move(written, to: BoardState.done, undoManager: nil)
+        XCTAssertEqual(cards(BoardState.backlog), written)
+        XCTAssertNotNil(board.notice)
+    }
+
+    func testGroupingFollowsProjectsAndAProjectFoldsInEveryColumn() async {
+        join("a", project: "/p/one"); join("b", project: "/p/two", daysAgo: 2); join("c", project: "/p/one", daysAgo: 3)
+        await settle { app.sessions.count == 3 }
+        app.showBoard()
+        XCTAssertTrue(board.snapshot.grouped, "the Board starts grouped by project")
+        func groups() -> [BoardSnapshot.Group] { board.snapshot.columns.first { $0.id == BoardState.workingOn }?.groups ?? [] }
+        XCTAssertEqual(groups().map(\.project), app.visibleRowProjects.map(\.key), "the sidebar's order")
+        XCTAssertEqual(groups().first { $0.project == Fixture.key("/p/one") }?.cards.map(\.id), [card("a"), card("c")])
+        board.move([card("c")], to: BoardState.waiting, undoManager: nil)
+        board.toggleProject(Fixture.key("/p/one"))
+        XCTAssertEqual(board.snapshot.columns.first { $0.id == BoardState.waiting }?.shown, [], "in every column at once")
+        let column = board.snapshot.columns.first { $0.id == BoardState.workingOn }
+        XCTAssertEqual(column?.shown.map(\.id), [card("b")])
+        XCTAssertEqual(column?.count, 2, "folded, not gone")
+        board.foldOthers(than: Fixture.key("/p/one"))
+        XCTAssertEqual(board.state.foldedProjects, [Fixture.key("/p/two")])
+        board.toggleAllProjects(like: Fixture.key("/p/one"))
+        XCTAssertEqual(board.state.foldedProjects.count, 2)
+        board.compose(in: BoardState.backlog, project: Fixture.key("/p/one"))
+        XCTAssertEqual(board.state.foldedProjects, [Fixture.key("/p/two")], "a card is not written inside a collapsed project")
+        board.toggleCollapsed(BoardState.workingOn)
+        XCTAssertTrue(makeApp().board.state.groupsByProject)
+        XCTAssertEqual(board.snapshot.columns.first { $0.id == BoardState.workingOn }?.count, 2)
+    }
+
+    func testColumnsAreHiddenAndShown() async {
+        await open([("a", 1)])
+        board.showColumn(BoardState.workingOn, false)
+        board.showColumn(BoardState.waiting, false)
+        board.showColumn(BoardState.waiting, false)
+        XCTAssertEqual(board.snapshot.columns.filter(\.collapsed).map(\.id), [BoardState.workingOn, BoardState.waiting])
+        XCTAssertEqual(cards(BoardState.workingOn), [card("a")], "hidden with its cards")
+        board.showAllColumns()
+        XCTAssertFalse(board.snapshot.columns.contains(where: \.collapsed))
+    }
+
+    /// Projects are in the sidebar's order, and none moves under the pointer.
+    func testProjectsKeepTheSidebarsOrderAndHoldStillUnderThePointer() async {
+        await open([("a", 1), ("b", 2), ("c", 3)], project: { "/p/\($0)" })
+        let keys = ["a", "b", "c"].map { Fixture.key("/p/\($0)") }
+        XCTAssertEqual(board.snapshot.projects, keys)
+        board.pointerInside = true
+        join("c2", project: "/p/c", daysAgo: 0)
+        join("d", project: "/p/d", daysAgo: 0)
+        await settle("the new sessions arrive") { board.snapshot.projects.count == 4 && app.sessions.count == 5 }
+        XCTAssertEqual(board.snapshot.projects.filter(keys.contains), keys)
+        board.pointerInside = false
+        XCTAssertEqual(board.snapshot.projects, app.sidebarProjectOrder)
+        XCTAssertNotEqual(board.snapshot.projects.filter(keys.contains), keys)
+        app.setSidebarSort(.name)
+        board.refresh()
+        XCTAssertEqual(board.snapshot.projects, keys + [Fixture.key("/p/d")], "a sort the person chose holds here too")
+    }
+
+    func testTheFilterHidesOtherProjectsAndLeavesTheirOrder() async {
+        join("a", project: "/p/one"); join("b", project: "/p/two", daysAgo: 2); join("c", project: "/p/one", daysAgo: 3)
+        await settle { app.sessions.count == 3 }
+        app.showBoard()
+        board.toggleFilter(Fixture.key("/p/one"), adding: false)
+        XCTAssertEqual(cards(BoardState.workingOn), [card("a"), card("c")])
+        board.move([card("c")], to: BoardState.workingOn, at: .before(card("a")), undoManager: nil)
+        board.toggleFilter(Fixture.key("/p/two"), adding: true)
+        XCTAssertEqual(board.filter.count, 2)
+        board.toggleFilter(Fixture.key("/p/one"), adding: false)
+        XCTAssertEqual(board.filter, [Fixture.key("/p/one")], "a plain click shows it alone")
+        board.toggleFilter(Fixture.key("/p/one"), adding: false)
+        XCTAssertTrue(board.filter.isEmpty, "and again, all of them")
+        XCTAssertEqual(cards(BoardState.workingOn), [card("c"), card("a"), card("b")])
+    }
+
+    func testAnotherProjectChosenWhileWritingKeepsADraft() async {
+        join("a", project: "/p/one"); join("b", project: "/p/two", daysAgo: 2)
+        await settle { app.sessions.count == 2 }
+        app.showBoard()
+        let one = Fixture.key("/p/one"), two = Fixture.key("/p/two")
+        board.compose(for: one)
+        board.composer?.text = "Half a thought"
+        board.composer?.outcome = .send
+        board.toggleFilter(one, adding: false)
+        board.toggleFilter(two, adding: true)
+        board.filter = []
+        XCTAssertEqual(board.composer?.text, "Half a thought", "its project still shows")
+        XCTAssertTrue(board.state.planned.isEmpty)
+        board.toggleFilter(two, adding: false)
+        XCTAssertNil(board.composer)
+        XCTAssertEqual(board.state.planned.map(\.text), ["Half a thought"])
+        XCTAssertEqual(board.state.planned.map(\.project), [one])
+        XCTAssertEqual(board.notice?.text, "Draft saved in one")
+        XCTAssertEqual(cards(BoardState.workingOn), [card("b")], "only the project clicked")
+        XCTAssertEqual(app.openSessions.tabs.filter { $0.kind == .session }.count, 0)
+        let said = board.notice?.serial
+        board.compose(for: two)
+        board.toggleFilter(one, adding: false)
+        XCTAssertNil(board.composer)
+        XCTAssertEqual(board.notice?.serial, said, "an empty box leaves nothing to say")
+    }
+
+    func testAMessageIsDoneByKeyboardAlone() async throws {
+        await open([("a", 1)])
+        undo.beginUndoGrouping()
+        defer { undo.endUndoGrouping() }
+        board.compose(in: BoardState.workingOn, project: Fixture.key("/p"))
+        board.composer?.outcome = .draft
+        func press(_ command: BoardKeyCommand) { BoardKeys.perform(command, on: board, undoManager: undo) }
+        let agents = board.agents(for: Fixture.key("/p")), first = try XCTUnwrap(board.composer?.agent)
+        press(.nextControl)
+        XCTAssertEqual(board.composer?.control, .agent)
+        press(.changeControl(1))
+        XCTAssertEqual(board.composer?.agent, agents[(agents.firstIndex(of: first)! + 1) % agents.count])
+        press(.changeControl(-1))
+        XCTAssertEqual(board.composer?.agent, first)
+        press(.nextControl)
+        XCTAssertEqual(board.composer?.control, .action, "no project to choose, and no time yet")
+        press(.changeControl(-1))
+        guard case .schedule? = board.composer?.outcome else { return XCTFail("round to Schedule") }
+        press(.previousControl)
+        XCTAssertEqual(board.composer?.control, .time)
+        press(.pressControl)
+        XCTAssertTrue(board.panelOpen)
+        func time() -> Date? { if case .schedule(let date)? = board.composer?.outcome { date } else { nil } }
+        let start = try XCTUnwrap(time()), calendar = Calendar.current
+        func calendarKey(_ code: UInt16, _ flags: NSEvent.ModifierFlags = []) { BoardKeys.calendar(keyCode: code, modifiers: flags).map(press) }
+        calendarKey(125, [.numericPad, .function]); calendarKey(124)
+        XCTAssertEqual(time(), calendar.date(byAdding: .day, value: 8, to: start))
+        calendarKey(48); calendarKey(125)
+        XCTAssertEqual(time(), calendar.date(byAdding: .day, value: 8, to: start)?.addingTimeInterval(1800))
+        calendarKey(36)
+        XCTAssertFalse(board.panelOpen)
+        press(.nextControl); press(.changeControl(1))
+        XCTAssertEqual(board.composer?.outcome, .draft)
+        press(.pressControl)
+        XCTAssertNotNil(board.composer, "nothing is done without a message")
+        press(.nextControl)
+        XCTAssertNil(board.composer?.control, "round to the text")
+        press(.previousControl)
+        board.composer?.text = "Do it"
+        press(.pressControl)
+        XCTAssertNil(board.composer)
+        XCTAssertEqual(board.state.planned.map(\.text), ["Do it"])
+    }
+
+    /// In a real field: choosing another agent leaves ⇥ where it is, and a
+    /// letter goes into the text and takes the keyboard back there.
+    func testTypingComesBackToTheText() async throws {
+        await open([("a", 1)])
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: BoardView(board: board))
+        window.setFrameOrigin(NSPoint(x: -9000, y: -9000)); window.orderBack(nil)
+        defer { window.close() }
+        board.compose(in: BoardState.workingOn, project: Fixture.key("/p"))
+        func field(_ view: NSView) -> NSTextField? { (view as? NSTextField).flatMap { $0.isEditable ? $0 : nil } ?? view.subviews.lazy.compactMap(field).first }
+        await settle("the box") { window.contentView.flatMap(field) != nil }
+        window.makeFirstResponder(window.contentView.flatMap(field))
+        try await Task.sleep(for: .milliseconds(300))
+        let text = try XCTUnwrap(window.firstResponder as? NSTextView)
+        board.moveControl(by: 1); board.changeControl(by: 1)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(board.composer?.control, .agent)
+        text.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0))
+        await settle("back in the text") { board.composer?.control == nil && board.composer?.text == "x" }
+    }
+
+    func testTheCalendarNeverMovesIntoThePast() {
+        let calendar = Calendar.current
+        let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 28, hour: 14, minute: 10))!
+        func at(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date { calendar.date(from: DateComponents(year: 2026, month: 12, day: day, hour: hour, minute: minute))! }
+        XCTAssertEqual(BoardModel.moved(at(29, 9), days: 1, now: now), at(30, 9))
+        XCTAssertEqual(BoardModel.moved(at(29, 9), days: -1, now: now), at(28, 14, 30), "9 is over today")
+        XCTAssertEqual(BoardModel.moved(at(29, 9), days: -7, now: now), at(29, 9))
+        XCTAssertEqual(BoardModel.moved(at(28, 14, 30), halfHours: -1, now: now), at(28, 14, 30))
+        XCTAssertEqual(BoardModel.moved(at(28, 14, 30), halfHours: 1, now: now), at(28, 15))
+    }
+
+    /// The box is a text area: room for three lines before a word is typed,
+    /// and the same size until a fourth.
+    func testTheMessageBoxKeepsItsSizeForThreeLines() async throws {
+        await open([("a", 1)])
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: BoardView(board: board))
+        window.setFrameOrigin(NSPoint(x: -9000, y: -9000)); window.orderBack(nil)
+        defer { window.close() }
+        board.compose(in: BoardState.workingOn, project: Fixture.key("/p"))
+        var heights: [CGFloat] = []
+        for text in ["", "One", "One\nTwo", "One\nTwo\nThree", "One\nTwo\nThree\nFour"] {
+            board.composer?.text = text
+            try await Task.sleep(for: .milliseconds(200))
+            heights.append(try XCTUnwrap(board.geometry.frame(.composer)).height)
+        }
+        XCTAssertEqual(Set(heights.prefix(4)).count, 1, "\(heights)")
+        XCTAssertGreaterThan(heights[4], heights[3], "\(heights)")
+        XCTAssertGreaterThan(heights[0], 100, "\(heights)")
+    }
+
+    /// The columns' places are what a drag, a scroll and a reveal go by.
+    func testTheColumnsAreStillKnownAfterChangingLayout() async throws {
+        await open([("a", 1)])
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: BoardView(board: board))
+        window.setFrameOrigin(NSPoint(x: -9000, y: -9000)); window.orderBack(nil)
+        defer { window.close() }
+        for turn in 0..<4 {
+            try await Task.sleep(for: .milliseconds(150))
+            await settle("columns, turn \(turn)") {
+                board.geometry.scrollView(.columns) != nil && board.geometry.frame(.column(BoardState.waiting)) != nil
+                    && board.geometry.frame(.card(card("a"))) != nil
+            }
+            board.toggleGrouping()
+        }
+    }
+
+    /// Esc and ⌘Return go by the field that has the keyboard. A flag the
+    /// fields kept was cleared by the one closing after the next had opened.
+    func testAFieldOpenedOverAnotherHasItsKeys() async throws {
+        await open([("a", 1)])
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: BoardView(board: board))
+        window.setFrameOrigin(NSPoint(x: -9000, y: -9000)); window.orderBack(nil)
+        defer { window.close() }
+        func keys(_ what: String) async {
+            try? await Task.sleep(for: .milliseconds(150))
+            await settle(what) { (window.firstResponder as? NSTextView).map(board.geometry.holds) == true }
+        }
+        board.compose(for: Fixture.key("/p"))
+        await keys("a message")
+        board.addColumn()
+        await keys("a column over a message")
+        board.stopWriting()
+        XCTAssertNil(board.renaming)
+        XCTAssertNotNil(board.composer, "Esc closes one thing")
+        board.compose(in: BoardState.backlog, project: Fixture.key("/p"))
+        await keys("a message over a message")
+        board.composer = nil
+        // Renaming one, then adding another: the first field, on its way
+        // out, neither closes nor names the second.
+        board.renaming = .init(column: BoardState.waiting, isNew: false)
+        await keys("a column's name")
+        board.addColumn()
+        await keys("a new column after it")
+        XCTAssertEqual(board.renaming?.isNew, true)
+        XCTAssertEqual(board.state.columns.count, 4)
+        board.stopWriting()
+        board.addColumn()
+        board.escape()
+        XCTAssertNil(board.renaming, "and Esc closes it without the keyboard too")
+        XCTAssertEqual(board.state.columns.count, 4)
+    }
+
+    func testColumnsFillThePageButNeverGoBelowAReadableWidth() {
+        let two = BoardLayout.frames(["a", "b"], width: 1200)
+        XCTAssertGreaterThan(two["a"]!.width, 340)
+        XCTAssertEqual(two["b"]!.maxX, 1200 - BoardLayout.inset, accuracy: 0.5, "the page is filled")
+        for count in 4...8 {
+            let ids = (0..<count).map(String.init), frames = BoardLayout.frames(ids, width: 1200)
+            XCTAssertTrue(ids.allSatisfy { frames[$0]!.width == 340 }, "\(count) columns scroll, they don't shrink")
+        }
+    }
+
+    func testColumnsAreAddedNamedMovedAndDeletedWithUndo() async {
+        await open([("a", 1)])
+        board.addColumn()
+        XCTAssertEqual(board.state.columns.count, 4, "nothing is added until it has a name")
+        undoable { board.finishRenaming("Review", undoManager: undo) }
+        let id = board.state.columns[3].id
+        undoable { board.move([card("a")], to: id, undoManager: undo) }
+        undoable { board.moveColumn(id, to: 0, undoManager: undo) }
+        XCTAssertEqual(board.snapshot.columns.first?.name, "Review")
+        undoable { board.deleteColumn(id, undoManager: undo) }
+        XCTAssertEqual(cards(BoardState.backlog), [card("a")])
+        undo.undo()
+        XCTAssertEqual(cards(id), [card("a")])
+    }
+
+    func testSelectionByKeyAndClick() async {
+        await open([("a", 1), ("b", 2), ("c", 3)])
+        board.moveSelection(.down) { _, _ in nil }
+        XCTAssertEqual(board.selection, [card("a")])
+        board.moveSelection(.down) { _, _ in nil }
+        XCTAssertEqual(board.selection, [card("b")])
+        board.select(card("c"), .shift)
+        XCTAssertEqual(board.selectedInOrder, [card("b"), card("c")])
+        XCTAssertEqual(board.targets(of: card("a")), [card("a")], "a right-click elsewhere is about that card")
+        board.escape()
+        XCTAssertTrue(board.selection.isEmpty)
+        XCTAssertTrue(app.boardActive, "Esc never leaves the page")
+    }
+
+    func testComingBackSelectsTheCardYouCameFrom() async {
+        await open([("a", 1), ("b", 2)])
+        board.open(card("b"))
+        board.clearSelection()
+        app.showBoard()
+        XCTAssertEqual(board.selection, [card("b")])
+        XCTAssertEqual(board.reveal?.card, card("b"))
+    }
+
+    func testThePageComesBackAfterARelaunch() async {
+        await open([("a", 1)])
+        await settle { app.uiState.string(UIStateStore.Key.boardTab) == nil }   // not before start()
+        app.start()
+        app.showBoard()
+        await settle { app.uiState.string(UIStateStore.Key.boardTab) == "active" }
+        let again = makeApp()
+        again.start()
+        XCTAssertTrue(again.boardActive)
+        again.openSessions.closeTab(again.openSessions.boardTab!.id)
+        await settle { again.uiState.string(UIStateStore.Key.boardTab) == nil }
+    }
+
+    func testAnUnreadableBoardIsKeptAside() async throws {
+        app.uiState.write("{broken", BoardModel.key)
+        let again = makeApp()
+        XCTAssertEqual(again.board.state, BoardState())
+        XCTAssertEqual(again.uiState.string(BoardModel.key + "_unreadable"), "{broken")
+    }
+
+    func testTheCardInHandOpensASpaceInItsOwnGroup() {
+        let one = Fixture.key("/one"), two = Fixture.key("/two")
+        func make(_ id: String, _ project: ProjectKey) -> BoardCard {
+            BoardCard(id: .planned(id), title: id, agent: .claude, project: project, status: .idle, hasTab: true, color: nil, age: "", brief: "", question: nil)
+        }
+        let column = BoardSnapshot.Column(id: "c", name: "C", collapsed: false, showsLastMessages: false,
+                                          groups: [.init(project: two, folded: false, cards: [make("x", two)])])
+        let hand = BoardDrag.Cards(ids: [.planned("a")], lead: make("a", one), size: CGSize(width: 200, height: 80))
+        let sections = BoardSection.sections(of: column, grouped: true, projects: [one, two], hand: hand,
+                                             target: .init(column: "c", before: nil))
+        XCTAssertEqual(sections.map(\.project), [one, two], "its project's own place, in the projects' order")
+        XCTAssertEqual(sections[0].items, [.gap(80)])
+        XCTAssertEqual(BoardDrag.candidates(in: column, for: hand, grouped: true), [])
+    }
+
+    /// The page lays out in a real window without growing it, in both looks.
+    func testThePageDrawsInAWindow() async {
+        await open([("a", 1), ("b", 2)])
+        board.toggleCollapsed(BoardState.waiting)
+        let host = NSHostingView(rootView: BoardView(board: board))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        await settle("cards are placed") { board.geometry.frame(.card(card("a"))) != nil }
+        let a = board.geometry.frame(.card(card("a")))!, b = board.geometry.frame(.card(card("b")))!
+        XCTAssertLessThan(a.maxY, b.minY)
+        XCTAssertEqual(host.frame.size, CGSize(width: 1000, height: 600))
+        XCTAssertNil(board.geometry.frame(.column(BoardState.waiting)), "a hidden column takes no room")
+        XCTAssertEqual(board.geometry.nearest(card("b"), [card("a")]), card("a"))
+        window.close()
+    }
+
+    /// A drag, as real mouse events through the application: the press on the
+    /// card, the moves the monitor follows, the release; and Esc.
+    func testDraggingACardToAnotherColumn() async throws {
+        await open([("a", 1), ("b", 2), ("c", 3)])
+        let host = NSHostingView(rootView: BoardView(board: board))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        // On screen to AppKit, off every display to anyone looking.
+        window.setFrameOrigin(NSPoint(x: -9000, y: -9000))
+        window.orderBack(nil)
+        let undo = try XCTUnwrap(window.undoManager)
+        host.layoutSubtreeIfNeeded()
+        await settle("cards are placed") { board.geometry.frame(.card(card("b"))) != nil }
+        func send(_ type: NSEvent.EventType, _ point: CGPoint) {
+            // The page's coordinates count from its top left corner.
+            let inWindow = board.geometry.root!.convert(point, to: nil)
+            NSApp.sendEvent(NSEvent.mouseEvent(with: type, location: inWindow, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+        }
+        let start = board.geometry.frame(.card(card("b")))!
+        let from = CGPoint(x: start.midX, y: start.midY)
+        let waiting = board.geometry.frame(.column(BoardState.waiting))!
+        let to = CGPoint(x: waiting.midX, y: waiting.minY + 120)
+
+        // Esc puts it back.
+        send(.leftMouseDown, from)
+        send(.leftMouseDragged, CGPoint(x: from.x + 20, y: from.y))
+        XCTAssertEqual(board.drag.cards?.ids, [card("b")])
+        BoardKeys.perform(.escape, on: board, undoManager: undo)
+        XCTAssertNil(board.drag.cards)
+        XCTAssertEqual(cards(BoardState.workingOn), [card("a"), card("b"), card("c")])
+
+        // The cards slide back: c is still over b's place for a moment.
+        await settle("each is back in its place") {
+            board.geometry.frame(.card(card("b"))) == start && (board.geometry.frame(.card(card("c")))?.minY ?? 0) > start.maxY
+        }
+        try? await Task.sleep(for: .milliseconds(250))
+        send(.leftMouseDown, from)
+        send(.leftMouseDragged, CGPoint(x: from.x + 20, y: from.y))
+        followDrag(send, to)
+        XCTAssertEqual(board.drag.target, .init(column: BoardState.waiting, before: nil))
+        if let directory = ProcessInfo.processInfo.environment["BOARD_TEST_SHOTS"] {
+            try? await Task.sleep(for: .milliseconds(300))
+            let image = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+            host.cacheDisplay(in: host.bounds, to: image)
+            try image.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: directory + "/drag.png"))
+        }
+        followDrag(send, to, end: true)
+        await settle("dropped") { !board.drag.active }
+        XCTAssertEqual(cards(BoardState.waiting), [card("b")])
+        undo.undo()
+        XCTAssertEqual(cards(BoardState.workingOn), [card("a"), card("b"), card("c")])
+    }
+
+    /// Grouped by project: a click on a project's bar folds it in every column,
+    /// also when its top is scrolled away, and a card dragged across lands in
+    /// its own project.
+    func testAProjectsBarFoldsItAndItsCardsCrossColumns() async throws {
+        await open((0..<8).map { ("a\($0)", 1) } + [("z", 2)], project: { $0 == "z" ? "/p/two" : "/p/one" })
+        let host = NSHostingView(rootView: BoardView(board: board))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        window.setFrameOrigin(NSPoint(x: -9000, y: -9000))
+        window.orderBack(nil)
+        func send(_ type: NSEvent.EventType, _ point: CGPoint) {
+            NSApp.sendEvent(NSEvent.mouseEvent(with: type, location: board.geometry.root!.convert(point, to: nil), modifierFlags: [],
+                                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                               context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+        }
+        let one = Fixture.key("/p/one")
+        await settle("panels are placed") { board.geometry.frame(.project(one)) != nil && board.geometry.frame(.card(card("a0"))) != nil }
+        let scroll = try XCTUnwrap(board.geometry.scrollView(.projects))
+        let top = scroll.convert(scroll.bounds, to: board.geometry.root!).minY
+
+        let first = try XCTUnwrap(cards(BoardState.workingOn).first), start = try XCTUnwrap(board.geometry.frame(.card(first)))
+        let waiting = try XCTUnwrap(board.geometry.frame(.column(BoardState.waiting)))
+        send(.leftMouseDown, CGPoint(x: start.midX, y: start.midY))
+        send(.leftMouseDragged, CGPoint(x: start.midX + 20, y: start.midY))
+        followDrag(send, CGPoint(x: waiting.midX, y: start.midY), end: true)
+        await settle("dropped") { !board.drag.active }
+        XCTAssertEqual(cards(BoardState.waiting), [first])
+        XCTAssertEqual(board.snapshot.card(first)?.project, one)
+
+        scroll.contentView.scroll(to: CGPoint(x: 0, y: 150))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        try? await Task.sleep(for: .milliseconds(200))
+        let bar = CGPoint(x: 300, y: top + 20)
+        send(.leftMouseDown, bar)
+        send(.leftMouseUp, bar)
+        XCTAssertEqual(board.state.foldedProjects, [one])
+        await settle("its bar is where it was clicked") {
+            board.geometry.frame(.project(one)).map { abs($0.minY - top) < 1 && $0.height < 60 } ?? false
+        }
+    }
+
+    private func followDrag(_ send: (NSEvent.EventType, CGPoint) -> Void, _ point: CGPoint, end: Bool = false) {
+        send(.leftMouseDragged, point)
+        if end { send(.leftMouseUp, point) }
+    }
+}

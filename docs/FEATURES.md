@@ -258,6 +258,7 @@ its own; Settings and History leave the highlight where it was.
   and the Board sit in one bordered frame, with the sidebar and the tab strip as
   the surface around it. The active tab opens into the panel.
 - **Only the terminal has a scroll bar** (ADR-073).
+
 The sidebar and tab bar form a two-part navigation model:
 
 - The sidebar contains discovered sessions, whether open or closed.
@@ -1045,6 +1046,87 @@ join and archived ones come back
   `⌘K`, `⌘P`, and `⌘/` are mutually exclusive — presenting one dismisses the
   others, and `⌘Y` and `⌘⇧Y` put them away too.
 
+## The Board (`⌘⇧B`)
+
+Sessions as cards in columns you arrange (ADR-071). It is a tab like History
+and Settings, first in the strip whatever project is in front, so it is always
+in the same place to go back to; it comes back after a relaunch if it was open.
+Home is unchanged.
+
+- **Columns.** Backlog, Working On, Waiting and Done to start with.
+  **Add Column**, at the top right, makes your own. **Display** beside it shows and hides them; double-click a name
+  to rename it, drag a heading to move it. With the pointer on a heading, the
+  crossed-out eye hides the column and **…** turns its cards' last replies off,
+  closes its tabs, and deletes it (its cards go to Backlog). Backlog, Working On and Done can be renamed, not deleted. Columns
+  are shared by all projects.
+- **Hidden columns** take no room on the page. **Display** lists every column with
+  its count and a switch, and a dot if an agent in a hidden one needs you. Columns
+  share the page's width down to 340 points each, then scroll sideways.
+- **What is on it.** Every session with an open tab, every one you put in a
+  column, and every one used in the last week. A session you never placed goes
+  to Working On, or to Backlog once its open tab has gone unused for a week; with
+  no tab it leaves the Board then. Sessions on a host are there too, with the
+  host's name. Archived projects are not.
+- **The column is yours; the mark and the dot are the agent's.** They are the
+  sidebar's: the agent's mark moves while it works, and an open session's dot
+  is green, gray, orange or red as in
+  [Notifications & activity](#notifications--activity). An agent that asks
+  something has its question on the card; otherwise the card has the first lines of its
+  last reply, and below them the git branch, unless it is the main one. A closed session is dimmer and has no
+  dot. The time is when you last used it. What an agent does never moves a card, except that giving a Backlog session new work moves it to Working On.
+- **Opening.** Double-click, Return, or right-click ▸ Open. A click only
+  selects. Space shows the selected card's last messages
+  beside it, until you scroll, click or press it again; the pointer alone shows nothing. Coming back from a tab selects its card.
+- **Moving.** Drag a card, or several (⌘-click, ⇧-click), or right-click ▸
+  Move To, which also reaches a hidden column.
+- **Done is the archive.** Moving a card to Done (`⌘⌫`) closes its tab and
+  archives the session; it asks first if the agent is working. Moving it out, or
+  opening it, unarchives. Done shows what you archived in the last week.
+- **Starting agents from here.** **+** after a column's last card opens a text box
+  in its place, and the card stays there: what the agent should do, over one row of
+  icons. The agents are at the left, one click to choose. The button at the right
+  says what will become of the message, **Draft**, **Send** or **Schedule**; its
+  arrow chooses, before or after you write, and nothing happens until you press the
+  button or `⌘↩`. Return is a new line. `⇥` goes from the text to the agents, the time
+  and the button (`⇧⇥` back): the arrows change what it is on, Return presses it, and
+  typing goes on in the text. In the calendar the arrows move the day or the hour, and
+  `⇥` goes between the two. Send runs the agent in the background while
+  you stay on the Board, so several can be started one after another, and the next
+  box starts with what you did last (in Backlog, a draft). The project is named only
+  where the page doesn't show it. The corner button opens the same text in a large
+  box over the dimmed page; `Esc` goes back to the small one. `Esc`
+  in the small box, or opening another, keeps what was written as a draft and never
+  sends it; × discards it, with Undo. Showing only another project
+  keeps it as a draft too, and says so. Drafts are saved as they are made,
+  and quitting keeps what is still in the box as one.
+- **Drafts.** Double-click edits one: it has no session to open until it is sent.
+  Right-click ▸ Send Now sends it.
+- **Scheduled messages.** The clock beside the button is dim until Schedule is chosen; it
+  then opens a month and the day's hours, and has the day and time beside it, with In 1
+  hour, This evening and Tomorrow morning above. The card shows a clock and when.
+  Temple must be running to send it, on any page. If its time went by more than ten
+  minutes ago (Temple closed, the Mac asleep, its host away) it is not sent: it is a
+  draft again, and a bar over the page says **Scheduled message not sent** until you
+  press **Show**, which selects it on the Board, or ×.
+- **Projects.** The row at the top left lists them, in the sidebar's order. A
+  click shows one project alone, ⌘-click several, **All Projects** everything. A
+  dot marks a project with an agent that needs you or has finished (orange), or
+  is working (green). Those that don't fit are in a menu at the end.
+- **By Project or Combined.** The Board opens by project: a block for each, apart
+  from the next, holding its cards in every column under a bar with its name. The
+  page scrolls as one, under the
+  columns' names. **Combined**, at the top right, puts all projects' cards
+  together, and each column then scrolls by itself, as it does with one project
+  chosen in the row at the top. A click on its bar collapses the project in every
+  column at once, ⌥-click all projects. The bar stays in view while its cards
+  scroll, and says what its agents are doing. Projects don't change places while
+  the pointer is over the Board. A card stays in its project when
+  dragged.
+- **⌘Z** undoes a move, a new or deleted card, a closed tab and every column
+  change. A tab it brings back is not running.
+
+`make demo-board` opens it with made-up sessions and stand-in agents.
+
 ## Notifications & activity
 
 Every open session has an activity dot in both its tab chip and sidebar row:
@@ -1369,7 +1451,7 @@ of truth.
 | **⌘N** | New session in a project you pick (default agent); `⌥⌘N` uses the second agent. |
 | **⌘⇧H** | Show the launcher/home page; existing tabs stay open. |
 | **⌘⇧[ / ⌘⇧]** | Previous / next tab in the strip, wrapping. |
-| **⌘1–8 / ⌘9** | Switch to session tab *N* in the active project / to its last session tab (History and Settings are not numbered). |
+| **⌘1–8 / ⌘9** | Switch to session tab *N* in the active project / to its last session tab (History, Settings and the Board are not numbered). |
 | **⌃⇥ / ⌃⇧⇥** | Tab switcher: last visited tab (hold ⌃ to walk the MRU list, ⇧ reverses mid-walk, release to land). |
 | **⌥⌘[ / ⌥⌘]** | Previous / next project; returns to the session last used there. |
 | **⌘Q** | Quit, draining every agent first; closing the window does the same. Asks first if an agent is mid-task. Agents on a host keep running. |
@@ -1377,11 +1459,13 @@ of truth.
 | **⌘F** | Find in the active terminal (bar over the top-right corner); on the History tab, its search. |
 | **⌘G / ⌘⇧G** | Next / previous match while the find bar is open. |
 | **⌘K / ⌘⇧P** | Command palette (`⌘⇧P` as in Cursor and VS Code): open sessions in the order you last visited them when empty; ranked search over everything when typed. |
+| **⌘⇧B** | The Board. Opens or focuses it; pressed on it, stays. |
+| **Arrows / ↩ / Space / ⌘⌫** | On the Board: move between cards / open the card, or edit a draft / preview it / move it to Done. |
 | **⌘Y** | History tab: every session on disk, by day. Opens or focuses it; pressed on it, stays. |
 | **⌘R / ⌘I / ⌘A** | On the History tab: refresh the snapshot / import the selection / select every row in view (from the list; in the search field ⌘A selects its text). |
 | **⌘⌫** | On the History tab: archive the selection, when every selected row can be (from the list; in the search field it deletes text). |
 | **⌘⇧Y** | Archived sessions, in History: the History tab in its Archived scope; pressed there, stays. |
-| **⌘/** | Open the Keyboard Shortcuts reference overlay: two columns, grouped New sessions, Tabs and App on the left, Navigation, Terminal and On the History tab on the right. |
+| **⌘/** | Open the Keyboard Shortcuts reference overlay: two columns, grouped New sessions, Tabs, On the Board and App on the left, Navigation, Terminal and On the History tab on the right. |
 | **⌘B** | Toggle the sidebar. |
 | **⌘,** | Open Settings as a tab. |
 | **Esc** | Dismiss the palette or shortcuts overlay from anywhere; close the find bar from its field; cancel busy-close confirmation. On the History tab: clear the search, then the "Archived just now" chip, then the selection, then go back. |

@@ -121,7 +121,8 @@ enum RemoteConversation {
             (lines, base) = (Data(), size)
         }
         return .read(ConversationRead(events: ConversationFormat.events(agent: agent, jsonl: lines, base: base),
-                                      start: base == 0 ? 0 : start, end: readFrom + Int64(body.count)))
+                                      start: base == 0 ? 0 : start, end: readFrom + Int64(body.count),
+                                      branch: ConversationFormat.branch(agent: agent, jsonl: lines)))
     }
 
     static func parseStatus(_ data: Data) -> Answer? {

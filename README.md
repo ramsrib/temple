@@ -47,6 +47,8 @@ on your PATH, and you can set a different path for each in Settings.
   projects.
 - `⌘K` jumps to any session by name. It runs commands too, such as Settings
   or Manage Hosts (start with `>` to list only commands).
+- The Board (`⌘⇧B`) shows your sessions as cards in columns you arrange, and
+  holds cards for work you haven't started yet.
 - History (`⌘Y`) lists every session on your disk by day, including ones you
   ran outside Temple.
 
@@ -73,6 +75,7 @@ The full list is in [docs/FEATURES.md](docs/FEATURES.md).
 | `⌘K` | Search sessions and run commands |
 | `⌃⇥` | Switch to the tab you last visited (hold `⌃` to keep going) |
 | `⌘P` | Switch projects |
+| `⌘⇧B` | Board: your sessions as cards in columns |
 | `⌘Y` | History: every session on disk, by day |
 | `⌘B` | Show or hide the sidebar |
 | `⌘/` | Show all keyboard shortcuts |

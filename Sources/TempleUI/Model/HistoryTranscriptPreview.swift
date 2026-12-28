@@ -26,6 +26,8 @@ struct HistoryTranscriptPreview: Equatable, Sendable {
     let extendedTurns: [HistoryConversationTurn]
     /// True when the conversation began before the bounded tail window.
     let truncatedEarlier: Bool
+    /// The git branch it was last on.
+    var branch: String?
 }
 
 /// Caches bounded `ConversationRead` previews keyed by `(locator, updatedAt)`
@@ -161,7 +163,8 @@ final class HistoryTranscriptPreviewLoader: @unchecked Sendable {
         return HistoryTranscriptPreview(
             recentTurns: recent,
             extendedTurns: extended,
-            truncatedEarlier: read.start > 0 || turns.count > extended.count
+            truncatedEarlier: read.start > 0 || turns.count > extended.count,
+            branch: read.branch
         )
     }
 

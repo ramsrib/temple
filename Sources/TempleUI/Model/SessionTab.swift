@@ -3,13 +3,15 @@ import TempleCore
 import TempleTerminalAPI
 
 /// What a tab represents. Session tabs run an agent process (ADR-010); the
-/// Settings and History tabs are the deliberate project-agnostic, process-less
+/// Settings, History and Board tabs are the deliberate project-agnostic, process-less
 /// exceptions ("utility" tabs): singletons, never persisted, shown in every
 /// project's strip.
 public enum TabKind: Hashable {
     case session
     case settings
     case history
+    /// Sessions as cards in columns the person arranges (ADR-071).
+    case board
 
     /// The chip's fixed title and symbol for a utility tab; nil for sessions.
     var utilityTitle: String? {
@@ -17,6 +19,7 @@ public enum TabKind: Hashable {
         case .session: nil
         case .settings: "Settings"
         case .history: "History"
+        case .board: "Board"
         }
     }
 
@@ -25,6 +28,7 @@ public enum TabKind: Hashable {
         case .session: nil
         case .settings: "gearshape"
         case .history: "clock.arrow.circlepath"
+        case .board: "rectangle.split.3x1"
         }
     }
 }

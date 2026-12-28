@@ -109,6 +109,9 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     /// does not.
     public var openedHandler: ((SessionOpen) -> JoinResult)?
     public var touchHandler: ((_ session: SessionKey, _ at: Date?) -> Void)?
+    /// The person gave a session's agent something to do (Return in its
+    /// terminal, typed or sent by the command line).
+    var workStartedHandler: ((_ session: SessionKey) -> Void)?
     /// A new session's tab went away before anything was sent to it.
     public var unstartedHandler: ((_ session: SessionKey) -> Void)?
     /// Whether a text field holds the window's keyboard right now (the
@@ -217,13 +220,16 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
 
     public var historyTab: SessionTab? { tabs.first { $0.kind == .history } }
 
+    public var boardTab: SessionTab? { tabs.first { $0.kind == .board } }
+
     /// Visible-row index of each project-agnostic utility chip — Settings,
     /// History (its ORDER is user-controlled via drag). A single GLOBAL offset
     /// per kind, not a per-project one: dragging the chip sets where it sits
     /// in the row, and switching projects keeps that offset, clamped to the
     /// new project's row length (so a short row can't push it off the end).
     /// Absent means "trailing" — the default, matching the original append
-    /// behavior. Runtime-only; not persisted across restarts (utility tabs are
+    /// behavior — except the Board, which starts at the front: it is where
+    /// you go back to, so it is at the same place whatever is open. Runtime-only; not persisted across restarts (utility tabs are
     /// never persisted — they're re-created on demand — so there's nothing to
     /// anchor a saved offset to).
     private var utilityRowOffsets: [TabKind: Int] = [:]
@@ -238,15 +244,19 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
         guard !utilities.isEmpty else { return sessions }
         var result = sessions
         let placed = utilities.enumerated().sorted { lhs, rhs in
-            let left = utilityRowOffsets[lhs.element.kind] ?? .max
-            let right = utilityRowOffsets[rhs.element.kind] ?? .max
+            let left = utilityRowOffset(lhs.element.kind)
+            let right = utilityRowOffset(rhs.element.kind)
             return left == right ? lhs.offset < rhs.offset : left < right
         }
         for (_, utility) in placed {
-            let offset = utilityRowOffsets[utility.kind] ?? .max
+            let offset = utilityRowOffset(utility.kind)
             result.insert(utility, at: min(max(offset, 0), result.count))
         }
         return result
+    }
+
+    private func utilityRowOffset(_ kind: TabKind) -> Int {
+        utilityRowOffsets[kind] ?? (kind == .board ? 0 : .max)
     }
 
     /// The tab of a session: its id on its host. A tab of the same id on
@@ -1140,6 +1150,35 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
         openUtility(.history)
     }
 
+    /// ⌘⇧B, View ▸ Board: open the Board, or focus it if it is open.
+    public func openBoard() {
+        openUtility(.board)
+    }
+
+    /// The Board was open when Temple quit. It comes back as its chip, and in
+    /// front only if it was, with nothing else chosen meanwhile.
+    func restoreBoard(active: Bool) {
+        guard boardTab == nil else { return }
+        let tab = SessionTab(kind: .board, sessionID: nil, agent: .claude, projectPath: "", title: "Board")
+        tabs.append(tab)
+        if active, activeTabID == nil { activeTabID = tab.id }
+    }
+
+    /// A tab put back without running anything: the chip a relaunch would
+    /// restore, for a session whose tab was closed (the Board's undo). While
+    /// the closed tab's agent is still ending, once it has.
+    func addInertTab(for session: Session) {
+        guard !isQuitting, let agent = session.agent, let directory = session.directory else { return }
+        if let existing = sessionTab(for: session.id) {
+            if closingTabIDs.contains(existing.id) { tabsAfterClose[session.id] = session }
+            return
+        }
+        tabs.append(SessionTab(kind: .session, sessionID: session.sessionID, agent: agent, projectPath: directory,
+                               title: session.displayTitle, isResume: true, host: session.host))
+        persist()
+    }
+    private var tabsAfterClose: [SessionKey: Session] = [:]
+
     /// Back to the tab that was active before the current one, closing
     /// nothing — the launcher if there is none.
     public func returnToPreviousTab() {
@@ -1604,6 +1643,7 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
         // After persist: the row must no longer be in a restorable tab.
         if tab.startedNothing, let key = tab.sessionKey { unstartedHandler?(key) }
         remoteTabs.tabRemoved(tab)
+        if let key = tab.sessionKey, let session = tabsAfterClose.removeValue(forKey: key) { addInertTab(for: session) }
     }
 
     private func selectNeighbor(removedProject: ProjectKey) {
@@ -2198,7 +2238,10 @@ extension OpenSessionsModel: TerminalSurfaceDelegate {
             }
         }
         if tab.remote != nil { remoteTabs.inputSubmitted(tab) }
-        if let key = tab.sessionKey { touchHandler?(key, nil) }
+        if let key = tab.sessionKey {
+            touchHandler?(key, nil)
+            workStartedHandler?(key)
+        }
         activeSinceSpawn.insert(tab.id)
         unsettledReattach.remove(tab.id)
         // An agent that reports its own state says when it starts working.

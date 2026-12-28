@@ -361,4 +361,15 @@ import Testing
         #expect(verdict.stopped)
         #expect(verdict.replies.map(\.text) == ["b done"])
     }
+
+    @Test func branchIsTheLastOneRecorded() {
+        func branch(_ agent: Agent, _ lines: String) -> String? { ConversationFormat.branch(agent: agent, jsonl: Data(lines.utf8)) }
+        let claude = #"{"type":"user","gitBranch":"main"}"# + "\n" + #"{"type":"assistant","gitBranch":"fix-login"}"# + "\n" + #"{"type":"cost-state"}"# + "\n"
+        #expect(branch(.claude, claude) == "fix-login")
+        #expect(branch(.claude, #"{"type":"user","gitBranch":""}"# + "\n") == nil)
+        #expect(branch(.codex, #"{"type":"session_meta","payload":{"git":{"branch":"docs"}}}"# + "\n" + #"{"type":"response_item","payload":{}}"# + "\n") == "docs")
+        #expect(branch(.codex, #"{"type":"response_item","payload":{}}"# + "\n") == nil)
+        #expect(branch(.antigravity, claude) == nil)
+    }
+
 }

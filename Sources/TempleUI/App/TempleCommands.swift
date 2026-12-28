@@ -133,6 +133,10 @@ public struct TempleCommands: Commands {
                 Label("Command Palette", systemImage: "command")
             }
             .keyboardShortcut("k")
+            Button { model.showBoard() } label: {
+                Label("Board", systemImage: "rectangle.split.3x1")
+            }
+            .keyboardShortcut("b", modifiers: [.command, .shift])
             Button { model.showHistory() } label: {
                 Label("Session History", systemImage: "clock.arrow.circlepath")
             }

@@ -60,15 +60,31 @@ public struct ConversationRead: Equatable, Sendable {
     /// agy: whether its summary says a turn is running; nil for the others,
     /// and when agy wrote no summary yet.
     public var running: Bool?
+    /// The git branch last recorded in what was read; nil when none was.
+    public var branch: String?
 
-    public init(events: [ConversationEvent], start: Int64, end: Int64, running: Bool? = nil) {
-        self.events = events; self.start = start; self.end = end; self.running = running
+    public init(events: [ConversationEvent], start: Int64, end: Int64, running: Bool? = nil, branch: String? = nil) {
+        self.events = events; self.start = start; self.end = end; self.running = running; self.branch = branch
     }
 }
 
 public enum ConversationFormat {
     /// The most of one message or reply kept; longer text ends with "…".
     public static let textLimit = 64 * 1024
+
+    /// The git branch on the last record that names one: Claude writes it on
+    /// every record, Codex once, in the session's first.
+    public static func branch(agent: Agent, jsonl data: Data) -> String? {
+        let mark = Data((agent == .claude ? "\"gitBranch\"" : "\"session_meta\"").utf8)
+        guard agent != .antigravity else { return nil }
+        for line in data.split(separator: UInt8(ascii: "\n")).reversed() where line.range(of: mark) != nil {
+            guard let record = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
+            let payload = record["payload"] as? [String: Any]
+            let branch = agent == .claude ? record["gitBranch"] : (payload?["git"] as? [String: Any])?["branch"]
+            if let branch = branch as? String, !branch.isEmpty { return branch }
+        }
+        return nil
+    }
 
     /// The events in JSONL bytes that start at `base` in the file. `data`
     /// starts at a line boundary; a last line without its newline is still

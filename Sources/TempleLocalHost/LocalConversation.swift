@@ -97,7 +97,8 @@ enum LocalConversation {
             (lines, base) = (Data(), size)
         }
         return ConversationRead(events: ConversationFormat.events(agent: agent, jsonl: lines, base: base),
-                                start: base == 0 ? 0 : start, end: readFrom + Int64(data.count))
+                                start: base == 0 ? 0 : start, end: readFrom + Int64(data.count),
+                                branch: ConversationFormat.branch(agent: agent, jsonl: lines))
     }
 
     /// The most steps one read takes, newest first.

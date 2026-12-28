@@ -177,7 +177,7 @@ struct HistoryInspectorView: View {
                 }
                 if let branch = row.gitBranch, !branch.isEmpty {
                     MetadataChipButton(
-                        systemImage: "arrow.triangle.branch",
+                        systemImage: nil,
                         label: branch,
                         monospaced: true,
                         highlighted: branchMatchesQuery
@@ -962,7 +962,8 @@ private struct InspectorCardModifier: ViewModifier {
 }
 
 private struct MetadataChipButton: View {
-    let systemImage: String
+    /// Nil draws a git branch, which SF Symbols lacks.
+    let systemImage: String?
     let label: String
     let monospaced: Bool
     let highlighted: Bool
@@ -974,8 +975,7 @@ private struct MetadataChipButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 4) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 10))
+                if let systemImage { Image(systemName: systemImage).font(.system(size: 10)) } else { BranchMark() }
                 Text(label)
                     .font(monospaced ? .system(size: 10.5, design: .monospaced) : .system(size: 11.5, weight: .medium))
                     .lineLimit(1)

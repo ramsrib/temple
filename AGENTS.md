@@ -11,6 +11,8 @@ domain his installed Temple uses.
 make demo        # fake session store in /private/tmp/temple-demo — no real projects
 make demo DEMO_PROJECTS=16  # the same, with a tab saved in 16 projects (⌘P overflowing)
 make demo-clean  # remove it
+make demo-board  # the Board, with stand-in agents that answer without running a real one; keeps its state
+make demo-board-clean  # remove that one (its own folder and settings)
 Scripts/demo-app.sh  # the bundled equivalent's app: a renamed copy of dist/Temple.app
 ```
 
@@ -52,7 +54,7 @@ Four traps, each hit for real:
   animation nothing outside the process can trigger without input injection:
   `kill -USR2 <pid>` toggles the sidebar (⌘B), `kill -INFO <pid>` folds/unfolds
   the first project. Fire USR1 in a 50ms loop right after either to get frames.
-  `TEMPLE_SNAPSHOT_PRESENT=palette|history|history-host|open-by-id|archived|shortcuts|picker|hosts|hosts-add|tab-switcher|project-switcher|project-switcher-end|drag-session|usage-card` opens that
+  `TEMPLE_SNAPSHOT_PRESENT=board|board-combined|board-display|board-schedule|board-schedule-time|board-writing|board-tooltip|palette|history|history-host|open-by-id|archived|shortcuts|picker|hosts|hosts-add|tab-switcher|project-switcher|project-switcher-end|drag-session|usage-card` opens that
   panel two seconds after launch (`picker-choose-folder` also arrows its
   selection to the last row, in-process), for snapshots of rows no key chord can be posted to reach.
   **Keep the window at least partly uncovered while snapshotting:** a fully

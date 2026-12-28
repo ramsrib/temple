@@ -49,6 +49,7 @@ struct ShortcutsView: View {
         .init(keys: "⌘P", action: "Switch project — hold ⌘ and tap P to walk, release to land"),
         .init(keys: "⌥⌘[ / ⌥⌘]", action: "Previous / next project (returns to its last session)"),
         .init(keys: "⌘K / ⌘⇧P", action: "Command palette (open sessions, search sessions, > for commands)"),
+        .init(keys: "⌘⇧B", action: "Board: your sessions as cards in columns"),
         .init(keys: "⌘Y", action: "Session history"),
         .init(keys: "⌘⇧Y", action: "Archived sessions, in History"),
         .init(keys: "↑↓", action: "Move through the sidebar"),
@@ -63,6 +64,16 @@ struct ShortcutsView: View {
         .init(keys: "⌘C", action: "Copy the selection's resume commands"),
         .init(keys: "⌘⌫", action: "Archive the selection"),
         .init(keys: "⌘Z", action: "Undo an import, archive or restore"),
+    ]
+
+    private static let board: [Shortcut] = [
+        .init(keys: "↑↓←→", action: "Move between cards"),
+        .init(keys: "↩", action: "Open the card's session, or edit a draft"),
+        .init(keys: "Space", action: "Preview the card"),
+        .init(keys: "⌘⌫", action: "Move to Done: closes the tab, archives the session"),
+        .init(keys: "⇥", action: "From a message to its agent, time and button; arrows change them"),
+        .init(keys: "⌘↩", action: "Send, schedule or save the message"),
+        .init(keys: "⌘Z", action: "Undo a move, a new card or a column change"),
     ]
 
     private static let app: [Shortcut] = [
@@ -95,6 +106,7 @@ struct ShortcutsView: View {
                         VStack(alignment: .leading, spacing: 22) {
                             section("New sessions", newSessions)
                             section("Tabs", Self.tabs)
+                            section("On the Board", Self.board)
                             section("App", Self.app)
                         }
                         .frame(width: Self.columnWidth)

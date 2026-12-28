@@ -100,6 +100,10 @@ struct CommandPaletteView: View {
                            shortcut: "⌘O", keywords: ["directory"]) {
                 model.openProjectFolder()
             },
+            PaletteCommand(id: "cmd.board", title: "Board", symbol: "rectangle.split.3x1",
+                           shortcut: "⌘⇧B", keywords: ["kanban", "columns", "organize"]) {
+                model.showBoard()
+            },
             PaletteCommand(id: "cmd.history", title: "Session History", symbol: "clock.arrow.circlepath",
                            shortcut: "⌘Y", keywords: ["history", "import"]) {
                 model.showHistory()

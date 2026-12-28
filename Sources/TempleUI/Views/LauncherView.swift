@@ -235,6 +235,8 @@ struct LauncherView: View {
             HStack(spacing: 0) {
                 KeyHint(key: "⌘K", label: "Search Sessions") { model.toggleCommandPalette() }
                 Spacer(minLength: 12)
+                KeyHint(key: "⌘⇧B", label: "Board") { model.showBoard() }
+                Spacer(minLength: 12)
                 KeyHint(key: "⌘Y", label: "History") { model.showHistory() }
                 Spacer(minLength: 12)
                 KeyHint(key: "⌘/", label: "Keyboard Shortcuts") { model.toggleShortcuts() }

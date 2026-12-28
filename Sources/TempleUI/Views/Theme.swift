@@ -178,6 +178,18 @@ enum Palette {
     /// while keeping open rows clearly dominant.
     static let closedRowText = mono(light: 0, 0.54, dark: 1, 0.58)
 
+    /// The Board: columns sit below the page and cards lie on them, in both
+    /// appearances. Adding white for each layer in dark gave four mid grays
+    /// a shade apart, the emptiest of them (a project's bar) the brightest.
+    static let laneFill = mono(light: 0.0, 0.035, dark: 0.0, 0.42)
+    static let laneBar = mono(light: 0.0, 0.085, dark: 1.0, 0.055)
+    static let laneCard = Color(light: .windowBackgroundColor,
+                                dark: NSColor(srgbRed: 0.125, green: 0.125, blue: 0.134, alpha: 1))
+    /// The edge of a card under the pointer, and of a selected one: a step
+    /// or two past `hairline`, never a ring. The card's words come first.
+    static let cardEdgeHover = mono(light: 0.0, 0.17, dark: 1.0, 0.17)
+    static let cardEdgeSelected = mono(light: 0.0, 0.27, dark: 1.0, 0.24)
+
     /// The window's own background, opaque: pages (History), popovers and
     /// the small bars that float over a terminal. The translucent material
     /// read as a muddy gray unrelated to the rest of the app.

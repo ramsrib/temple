@@ -1,0 +1,1310 @@
+import Combine
+import Foundation
+import SwiftUI
+import TempleCore
+
+/// One card as drawn.
+struct BoardCard: Equatable, Identifiable {
+    /// What the ring beside the title says.
+    enum Status: Equatable {
+        case notStarted, idle, working
+        /// It finished while you were elsewhere, and says so itself.
+        case finished
+        /// It asks something, or rang and didn't say why.
+        case needsYou
+        case exited, done
+    }
+
+    let id: BoardCardID
+    var title: String
+    var agent: Agent?
+    var project: ProjectKey?
+    var status: Status
+    /// Open in a tab. A closed session's card is a step quieter.
+    var hasTab: Bool
+    /// The agent itself says it is working, which is when its mark moves
+    /// anywhere in the app (`SessionTab.agentReportsWorking`).
+    var reportsWorking = false
+    var color: TabColorMark?
+    /// "Not started", "Used 2d ago" ("Active" was read as the agent's doing,
+    /// not the person's: cold read, 2026-12-28).
+    var age: String
+    /// The same on the card, as the sidebar puts it: "2d".
+    var brief: String
+    /// What a blocked agent asks, in its own words.
+    var question: String?
+    /// A message Temple sends by itself at a time.
+    var scheduled = false
+
+    /// The one thing worth saying about cards that are out of sight.
+    static func standout(_ cards: [BoardCard]) -> Status? {
+        let statuses = Set(cards.map(\.status))
+        return [.needsYou, .finished, .working].first(where: statuses.contains)
+    }
+}
+
+/// The Board as drawn: columns of cards, already ordered and filtered.
+struct BoardSnapshot: Equatable {
+    struct Group: Equatable, Identifiable {
+        let project: ProjectKey?
+        let folded: Bool
+        let cards: [BoardCard]
+        var id: String { project.map { "\($0.host.rawValue)\u{1F}\($0.path)" } ?? "" }
+    }
+
+    struct Column: Equatable, Identifiable {
+        let id: String
+        let name: String
+        let collapsed: Bool
+        let showsLastMessages: Bool
+        /// One group, with no heading, unless grouped by project.
+        let groups: [Group]
+        var cards: [BoardCard] { groups.flatMap(\.cards) }
+        /// The cards on screen: not those in a folded group.
+        var shown: [BoardCard] { groups.filter { !$0.folded }.flatMap(\.cards) }
+        var count: Int { groups.reduce(0) { $0 + $1.cards.count } }
+        var canDelete: Bool { !BoardState.fixed.contains(id) }
+    }
+
+    var columns: [Column] = []
+    /// Every project with a card, for the filter.
+    var projects: [ProjectKey] = []
+    /// What is worth knowing about each, whatever the filter hides: an agent
+    /// that needs the person, one that finished, one at work.
+    var standouts: [ProjectKey: BoardCard.Status] = [:]
+    var grouped = false
+
+    /// A project's cards, whatever their column.
+    func cards(of project: ProjectKey?) -> [BoardCard] { columns.flatMap(\.cards).filter { $0.project == project } }
+
+    func card(_ id: BoardCardID) -> BoardCard? {
+        columns.lazy.flatMap(\.cards).first { $0.id == id }
+    }
+
+    func column(of id: BoardCardID) -> Column? {
+        columns.first { $0.groups.contains { $0.cards.contains { $0.id == id } } }
+    }
+}
+
+/// The Board page (ADR-071): sessions as cards in columns the person arranges.
+///
+/// The column is theirs, the ring on the card is the agent's: what an agent
+/// is doing never moves a card, except that giving a Backlog session new work
+/// takes it out of Backlog. It reads `session_state` rows and open tabs, and
+/// writes only its own `ui_state` value; opening, closing and archiving go
+/// through the same model calls the sidebar and the tab strip use.
+@MainActor
+public final class BoardModel: ObservableObject {
+    @Published private(set) var snapshot = BoardSnapshot()
+    @Published private(set) var selection: Set<BoardCardID> = []
+    /// Where ⇧-click and the arrows start from.
+    private(set) var cursor: BoardCardID?
+    /// Only these projects' cards; empty is all of them. Not saved: a filter
+    /// left on would hide work.
+    @Published var filter: Set<ProjectKey> = [] {
+        didSet {
+            guard filter != oldValue else { return }
+            // Its project is no longer shown: the message waits there as a
+            // draft, and the page says so, for it is out of sight.
+            if let project = composer?.project, !filter.isEmpty, !filter.contains(project), keepUnfinished() {
+                say("Draft saved in \(project.name)")
+            }
+            selection = []
+            refresh()
+        }
+    }
+    @Published var composer: Composer?
+    /// The Display panel, under its button in the header.
+    @Published var displayPresented = false
+    private var scheduleTimer: Timer?
+    @Published var renaming: Renaming?
+    @Published private(set) var notice: Notice?
+    @Published var question: DoneQuestion?
+    @Published private(set) var lastMessages: [BoardCardID: Said] = [:]
+
+    /// What a transcript's end says about a session.
+    struct Said: Equatable {
+        var you: String?, reply: String?
+        /// Nil on the main branch: it would be on nearly every card.
+        var branch: String?
+    }
+    /// Asks the page to bring a card into view.
+    @Published private(set) var reveal: Reveal?
+    /// The page's tooltip is asked for by key (Space) for the selected card.
+    @Published var peek: BoardCardID?
+
+    /// The card being written, or a not-started one being edited.
+    struct Composer: Equatable {
+        var column: String
+        var editing: String?
+        var text = ""
+        var project: ProjectKey?
+        var agent: Agent
+        /// Opened from the +, at the end of the column, or from its heading.
+        /// The box is where the button was, and the card stays there.
+        var atTop = false
+        /// In the large box over the page.
+        var expanded = false
+        /// What the button will do. Choosing one does nothing by itself.
+        var outcome = Outcome.draft
+        /// The panel with the day and time is open from the clock.
+        var picksTime = false { didSet { if picksTime { picksHour = false } } }
+        /// The arrows are on its hours, not its days.
+        var picksHour = false
+        /// Where ⇥ has gone; nil is the text, which keeps the caret and takes
+        /// whatever is typed.
+        var control: Control?
+    }
+
+    /// What ⇥ goes to under a message, in the order it is drawn.
+    enum Control { case agent, project, time, action }
+
+    struct Renaming: Equatable {
+        /// One opening of the field: one that is closing must not finish the
+        /// one opened after it.
+        let id = UUID()
+        var column: String
+        var isNew: Bool
+    }
+    struct Notice: Equatable { var text: String; var offersUndo: Bool; let serial: Int }
+    struct Reveal: Equatable { let card: BoardCardID; let serial: Int }
+
+    /// Moving to Done would stop agents that are working.
+    struct DoneQuestion: Equatable {
+        var cards: [BoardCardID]
+        var slot: BoardState.Slot
+        var working: [String]
+        /// One of them is on a host, where Temple can't always tell.
+        var uncertain = false
+        var title: String {
+            let verb = uncertain ? "may still be" : working.count == 1 ? "is still" : "are still"
+            return working.count == 1 ? "This agent \(verb) working" : "\(working.count) agents \(verb) working"
+        }
+        var message: String {
+            working.count == 1 ? "Moving “\(working[0])” to Done stops it." : "Moving these sessions to Done stops them."
+        }
+    }
+
+    private(set) var state = BoardState()
+    /// Where the page's cards and columns are on screen, and the drag that
+    /// moves them. Kept here so its scroll positions outlive the page's view.
+    let geometry = BoardGeometry()
+    private(set) lazy var drag = BoardDrag(board: self)
+    private unowned let app: AppModel
+    private var cancellables: Set<AnyCancellable> = []
+    private var clock: Timer?
+    private var refreshScheduled = false
+    private var serial = 0
+    private var noticeTask: Task<Void, Never>?
+    /// A drag holds the cards still: what changes meanwhile shows when it ends.
+    var held = false { didSet { if oldValue, !held { refresh() } } }
+    /// Planned cards whose agent is starting, by tab: the card stays saved
+    /// until the agent has its first message, so a launch that fails loses
+    /// nothing the person wrote.
+    private var starting: [UUID: String] = [:]
+    /// Planned cards that became sessions this run (an undo doesn't bring
+    /// them back as not started).
+    private var startedCards: Set<String> = []
+    /// Tabs started from a card whose session id is not known yet: the
+    /// column their card had.
+    private var tabColumns: [UUID: String] = [:]
+    /// Sessions on their way to Done: shown there while their agent stops,
+    /// and archived once it has (never from under their own tab).
+    private var finishing: [SessionKey: Task<Void, Never>] = [:]
+    var finishTimeout: Duration = .seconds(25)
+    static let key = "board"
+
+    init(app: AppModel) {
+        self.app = app
+        geometry.onScroll = { [weak self] in if self?.peek != nil { self?.peek = nil } }
+        load()
+        // The app's own changes too: where a transcript is comes from there.
+        app.overlay.objectWillChange.merge(with: app.objectWillChange).receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.scheduleRefresh() }.store(in: &cancellables)
+        app.openSessions.$tabs
+            .map { Publishers.MergeMany($0.map { $0.objectWillChange.map { _ in () } }).prepend(()) }
+            .switchToLatest()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.scheduleRefresh() }.store(in: &cancellables)
+        app.openSessions.workStartedHandler = { [weak self] key in self?.workStarted(key) }
+    }
+
+    /// The page is on screen: nothing is worked out while it is not.
+    /// The pointer is over the page: no project changes places under it.
+    var pointerInside = false { didSet { if oldValue, !pointerInside { refresh() } } }
+    private(set) var shown = false
+    /// The last `reveal` the page acted on: coming back to it doesn't scroll
+    /// to an old one again.
+    var revealed = 0
+
+    // MARK: Saving
+
+    private func load() {
+        guard let text = app.uiState.string(Self.key) else { return }
+        do {
+            state = try BoardState.decode(text)
+        } catch {
+            // Kept beside the new one, never written over: it holds cards the
+            // person wrote.
+            TempleUILog.db.error("board not readable, starting over: \(String(describing: error), privacy: .public)")
+            app.uiState.write(text, Self.key + "_unreadable")
+        }
+    }
+
+    private func save(_ next: BoardState) {
+        guard next != state else { return }
+        state = next
+        do { app.uiState.write(try next.encoded(), Self.key) } catch {
+            TempleUILog.db.error("board not saved: \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    /// A change to how the page is looked at: saved, not undoable.
+    private func adjust(_ change: (inout BoardState) -> Void) {
+        var next = state
+        change(&next)
+        save(next)
+        refresh()
+    }
+
+    // MARK: The snapshot
+
+    /// The page came to the front, or left it. Its ages are kept current only
+    /// while it shows.
+    func shownChanged(_ shown: Bool) {
+        clock?.invalidate(); clock = nil
+        self.shown = shown
+        guard shown else { peek = nil; return }
+        refresh()
+        let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        clock = timer
+    }
+
+    /// Working agents retitle about once a second: many changes, one pass.
+    private func scheduleRefresh() {
+        guard !refreshScheduled else { return }
+        refreshScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            self?.refreshScheduled = false
+            self?.refresh()
+        }
+    }
+
+    func refresh() {
+        settleStarts()
+        guard !held, shown else { return }
+        let next = makeSnapshot()
+        if next != snapshot { snapshot = next }
+        let known = Set(next.columns.flatMap(\.cards).map(\.id))
+        if !selection.isSubset(of: known) { selection.formIntersection(known) }
+        if let peek, !known.contains(peek) { self.peek = nil }
+        readLastMessages()
+    }
+
+    /// The row as it is now, with what the engine last found of its
+    /// transcript. (`AppModel.sessions` is rebuilt a moment after a write, so
+    /// a card just archived would flash back to where it was.)
+    private func session(_ key: SessionKey) -> Session? {
+        app.overlay.rows[key].map { Session(state: $0, resolution: app.presentedByID[key]?.resolution) }
+    }
+
+    private func facts(_ session: Session, hasTab: Bool) -> BoardState.Facts {
+        .init(archived: session.state.archived,
+              archivedAt: session.archivedByTemple ? nil : session.state.archivedAt,
+              lastUsed: session.sortDate, hasTab: hasTab)
+    }
+
+    /// Every card on the Board and its column, unfiltered.
+    private func placedCards(now: Date) -> [String: [(card: BoardCard, date: Date)]] {
+        var columns: [String: [(card: BoardCard, date: Date)]] = [:]
+        var tabs: [SessionKey: SessionTab] = [:]
+        for tab in app.openSessions.tabs where tab.kind == .session {
+            if let key = tab.sessionKey {
+                tabs[key] = tab
+            } else if !app.openSessions.isProjectArchived(tab.projectKey) {
+                let id = BoardCardID.tab(tab.id)
+                let planned = starting[tab.id].flatMap { id in state.planned.first { $0.id == id } }
+                columns[tabColumns[tab.id] ?? BoardState.workingOn, default: []].append((BoardCard(
+                    id: id, title: planned?.text ?? app.tabDisplayTitle(tab), agent: tab.agent,
+                    project: tab.projectPath.isEmpty ? nil : tab.projectKey, status: Self.status(tab), hasTab: true, reportsWorking: tab.agentReportsWorking,
+                    color: nil, age: "Used just now", brief: "now", question: Self.question(tab)), tab.spawnedAt ?? now))
+            }
+        }
+        for session in app.overlay.rows.keys.compactMap(session) {
+            if let project = session.project, app.overlay.isProjectArchived(project) { continue }
+            let tab = tabs[session.id]
+            let ending = finishing[session.id] != nil
+            guard let column = ending ? BoardState.done
+                : state.column(of: session.id, facts(session, hasTab: tab != nil), now: now) else { continue }
+            let done = column == BoardState.done
+            let used = session.sortDate
+            columns[column, default: []].append((BoardCard(
+                id: .session(session.id), title: app.displayTitle(session), agent: session.agent,
+                project: session.project, status: done ? .done : tab.map(Self.status) ?? .idle,
+                hasTab: tab != nil && !done, reportsWorking: !done && tab?.agentReportsWorking == true,
+                color: app.overlay.color(for: session.id).flatMap(TabColorMark.init(rawValue:)),
+                age: Self.age(used, now: now), brief: used > .distantPast ? RelativeTime.compact(from: used, now: now) : Self.age(used, now: now),
+                question: done ? nil : tab.flatMap(Self.question)),
+                done ? session.state.archivedAt ?? now : used))
+        }
+        let hidden = Set(starting.values)
+        for planned in state.planned where !hidden.contains(planned.id) {
+            let column = state.columns.contains { $0.id == planned.column } && planned.column != BoardState.done
+                ? planned.column : BoardState.backlog
+            columns[column, default: []].append((BoardCard(
+                id: .planned(planned.id), title: planned.text, agent: planned.agent, project: planned.project,
+                status: .notStarted, hasTab: false, color: nil,
+                age: planned.sendsAt.map { "Scheduled for \(Self.when($0, now: now))" } ?? "Draft",
+                brief: planned.sendsAt.map { Self.when($0, now: now) } ?? "Draft", question: nil, scheduled: planned.sendsAt != nil), planned.createdAt))
+        }
+        return columns
+    }
+
+    /// A column's whole list in its order, whatever the filter hides.
+    private func order(in column: String, _ placed: [String: [(card: BoardCard, date: Date)]]) -> [BoardCardID] {
+        BoardState.arranged((placed[column] ?? []).map { ($0.card.id, $0.date) },
+                            order: state.columns.first { $0.id == column }?.order ?? [])
+    }
+
+    /// The sidebar's project order, so a project is where it is there. Under
+    /// the pointer the projects shown keep their places, as in the sidebar,
+    /// and one that is new takes its own among them.
+    private func projectOrder(_ projects: Set<ProjectKey>) -> [ProjectKey] {
+        let rank = Dictionary(app.sidebarProjectOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+        func before(_ a: ProjectKey, _ b: ProjectKey) -> Bool {
+            let (left, right) = (rank[a] ?? .max, rank[b] ?? .max)
+            return left == right ? a.displayName.localizedStandardCompare(b.displayName) == .orderedAscending : left < right
+        }
+        let sorted = projects.sorted(by: before)
+        guard pointerInside else { return sorted }
+        var order = snapshot.projects.filter(projects.contains)
+        for project in sorted where !order.contains(project) {
+            order.insert(project, at: order.firstIndex { before(project, $0) } ?? order.endIndex)
+        }
+        return order
+    }
+
+    private func makeSnapshot() -> BoardSnapshot {
+        let placed = placedCards(now: app.now())
+        let projects = projectOrder(Set(placed.values.flatMap { $0 }.compactMap(\.card.project)))
+        // One project alone has nothing to be told apart from: its columns
+        // scroll by themselves.
+        let grouped = state.groupsByProject && filter.count != 1
+        return BoardSnapshot(columns: state.columns.map { column in
+            let cards = Dictionary((placed[column.id] ?? []).map { ($0.card.id, $0.card) }, uniquingKeysWith: { a, _ in a })
+            let list = order(in: column.id, placed).compactMap { cards[$0] }.filter { filter.isEmpty || $0.project.map(filter.contains) == true }
+            let groups: [BoardSnapshot.Group]
+            if grouped {
+                let byProject = Dictionary(grouping: list, by: \.project)
+                groups = (projects.map(Optional.some) + [nil]).compactMap { project in
+                    byProject[project].map { cards in
+                        .init(project: project, folded: project.map(state.foldedProjects.contains) ?? false, cards: cards)
+                    }
+                }
+            } else {
+                groups = list.isEmpty ? [] : [.init(project: nil, folded: false, cards: list)]
+            }
+            return .init(id: column.id, name: column.name, collapsed: column.collapsed,
+                         showsLastMessages: column.showsLastMessages, groups: groups)
+        }, projects: projects, standouts: Dictionary(grouping: placed.values.flatMap { $0 }.map(\.card).filter { $0.project != nil },
+                                                     by: { $0.project! }).compactMapValues(BoardCard.standout),
+            grouped: grouped)
+    }
+
+    static func status(_ tab: SessionTab) -> BoardCard.Status {
+        switch tab.activity {
+        case .running: .working
+        case .idle: .idle
+        case .needsAttention: tab.programStatus.map { [.done, .idle].contains($0.report.state) } == true ? .finished : .needsYou
+        case .exited: .exited
+        }
+    }
+
+    private static func question(_ tab: SessionTab) -> String? {
+        guard tab.activity == .needsAttention, let report = tab.programStatus?.report, report.state == .blocked,
+              let message = report.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty else { return nil }
+        return message
+    }
+
+    static func age(_ date: Date, now: Date) -> String {
+        guard date > .distantPast else { return "Nothing sent yet" }
+        let age = RelativeTime.compact(from: date, now: now)
+        return age == "now" ? "Used just now" : "Used \(age) ago"
+    }
+
+    // MARK: Last messages
+
+    private var reading: [BoardCardID: Date] = [:]
+
+    /// Reads the ends of the shown cards' transcripts, each again only once
+    /// its session has been used since. One after the other: it is most of
+    /// the Board at the first look, and some may be on a host.
+    private func readLastMessages() {
+        guard shown else { return }
+        for column in snapshot.columns where !column.collapsed {
+            for card in column.shown {
+                guard let key = card.id.session, let session = session(key), reading[card.id] != session.sortDate,
+                      session.transcript != nil else { continue }   // not found yet: asked again when it is
+                reading[card.id] = session.sortDate
+                toRead.append(card.id)
+            }
+        }
+        guard reader == nil, !toRead.isEmpty else { return }
+        reader = Task { [weak self] in
+            while let id = self?.nextToRead() {
+                guard let said = await self?.conversation(id), let self, self.lastMessages[id] != said else { continue }
+                self.lastMessages[id] = said
+            }
+            self?.reader = nil
+        }
+    }
+
+    private var toRead: [BoardCardID] = []
+    private var reader: Task<Void, Never>?
+    private func nextToRead() -> BoardCardID? { toRead.isEmpty ? nil : toRead.removeFirst() }
+
+    /// The last thing the person said in a session and the agent's answer,
+    /// as plain text, and the branch it was on.
+    func conversation(_ card: BoardCardID) async -> Said? {
+        guard let key = card.session, let session = session(key), let agent = session.agent,
+              let locator = session.transcript else { return nil }
+        guard let preview = await HistoryTranscriptPreviewLoader.shared.load(
+            locator: locator, agent: agent, updatedAt: session.sortDate,
+            readConversation: app.history.readConversation) else { return nil }
+        func last(_ role: HistoryConversationTurn.Role) -> String? {
+            preview.recentTurns.last { $0.role == role }.map { Self.plain($0.text) }
+        }
+        return Said(you: last(.user), reply: last(.assistant),
+                    branch: preview.branch.flatMap { ["main", "master", "HEAD"].contains($0) ? nil : $0 })
+    }
+
+    /// Markdown's marks taken out: a card has no room to draw them.
+    static func plain(_ text: String) -> String {
+        var lines: [String] = []
+        for raw in text.components(separatedBy: .newlines) {
+            var line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("```") { continue }
+            while line.hasPrefix("#") { line.removeFirst() }
+            if line.hasPrefix("- ") || line.hasPrefix("* ") { line = String(line.dropFirst(2)) }
+            line = line.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
+                .trimmingCharacters(in: .whitespaces)
+            if !line.isEmpty { lines.append(line) }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    // MARK: Selection
+
+    enum Click { case plain, command, shift }
+
+    func select(_ id: BoardCardID, _ click: Click = .plain) {
+        peek = nil
+        switch click {
+        case .plain:
+            selection = [id]; cursor = id
+        case .command:
+            if selection.remove(id) == nil { selection.insert(id) }
+            cursor = id
+        case .shift:
+            guard let cursor, let column = snapshot.column(of: id), column.shown.contains(where: { $0.id == cursor }) else {
+                return select(id)
+            }
+            let ids = column.shown.map(\.id)
+            guard let from = ids.firstIndex(of: cursor), let to = ids.firstIndex(of: id) else { return }
+            selection = Set(ids[min(from, to)...max(from, to)])
+        }
+    }
+
+    func clearSelection() { if !selection.isEmpty { selection = [] }; peek = nil }
+
+    /// The selection when `id` is in it, else `id` alone, in screen order:
+    /// what a right-click or a drag that starts on `id` is about.
+    func targets(of id: BoardCardID) -> [BoardCardID] {
+        guard selection.contains(id) else { return [id] }
+        return selectedInOrder
+    }
+
+    var selectedInOrder: [BoardCardID] {
+        snapshot.columns.filter { !$0.collapsed }.flatMap(\.shown).map(\.id).filter(selection.contains)
+    }
+
+    enum Direction { case up, down, left, right }
+
+    /// The arrows. Sideways lands on the card at about the same height
+    /// (`nearest`, answered by the page), past empty and collapsed columns.
+    func moveSelection(_ direction: Direction, nearest: (BoardCardID, [BoardCardID]) -> BoardCardID?) {
+        let columns = snapshot.columns.filter { !$0.collapsed && !$0.shown.isEmpty }
+        guard let cursor, selection.contains(cursor),
+              let at = columns.firstIndex(where: { $0.shown.contains { $0.id == cursor } }) else {
+            if let first = columns.first?.shown.first { select(first.id); show(first.id) }
+            return
+        }
+        let ids = columns[at].shown.map(\.id), row = ids.firstIndex(of: cursor) ?? 0
+        let wasPeeking = peek != nil
+        let next: BoardCardID? = switch direction {
+        case .up: row > 0 ? ids[row - 1] : nil
+        case .down: row + 1 < ids.count ? ids[row + 1] : nil
+        case .left, .right:
+            columns.indices.contains(at + (direction == .left ? -1 : 1))
+                ? { let other = columns[at + (direction == .left ? -1 : 1)].shown.map(\.id)
+                    return nearest(cursor, other) ?? other[min(row, other.count - 1)] }() : nil
+        }
+        guard let next else { return }
+        select(next)
+        show(next)
+        if wasPeeking { peek = next }
+    }
+
+    private func show(_ id: BoardCardID) {
+        serial += 1
+        reveal = Reveal(card: id, serial: serial)
+    }
+
+    /// The Board was opened from a session's tab: its card is the selected
+    /// one, in view.
+    func returned(from tab: SessionTab?) {
+        shownChanged(true)
+        guard let tab, tab.kind == .session else { return }
+        let id = tab.sessionKey.map(BoardCardID.session) ?? .tab(tab.id)
+        guard let column = snapshot.column(of: id), !column.collapsed, column.shown.contains(where: { $0.id == id }) else { return }
+        select(id)
+        show(id)
+    }
+
+    /// Esc: the tooltip, then the selection. Never away from the page: it is
+    /// a place to stay, and ⌃⇥ is the way back.
+    /// A field left open without the keyboard goes first.
+    func escape() {
+        if renaming != nil || composer != nil { stopWriting() } else if peek != nil { peek = nil } else { clearSelection() }
+    }
+
+    func togglePeek() {
+        guard let cursor, selection == [cursor] else { return }
+        peek = peek == cursor ? nil : cursor
+    }
+
+    // MARK: Opening
+
+    func openSelected() {
+        guard let cursor, selection.contains(cursor) else { return }
+        open(cursor)
+    }
+
+    func open(_ id: BoardCardID) {
+        peek = nil
+        switch id {
+        // Nothing has been sent, so there is no session to open.
+        case .planned(let planned): edit(planned)
+        case .tab(let tab): app.openSessions.activate(tabID: tab)
+        case .session(let key):
+            guard finishing[key] == nil, let session = session(key) else { return }
+            if session.canResume {
+                app.openSessions.openSession(session)
+            } else if let tab = app.openSessions.openTab(for: key) {
+                app.openSessions.activate(tab)
+            } else {
+                say("Temple doesn’t know which folder this session ran in, so it can’t open it.")
+            }
+        }
+    }
+
+    /// Send a card's text to a new agent, in the background: the person stays
+    /// on the Board, where the card shows it.
+    func start(_ id: String) {
+        guard let card = state.planned.first(where: { $0.id == id }), !starting.values.contains(id) else { return }
+        guard app.canStartSession(on: card.project.host) else {
+            let host = card.project.host
+            say("\(host.isLocal ? "This Mac" : "The host “\(host.rawValue)”") can’t start a session right now.")
+            return
+        }
+        let title = card.text
+        let tab = app.openSessions.newSession(agent: card.agent, project: card.project, prompt: card.text, background: true)
+        guard app.openSessions.tabs.contains(where: { $0 === tab }) else { return }
+        starting[tab.id] = id
+        if card.column != BoardState.backlog { tabColumns[tab.id] = card.column }
+        // Until the transcript has a title, the card's own words stand in.
+        if let key = tab.sessionKey { app.openSessions.titleHintHandler?(key, title) }
+        refresh()
+    }
+
+    /// What became of the agents being started. One that has its message is a
+    /// session, and its card with it; one whose tab went first leaves the
+    /// card as it was.
+    private func settleStarts() {
+        for (tabID, planned) in starting {
+            guard let tab = app.openSessions.tabs.first(where: { $0.id == tabID }) else {
+                starting[tabID] = nil; tabColumns[tabID] = nil
+                continue
+            }
+            guard tab.launchPrompt == nil else {
+                // It never ran (no such command, a missing folder): the tab
+                // says why, and the card is there to start again.
+                if tab.activity.isExited {
+                    if app.openSessions.activeTab !== tab { say("An agent couldn’t start. Open its session to see why.") }
+                    starting[tabID] = nil; tabColumns[tabID] = nil
+                }
+                continue
+            }
+            // Codex and Antigravity name their session a moment later.
+            guard let key = tab.sessionKey else { continue }
+            var next = state
+            if let at = next.planned.firstIndex(where: { $0.id == planned }) {
+                app.openSessions.titleHintHandler?(key, next.planned[at].text)
+                next.planned[at].column = tabColumns[tabID] ?? next.planned[at].column
+            }
+            next.started(planned: planned, as: key)
+            save(next)
+            startedCards.insert(planned)
+            starting[tabID] = nil; tabColumns[tabID] = nil
+        }
+        // A tab moved by hand before it had an id keeps the column it was
+        // given.
+        for (tabID, column) in tabColumns where starting[tabID] == nil {
+            guard let tab = app.openSessions.tabs.first(where: { $0.id == tabID }) else {
+                tabColumns[tabID] = nil
+                continue
+            }
+            guard let key = tab.sessionKey else { continue }
+            var next = state
+            next.placements[key] = column
+            save(next)
+            tabColumns[tabID] = nil
+        }
+    }
+
+    private func workStarted(_ key: SessionKey) {
+        var next = state
+        next.workStarted(key)
+        save(next)
+        scheduleRefresh()
+    }
+
+    // MARK: Changes, with undo
+
+    /// One undoable change: the arrangement before and after, and what it did
+    /// to sessions and tabs.
+    private struct Change {
+        var before: BoardState
+        var after: BoardState
+        /// Moved to Done: archived once their agents have stopped.
+        var finished: [SessionKey] = []
+        var pinned: Set<SessionKey> = []
+        /// Out of Done: taken out of the archive.
+        var restored: [SessionKey] = []
+        /// Sessions whose tab this closed; undo puts the tab back, not running.
+        var closedTabs: [Session] = []
+    }
+
+    private func register(_ change: Change, name: String, undoManager: UndoManager?, undoing: Bool = true) {
+        guard let undoManager else { return }
+        undoManager.registerUndo(withTarget: self) { [weak undoManager] board in
+            MainActor.assumeIsolated {
+                board.notice = nil
+                if undoing { board.revert(change) } else { board.reapply(change) }
+                board.register(change, name: name, undoManager: undoManager, undoing: !undoing)
+                board.refresh()
+            }
+        }
+        undoManager.setActionName(name)
+    }
+
+    private func revert(_ change: Change) {
+        for key in change.finished {
+            finishing.removeValue(forKey: key)?.cancel()
+            if app.overlay.isArchived(key) { app.overlay.setArchived(false, session: key) }
+            if change.pinned.contains(key), !app.overlay.isPinned(key) { app.overlay.togglePin(key) }
+        }
+        for key in change.restored { app.overlay.setArchived(true, session: key) }
+        for session in change.closedTabs { app.openSessions.addInertTab(for: session) }
+        save(change.before.restored(over: state, started: startedCards))
+    }
+
+    private func reapply(_ change: Change) {
+        for key in change.restored { app.overlay.setArchived(false, session: key) }
+        for session in change.closedTabs where !change.finished.contains(session.id) { closeTab(session.id) }
+        save(change.after.restored(over: state, started: startedCards))
+        change.finished.forEach(finish)
+    }
+
+    /// Move cards to a column. Moving to Done asks first when it would stop a
+    /// working agent (`confirmed` once it was asked).
+    func move(_ cards: [BoardCardID], to column: String, at slot: BoardState.Slot = .top,
+              undoManager: UndoManager?, confirmed: Bool = false) {
+        guard let target = state.columns.first(where: { $0.id == column }) else { return }
+        let placed = placedCards(now: app.now())
+        let shown = order(in: column, placed)
+        var moving = cards
+        if column == BoardState.done {
+            // Only a session can be done: a card with no agent run yet is
+            // deleted instead, and an agent still starting is not finished.
+            moving = cards.filter { $0.session != nil }
+            guard !moving.isEmpty else {
+                return say(cards.allSatisfy { $0.planned != nil }
+                    ? "A draft can’t be done. Delete it instead." : "This agent is still starting.")
+            }
+            let arriving = moving.filter { !shown.contains($0) }.compactMap(\.session)
+            let working = arriving.filter(isWorking)
+            if !confirmed, !working.isEmpty {
+                question = DoneQuestion(cards: moving, slot: slot, working: working.map(title),
+                                        uncertain: working.contains { key in
+                                            app.openSessions.openTab(for: key).map { $0.activity != .running } ?? true })
+                return
+            }
+        }
+        // A tab with no session id yet can change column, for this run.
+        for case .tab(let id) in moving { tabColumns[id] = column }
+        var change = Change(before: state, after: state)
+        change.after.place(moving.filter { if case .tab = $0 { false } else { true } }, in: column, at: slot, shown: shown)
+        let arrived = moving.filter { !shown.contains($0) }
+        if column == BoardState.done {
+            change.finished = arrived.compactMap(\.session)
+            change.pinned = Set(change.finished.filter(app.overlay.isPinned))
+            change.closedTabs = change.finished.filter { app.openSessions.openTab(for: $0) != nil }.compactMap(session)
+        } else {
+            change.restored = arrived.compactMap(\.session).filter(app.overlay.isArchived)
+        }
+        guard change.after != change.before || !change.finished.isEmpty || !change.restored.isEmpty else { return refresh() }
+        reapply(change)
+        register(change, name: arrived.isEmpty ? "Reorder Cards" : "Move to \(target.name)", undoManager: undoManager)
+        refresh()
+        if !change.finished.isEmpty {
+            clearSelection()
+            say(change.finished.count == 1 ? "Session archived" : "\(change.finished.count) sessions archived",
+                undo: undoManager != nil)
+        }
+    }
+
+    func answerDone(_ question: DoneQuestion, undoManager: UndoManager?) {
+        self.question = nil
+        move(question.cards, to: BoardState.done, at: question.slot, undoManager: undoManager, confirmed: true)
+    }
+
+    private func isWorking(_ key: SessionKey) -> Bool {
+        guard let tab = app.openSessions.openTab(for: key) else {
+            return !key.host.isLocal && app.openSessions.remoteTabs.hasRun(sessionID: key.id, host: key.host)
+        }
+        if app.openSessions.isAtRestNow(tab) { app.openSessions.settleNow(tab) }
+        return (tab.hasLiveProcess && tab.activity == .running) || app.openSessions.chipMayBeRunning(tab)
+    }
+
+    private func title(_ key: SessionKey) -> String { session(key).map(app.displayTitle) ?? Session.untitled }
+
+    private func closeTab(_ key: SessionKey) {
+        if let tab = app.openSessions.openTab(for: key) { app.openSessions.closeTab(tab.id) }
+    }
+
+    /// Stop a session's agent and close its tab, then archive it: a row is
+    /// never archived from under its own tab, or from under an agent still
+    /// running on a host. If the agent won't stop, the card goes back.
+    private func finish(_ key: SessionKey) {
+        finishing[key]?.cancel()
+        if !key.host.isLocal, app.openSessions.remoteTabs.hasRun(sessionID: key.id, host: key.host) {
+            app.openSessions.remoteTabs.stopSession(sessionID: key.id, host: key.host)
+        } else {
+            closeTab(key)
+        }
+        func archivable() -> Bool { session(key).map { app.archiveBlocker($0) == nil } ?? true }
+        guard !archivable() else { return archive(key) }
+        let deadline = ContinuousClock.now + finishTimeout
+        finishing[key] = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard let self, !Task.isCancelled else { return }
+                if self.session(key).map({ self.app.archiveBlocker($0) == nil }) ?? true {
+                    self.finishing[key] = nil
+                    self.archive(key)
+                    return self.refresh()
+                }
+                if ContinuousClock.now > deadline {
+                    self.finishing[key] = nil
+                    self.refresh()
+                    return self.say("“\(self.title(key))” is still running, so it wasn’t archived.")
+                }
+            }
+        }
+    }
+
+    /// A session whose row went with its tab (it never started) has nothing
+    /// to archive.
+    private func archive(_ key: SessionKey) {
+        if app.overlay.isTempleSession(key) { app.overlay.setArchived(true, session: key) }
+    }
+
+    /// The tabs among these cards that can close without stopping work.
+    func closableTabs(_ cards: [BoardCardID]) -> [SessionKey] {
+        cards.compactMap(\.session).filter { app.openSessions.openTab(for: $0) != nil && !isWorking($0) }
+    }
+
+    /// Close tabs, keeping their cards where they are.
+    func closeTabs(_ keys: [SessionKey], undoManager: UndoManager?) {
+        // One card is the tab strip's own close, which asks when it's working.
+        if keys.count == 1, isWorking(keys[0]), let tab = app.openSessions.openTab(for: keys[0]) {
+            return app.openSessions.requestClose(tabID: tab.id)
+        }
+        let closing = closableTabs(keys.map(BoardCardID.session))
+        guard !closing.isEmpty else { return }
+        var change = Change(before: state, after: state)
+        change.closedTabs = closing.compactMap(session)
+        // A closed tab is what kept an old Backlog session on the Board.
+        for key in closing where change.after.placements[key] == nil {
+            if snapshot.column(of: .session(key))?.id == BoardState.backlog { change.after.placements[key] = BoardState.backlog }
+        }
+        reapply(change)
+        register(change, name: closing.count == 1 ? "Close Tab" : "Close Tabs", undoManager: undoManager)
+        refresh()
+        say(closing.count == 1 ? "Tab closed"
+            : "\(closing.count) tabs closed", undo: undoManager != nil)
+    }
+
+    private func arrange(_ name: String, undoManager: UndoManager?, _ edit: (inout BoardState) -> Void) {
+        var change = Change(before: state, after: state)
+        edit(&change.after)
+        guard change.after != change.before else { return }
+        save(change.after)
+        register(change, name: name, undoManager: undoManager)
+        refresh()
+    }
+
+    // MARK: Columns
+
+    func addColumn() {
+        finishRenaming(nil, undoManager: nil)
+        // Saved only once it is named: until then nothing has been added.
+        renaming = Renaming(column: "", isNew: true)
+    }
+
+    /// The name field's Return (or losing the keyboard), or Esc with nil.
+    /// `opening`: the field that says so; it only ever finishes itself.
+    func finishRenaming(_ name: String?, opening: UUID? = nil, undoManager: UndoManager?) {
+        guard let renaming, opening == nil || opening == renaming.id else { return }
+        self.renaming = nil
+        guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return }
+        if renaming.isNew {
+            arrange("Add Column", undoManager: undoManager) { $0.addColumn(named: name) }
+        } else {
+            arrange("Rename Column", undoManager: undoManager) { state in
+                if let at = state.columns.firstIndex(where: { $0.id == renaming.column }) { state.columns[at].name = name }
+            }
+        }
+    }
+
+    func deleteColumn(_ id: String, undoManager: UndoManager?) {
+        guard let column = snapshot.columns.first(where: { $0.id == id }), column.canDelete else { return }
+        let count = (placedCards(now: app.now())[id] ?? []).count
+        arrange("Delete Column", undoManager: undoManager) { $0.deleteColumn(id) }
+        for (tab, at) in tabColumns where at == id { tabColumns[tab] = nil }
+        let backlog = state.columns.first { $0.id == BoardState.backlog }?.name ?? "Backlog"
+        say("“\(column.name)” deleted." + (count == 0 ? "" : count == 1 ? " Its card moved to \(backlog)."
+            : " Its \(count) cards moved to \(backlog)."), undo: undoManager != nil)
+    }
+
+    func moveColumn(_ id: String, to index: Int, undoManager: UndoManager?) {
+        arrange("Move Column", undoManager: undoManager) { $0.moveColumn(id, to: index) }
+    }
+
+    /// As a person asks for it, from the page: the others make room.
+    func showColumn(_ id: String, _ show: Bool) {
+        guard state.columns.contains(where: { $0.id == id && $0.collapsed == show }) else { return }
+        withAnimation(.easeInOut(duration: 0.2)) { toggleCollapsed(id) }
+    }
+
+    func showAllColumns() {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            adjust { state in for index in state.columns.indices { state.columns[index].collapsed = false } }
+        }
+    }
+
+    func toggleCollapsed(_ id: String) {
+        if composer?.column == id { composer = nil }
+        if let column = snapshot.columns.first(where: { $0.id == id }) { selection.subtract(column.cards.map(\.id)) }
+        adjust { state in
+            if let at = state.columns.firstIndex(where: { $0.id == id }) { state.columns[at].collapsed.toggle() }
+        }
+    }
+
+    func toggleLastMessages(_ id: String) {
+        adjust { state in
+            if let at = state.columns.firstIndex(where: { $0.id == id }) { state.columns[at].showsLastMessages.toggle() }
+        }
+    }
+
+    /// A click on a project shows it alone, and on the one shown alone, all
+    /// of them again. ⌘-click adds it or takes it out, as on cards.
+    func toggleFilter(_ project: ProjectKey, adding: Bool) {
+        filter = adding ? filter.symmetricDifference([project]) : filter == [project] ? [] : [project]
+    }
+
+    func toggleGrouping() { adjust { $0.groupsByProject.toggle() } }
+
+    func toggleProject(_ project: ProjectKey) {
+        fold(state.foldedProjects.symmetricDifference([project]))
+    }
+
+    /// ⌥-click on a project's bar, as on a disclosure triangle in Finder:
+    /// every project goes the way this one does.
+    func toggleAllProjects(like project: ProjectKey) {
+        fold(state.foldedProjects.contains(project) ? [] : Set(snapshot.projects))
+    }
+
+    func foldOthers(than project: ProjectKey) { fold(Set(snapshot.projects).subtracting([project])) }
+
+    private func fold(_ projects: Set<ProjectKey>) {
+        selection = selection.filter { id in snapshot.card(id)?.project.map { !projects.contains($0) } ?? true }
+        adjust { $0.foldedProjects = projects }
+    }
+
+    // MARK: Cards written here
+
+    /// Where a new card's agent would run, unless the person picks another.
+    private var defaultProject: ProjectKey? {
+        [filter.count == 1 ? filter.first : nil, app.launcherDefaultProjectKey].compactMap { $0 }.first { app.canStartSession(on: $0.host) }
+            ?? projectChoices.first
+    }
+
+    var projectChoices: [ProjectKey] {
+        app.visibleRowProjects.map(\.key).filter { app.canStartSession(on: $0.host) }
+    }
+
+    func agents(for project: ProjectKey?) -> [Agent] { app.agents(on: project?.host ?? .local) }
+
+    func compose(in column: String, project: ProjectKey? = nil, atTop: Bool = false) {
+        let project = project.flatMap { app.canStartSession(on: $0.host) ? $0 : nil } ?? defaultProject
+        keepUnfinished()
+        composer = Composer(column: column, project: project, agent: agents(for: project).first ?? .claude, atTop: atTop,
+                            outcome: column != BoardState.backlog && state.sendsNewMessages ? .send : .draft)
+        unfoldComposer()
+    }
+
+    /// From a project's bar, which is in no column: where work goes, or the
+    /// first column in sight.
+    func compose(for project: ProjectKey) {
+        let shown = snapshot.columns.filter { !$0.collapsed && $0.id != BoardState.done }
+        guard let column = shown.first(where: { $0.id == BoardState.workingOn }) ?? shown.first else { return }
+        compose(in: column.id, project: project)
+    }
+
+    /// What can be done with a written message.
+    enum Outcome: Equatable { case draft, send, schedule(Date) }
+
+    /// Schedule was chosen: at the time it had, or the next full hour. The
+    /// clock beside the button then has it, and that is where it is changed.
+    func chooseSchedule() {
+        guard let composer else { return }
+        if case .schedule = composer.outcome { return }
+        let soon = app.now().addingTimeInterval(1800)
+        self.composer?.outcome = .schedule(Calendar.current.nextDate(after: soon, matching: DateComponents(minute: 0), matchingPolicy: .nextTime) ?? soon)
+    }
+
+    // MARK: A message by keyboard
+
+    /// Our own ⇥: the Mac's goes to buttons only with a system setting on.
+    private var controls: [Control] {
+        guard let composer else { return [] }
+        let scheduled = if case .schedule = composer.outcome { true } else { false }
+        return [.agent] + (composerNamesProject || composer.expanded ? [.project] : []) + (scheduled ? [.time] : []) + [.action]
+    }
+
+    func moveControl(by step: Int) {
+        let stops = [nil] + controls.map(Optional.some)
+        let at = stops.firstIndex(of: composer?.control) ?? 0
+        composer?.control = stops[(at + step + stops.count) % stops.count]
+    }
+
+    func changeControl(by step: Int) {
+        guard let composer, let control = composer.control else { return }
+        func next<T: Equatable>(_ all: [T], _ now: T?) -> T? {
+            guard !all.isEmpty else { return nil }
+            guard let at = all.firstIndex(where: { $0 == now }) else { return all.first }
+            return all[(at + step + all.count) % all.count]
+        }
+        switch control {
+        case .agent: if let agent = next(agents(for: composer.project), composer.agent) { self.composer?.agent = agent }
+        case .project: if let project = next(projectChoices, composer.project) { chooseProject(project) }
+        case .time: self.composer?.picksTime = true
+        case .action:
+            let now = switch composer.outcome { case .draft: 0; case .send: 1; case .schedule: 2 }
+            switch next([0, 1, 2], now) {
+            case 0: self.composer?.outcome = .draft
+            case 1: self.composer?.outcome = .send
+            default: chooseSchedule()
+            }
+        }
+    }
+
+    func pressControl(undoManager: UndoManager?) {
+        switch composer?.control {
+        case .time: composer?.picksTime = true
+        case .action: commitComposer(undoManager: undoManager)
+        case .agent, .project, nil: composer?.control = nil   // chosen: back to the text
+        }
+    }
+
+    /// A step in the calendar: a day or a week, or half an hour.
+    func moveTime(_ direction: Direction) {
+        guard let composer, composer.picksTime else { return }
+        let date = if case .schedule(let date) = composer.outcome { date } else { app.now() }
+        let step = direction == .left || direction == .up ? -1 : 1, across = direction == .left || direction == .right
+        guard !composer.picksHour || !across else { self.composer?.picksHour = direction == .right; return }
+        self.composer?.outcome = .schedule(Self.moved(date, days: composer.picksHour ? 0 : across ? step : 7 * step,
+                                                      halfHours: composer.picksHour ? step : 0, now: app.now()))
+    }
+
+    func chooseProject(_ key: ProjectKey) {
+        composer?.project = key
+        // The other machine may not have the same agents.
+        let agents = agents(for: key)
+        if let agent = composer?.agent, !agents.contains(agent), let first = agents.first { composer?.agent = first }
+        unfoldComposer()
+    }
+
+    /// `date` moved in the calendar, never into the past: that day's next
+    /// half hour instead, and no move at all to a day that is over.
+    static func moved(_ date: Date, days: Int = 0, halfHours: Int = 0, now: Date) -> Date {
+        let calendar = Calendar.current
+        guard let day = calendar.date(byAdding: .day, value: days, to: date),
+              let moved = calendar.date(byAdding: .minute, value: halfHours * 30, to: day) else { return date }
+        if moved > now { return moved }
+        guard days != 0, calendar.isDate(moved, inSameDayAs: now) else { return date }
+        let half = 1800.0
+        return Date(timeIntervalSince1970: (now.timeIntervalSince1970 / half).rounded(.down) * half + half)
+    }
+
+    /// A panel of the page's has the keyboard.
+    var panelOpen: Bool { displayPresented || composer?.picksTime == true }
+
+    /// The box closes without its button (Esc, or another box opening): what
+    /// is in it is kept as a draft, never thrown away. Whatever was chosen in
+    /// the menu, nothing is sent or scheduled by this; a draft that already
+    /// had a time keeps it.
+    /// True when there was something to keep.
+    @discardableResult
+    private func keepUnfinished() -> Bool {
+        guard let composer else { return false }
+        // A draft belongs to a project; one is better than losing the text.
+        if composer.project == nil { self.composer?.project = projectChoices.first }
+        let had = composer.editing.flatMap { id in state.planned.first { $0.id == id }?.sendsAt }
+        commitComposer(had.map(Outcome.schedule) ?? .draft, undoManager: nil)
+        self.composer = nil
+        return !composer.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Temple is quitting: a message still in the box is there as a draft next
+    /// time. Everything else was saved as it was made.
+    func prepareForQuit() { keepUnfinished() }
+
+    /// ×: a new message is dropped, with a way back; a draft being edited
+    /// stays as it was.
+    func discardWriting(undoManager: UndoManager?) {
+        guard let composer else { return }
+        let before = Set(state.planned.map(\.id))
+        if composer.editing == nil { commitComposer(.draft, undoManager: nil) }
+        self.composer = nil
+        let dropped = state.planned.map(\.id).filter { !before.contains($0) }
+        if !dropped.isEmpty { deleteCards(dropped, undoManager: undoManager) }
+    }
+
+    /// A card is never written inside a collapsed project.
+    func unfoldComposer() {
+        guard snapshot.grouped, let project = composer?.project, state.foldedProjects.contains(project) else { return }
+        toggleProject(project)
+    }
+
+    func edit(_ id: String) {
+        guard composer?.editing != id else { return }
+        keepUnfinished()
+        guard let card = state.planned.first(where: { $0.id == id }), !starting.values.contains(id) else { return }
+        composer = Composer(column: card.column, editing: id, text: card.text, project: card.project, agent: card.agent,
+                            outcome: card.sendsAt.map(Outcome.schedule) ?? .draft)
+    }
+
+    /// Does what the button says, or `instead`.
+    func commitComposer(_ instead: Outcome? = nil, undoManager: UndoManager?) {
+        guard let written = composer, let project = written.project else { return }
+        let text = written.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        var outcome = instead ?? written.outcome
+        // Its button pressed once that time is past: now, not a missed one.
+        if instead == nil, case .schedule(let date) = outcome { outcome = .schedule(max(date, app.now())) }
+        composer = nil
+        if let editing = written.editing {
+            arrange("Edit Card", undoManager: undoManager) { state in
+                guard let at = state.planned.firstIndex(where: { $0.id == editing }) else { return }
+                state.planned[at].text = text; state.planned[at].project = project; state.planned[at].agent = written.agent
+                state.planned[at].missedAt = nil
+                switch outcome {
+                case .schedule(let date): state.planned[at].sendsAt = date
+                case .draft: state.planned[at].sendsAt = nil
+                case .send: break
+                }
+            }
+            if outcome == .send { start(editing) }
+            armSchedule()
+            return
+        }
+        // The next new message starts with what was done with this one. A
+        // time is for one message, and Backlog is for what is not sent.
+        if instead == nil, written.column != BoardState.backlog {
+            if outcome == .send { adjust { $0.sendsNewMessages = true } }
+            if outcome == .draft { adjust { $0.sendsNewMessages = false } }
+        }
+        var card = BoardState.Planned(text: text, project: project, agent: written.agent, column: written.column, createdAt: app.now())
+        if case .schedule(let date) = outcome { card.sendsAt = date }
+        let shown = order(in: written.column, placedCards(now: app.now()))
+        arrange("New Session", undoManager: undoManager) { state in
+            state.planned.append(card)
+            state.place([.planned(card.id)], in: written.column, at: written.atTop ? .top : .bottom, shown: shown)
+        }
+        select(.planned(card.id))
+        if outcome == .send { start(card.id) }
+        armSchedule()
+    }
+
+    // MARK: Scheduled messages
+
+    func removeSchedule(_ id: String, undoManager: UndoManager?) {
+        arrange("Remove Schedule", undoManager: undoManager) { state in
+            guard let at = state.planned.firstIndex(where: { $0.id == id }) else { return }
+            state.planned[at].sendsAt = nil
+        }
+        armSchedule()
+    }
+
+    /// Looks again at least once a minute while anything is scheduled: a
+    /// timer set for the hour itself is late after a sleep or a clock change,
+    /// and a host that is away may be back. Runs with the page closed too.
+    func armSchedule(after least: TimeInterval = 0) {
+        scheduleTimer?.invalidate(); scheduleTimer = nil
+        guard let next = state.planned.filter({ !starting.values.contains($0.id) }).compactMap(\.sendsAt).min() else { return }
+        let wait = next.timeIntervalSince(app.now())
+        let timer = Timer(timeInterval: max(least, wait <= 0 ? (least > 0 ? least : 60) : min(wait, 60), 0.05), repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sendDue() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        scheduleTimer = timer
+    }
+
+    /// Each is sent once: its time comes off before its agent starts, so one
+    /// that can't run is a draft again, not a loop. One whose host is away
+    /// stays scheduled.
+    func sendDue() {
+        // An agent started now would be stopped at once, its message spent:
+        // it goes out at the next launch.
+        guard !app.openSessions.isQuitting else { return }
+        returnMissed()
+        let now = app.now()
+        for card in state.planned where !starting.values.contains(card.id) {
+            guard let date = card.sendsAt, date <= now, app.canStartSession(on: card.project.host) else { continue }
+            // Being rewritten: sent when that is done.
+            if composer?.editing == card.id { continue }
+            adjust { state in
+                if let at = state.planned.firstIndex(where: { $0.id == card.id }) { state.planned[at].sendsAt = nil }
+            }
+            start(card.id)
+        }
+        armSchedule()
+    }
+
+    /// How late one may still go out by itself: over a restart, or a short
+    /// sleep. Later than that the day has moved on without it.
+    static let lateness: TimeInterval = 600
+
+    /// Those whose time went by with Temple closed, the Mac asleep or their
+    /// host away are drafts again, and the person is told (`missed`).
+    func returnMissed() {
+        let late = Set(state.planned.filter { card in
+            guard let date = card.sendsAt, !starting.values.contains(card.id), composer?.editing != card.id else { return false }
+            return app.now().timeIntervalSince(date) > Self.lateness
+        }.map(\.id))
+        guard !late.isEmpty else { return }
+        adjust { state in
+            for at in state.planned.indices where late.contains(state.planned[at].id) {
+                state.planned[at].missedAt = state.planned[at].sendsAt
+                state.planned[at].sendsAt = nil
+            }
+        }
+    }
+
+    /// Not sent, and the person has not said they know.
+    var missed: [BoardState.Planned] { state.planned.filter { $0.missedAt != nil } }
+
+    func dismissMissed() {
+        adjust { state in for at in state.planned.indices { state.planned[at].missedAt = nil } }
+    }
+
+    /// The Board with them selected, wherever they are on it.
+    func showMissed() {
+        let cards = missed
+        guard !cards.isEmpty else { return }
+        app.showBoard()
+        if !filter.isEmpty, !cards.allSatisfy({ filter.contains($0.project) }) { filter = [] }
+        dismissMissed()
+        for card in cards {
+            if let column = snapshot.column(of: .planned(card.id)), column.collapsed { toggleCollapsed(column.id) }
+            if snapshot.grouped, state.foldedProjects.contains(card.project) { toggleProject(card.project) }
+        }
+        clearSelection()
+        for card in cards { select(.planned(card.id), .command) }
+        show(.planned(cards[0].id))
+    }
+
+    /// "Today, 3:00 PM", "Tomorrow, 9:00 AM", "Mon, Jan 5, 9:00 AM".
+    static func when(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
+        let time = date.formatted(date: .omitted, time: .shortened)
+        if calendar.isDate(date, inSameDayAs: now) { return "Today, \(time)" }
+        if let next = calendar.date(byAdding: .day, value: 1, to: now), calendar.isDate(date, inSameDayAs: next) { return "Tomorrow, \(time)" }
+        return "\(date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())), \(time)"
+    }
+
+    /// `when` for a narrow place: Today and Tomorrow as they are, and a day
+    /// of one's own choosing without its weekday.
+    static func shortWhen(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 0
+        guard !(0...1).contains(days) else { return when(date, now: now, calendar: calendar) }
+        return "\(date.formatted(.dateTime.month(.abbreviated).day())), \(date.formatted(date: .omitted, time: .shortened))"
+    }
+
+    /// The times offered without a picker.
+    static func suggestedTimes(now: Date, calendar: Calendar = .current) -> [(name: String, date: Date)] {
+        var times = [(name: "In 1 hour", date: now.addingTimeInterval(3600))]
+        func at(_ hour: Int, _ day: Date) -> Date? { calendar.date(bySettingHour: hour, minute: 0, second: 0, of: day) }
+        if let evening = at(18, now), evening.timeIntervalSince(now) > 3600 { times.append((name: "This evening", date: evening)) }
+        if let day = calendar.date(byAdding: .day, value: 1, to: now), let morning = at(9, day) {
+            times.append((name: "Tomorrow morning", date: morning))
+        }
+        return times
+    }
+
+    /// Whether the box must say which project: where the page already does,
+    /// it doesn't.
+    var composerNamesProject: Bool { !snapshot.grouped && filter.count != 1 }
+
+    /// Esc in a field: a column's name stays as it was, a message is kept as
+    /// a draft.
+    /// The large box goes back to the small one, with what was written.
+    func stopWriting() {
+        if renaming == nil, composer?.expanded == true { composer?.expanded = false; return }
+        if renaming != nil { renaming = nil } else { keepUnfinished() }
+    }
+
+    func deleteCards(_ ids: [String], undoManager: UndoManager?) {
+        arrange(ids.count == 1 ? "Delete Draft" : "Delete Drafts", undoManager: undoManager) { $0.deletePlanned(Set(ids)) }
+        say(ids.count == 1 ? "Draft deleted" : "\(ids.count) drafts deleted", undo: undoManager != nil)
+    }
+
+    // MARK: Notices
+
+    private func say(_ text: String, undo: Bool = false) {
+        serial += 1
+        let said = Notice(text: text, offersUndo: undo, serial: serial)
+        notice = said
+        noticeTask?.cancel()
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled, self?.notice == said else { return }
+            self?.notice = nil
+        }
+    }
+}

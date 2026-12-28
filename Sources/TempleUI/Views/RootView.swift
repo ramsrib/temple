@@ -98,6 +98,21 @@ public struct RootView: View {
                     if let host = model.remoteHostIDs.first { model.history.page = .host(host) }
                 case "open-by-id":
                     model.openSessionByID(host: model.remoteHostIDs.first ?? .local)
+                case "board": model.showBoard()
+                case "board-combined":
+                    model.showBoard()
+                    if model.board.snapshot.grouped { model.board.toggleGrouping() }
+                case "board-display": model.showBoard(); DispatchQueue.main.asyncAfter(deadline: .now() + 1) { model.board.displayPresented = true }
+                case "board-schedule", "board-schedule-time":
+                    model.showBoard(); model.board.compose(in: BoardState.workingOn, project: model.board.snapshot.projects.first)
+                    model.board.composer?.text = "Check the nightly run and fix what failed"
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { model.board.chooseSchedule(); if panel == "board-schedule-time" { model.board.composer?.picksTime = true } }
+                case "board-writing": model.showBoard(); model.board.compose(in: BoardState.backlog)
+                case "board-tooltip":
+                    model.showBoard()
+                    model.board.moveSelection(.right) { _, _ in nil }
+                    model.board.moveSelection(.right) { _, _ in nil }
+                    model.board.togglePeek()
                 case "settings": model.openSessions.openSettings()
                 case "hosts", "hosts-add": model.showHostsManager()
                 // Keys pressed in Settings' fields, delivered in-process, to
@@ -944,6 +959,30 @@ struct KeyCatcher: NSViewRepresentable {
                 return performHistory(command, model, undoManager: event.window?.undoManager)
             }
 
+            // The Board: arrows, Return, Space, Esc and ⌘⌫ act on its cards,
+            // unless a text field has the keyboard (BoardKeys).
+            if model.boardActive, !model.panelPresented {
+                if model.board.composer?.picksTime == true,
+                   let command = BoardKeys.calendar(keyCode: event.keyCode, modifiers: event.modifierFlags) {
+                    BoardKeys.perform(command, on: model.board, undoManager: nil)
+                    return true
+                }
+                // Its other panel (Display) closes by Esc itself.
+                if model.board.panelOpen { return false }
+                // Its question (stop a working agent?) owns the keyboard.
+                if model.board.question != nil { return false }
+                // An input method composing a word has Esc and Return first.
+                let editor = event.window?.firstResponder as? NSTextView
+                if editor?.hasMarkedText() != true,
+                   let command = BoardKeys.route(keyCode: event.keyCode, modifiers: event.modifierFlags,
+                                                 editing: editor != nil, writing: editor.map(model.board.geometry.holds) ?? false,
+                                                 message: model.board.composer != nil && model.board.renaming == nil,
+                                                 control: model.board.composer?.control != nil) {
+                    BoardKeys.perform(command, on: model.board, undoManager: event.window?.undoManager)
+                    return true
+                }
+            }
+
             // Sidebar browse (UX "Select vs. open"): arrow keys move the highlight,
             // Enter opens it — but ONLY while no terminal is focused, so a live
             // agent still owns its arrow keys.
@@ -1028,6 +1067,8 @@ struct KeyCatcher: NSViewRepresentable {
                 model.advanceProjectSwitcher(by: 1); return true
             case "/":
                 model.toggleShortcuts(); return true
+            case "B":   // ⌘⇧B — the Board
+                model.showBoard(); return true
             case "b":  // VS Code / ChatGPT convention (supersedes UX.md's ⌘\)
                 withAnimation { model.toggleSidebar() }
                 return true
