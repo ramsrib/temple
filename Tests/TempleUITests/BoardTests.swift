@@ -645,6 +645,47 @@ final class BoardModelTests: XCTestCase {
         XCTAssertNil(tab.launchPrompt)
     }
 
+    /// ⌘Z right after Send: until the agent has the words, its card is the
+    /// only place they are.
+    func testUndoRightAfterSendKeepsTheMessage() async throws {
+        await open([("a", 1)])
+        board.compose(for: Fixture.key("/p"))
+        board.composer?.text = "Hello"; board.composer?.agent = .codex
+        undoable { board.commitComposer(.send, undoManager: undo) }
+        XCTAssertNil(started.last?.sessionKey)
+        undo.undo()
+        XCTAssertEqual(board.state.planned.map(\.text), ["Hello"])
+    }
+
+    func testUndoAndRedoOfANewMessageKeepWhatWasWrittenSince() async throws {
+        await open([("a", 1)])
+        board.compose(for: Fixture.key("/p"))
+        board.composer?.text = "First"
+        undoable { board.commitComposer(.schedule(app.now().addingTimeInterval(3600)), undoManager: undo) }
+        board.edit(try XCTUnwrap(board.state.planned.first?.id))
+        board.composer?.text = "Second"
+        board.stopWriting()
+        undo.undo(); undo.redo()
+        XCTAssertEqual(board.state.planned.map(\.text), ["Second"])
+        XCTAssertNil(board.state.planned.first?.sendsAt)
+    }
+
+    /// Looking at one project, a message is for that project, also when
+    /// nothing can start there now: it stays a draft, with no time.
+    func testAMessageNeverGoesToAnotherProjectUnasked() async throws {
+        await open([("a", 1)])
+        let far = ProjectKey(host: HostID(rawValue: "gone"), path: "/far"), before = started.count
+        board.compose(in: BoardState.inProgress, project: far)
+        XCTAssertEqual(board.composer?.project, far)
+        board.composer?.text = "Hello"
+        board.commitComposer(.schedule(app.now().addingTimeInterval(3600)), undoManager: nil)
+        board.edit(try XCTUnwrap(board.state.planned.first?.id))
+        board.commitComposer(.send, undoManager: nil)
+        XCTAssertEqual(started.count, before)
+        XCTAssertEqual(board.state.planned.map(\.project), [far])
+        XCTAssertNil(board.state.planned.first?.sendsAt)
+    }
+
     func testAnEmptiedScheduledMessageDoesNotGo() async throws {
         await open([("a", 1)])
         board.compose(for: Fixture.key("/p"))

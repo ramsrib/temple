@@ -416,8 +416,9 @@ struct BoardState: Codable, Equatable {
     /// so a draft kept by Esc, a message sent or a card moved by new work
     /// since stays as it is now. How the page is looked at (hidden columns,
     /// collapsed projects) stays too, and a card started since does not come
-    /// back as not started.
-    func restored(over current: BoardState, from other: BoardState, started: Set<String>) -> BoardState {
+    /// back as not started. One being started (`starting`) stays: until its
+    /// agent has the words, the card is the only place they are.
+    func restored(over current: BoardState, from other: BoardState, started: Set<String>, starting: Set<String> = []) -> BoardState {
         var next = current
         if columns.map(\.id) != other.columns.map(\.id) { next.columns = columns }
         for index in next.columns.indices {
@@ -436,14 +437,20 @@ struct BoardState: Codable, Equatable {
         for id in Set((planned + other.planned).map(\.id)) {
             func card(_ state: BoardState) -> Planned? { state.planned.first { $0.id == id } }
             let mine = card(self)
-            guard mine != card(other) else { continue }
+            // Its agent has the words by now, or is about to.
+            guard mine != card(other), !starting.contains(id) else { continue }
             if let at = next.planned.firstIndex(where: { $0.id == id }) {
-                guard let mine else { next.planned.remove(at: at); continue }
-                guard let far = card(other) else { next.planned[at] = mine; continue }
+                guard let mine else {
+                    // Written in since: those words are nowhere else.
+                    if next.planned[at].text == card(other)?.text { next.planned.remove(at: at) }
+                    continue
+                }
+                // Never went: as it is now, not as it was first written.
+                guard let far = card(other) else { continue }
                 // Part by part: a move put back must not bring old words, or
                 // a time that was taken off since.
                 if mine.column != far.column { next.planned[at].column = mine.column }
-                if mine.text != far.text { next.planned[at].text = mine.text }
+                if mine.text != far.text, next.planned[at].text == far.text { next.planned[at].text = mine.text }
                 if mine.project != far.project { next.planned[at].project = mine.project }
                 if mine.agent != far.agent { next.planned[at].agent = mine.agent }
                 if mine.missedAt != far.missedAt { next.planned[at].missedAt = mine.missedAt }

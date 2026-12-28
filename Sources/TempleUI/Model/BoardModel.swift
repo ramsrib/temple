@@ -914,7 +914,7 @@ public final class BoardModel: ObservableObject {
             }
         }
         for session in change.closedTabs { app.openSessions.addInertTab(for: session) }
-        save(change.before.restored(over: state, from: change.after, started: startedCards))
+        save(change.before.restored(over: state, from: change.after, started: startedCards, starting: Set(starting.values)))
     }
 
     private func reapply(_ change: Change) {
@@ -926,7 +926,7 @@ public final class BoardModel: ObservableObject {
             guard !isWorking(key) else { after.placements[key] = change.before.placements[key]; after.doneAt[key] = change.before.doneAt[key]; continue }
             closeTab(key)
         }
-        save(after.restored(over: state, from: change.before, started: startedCards))
+        save(after.restored(over: state, from: change.before, started: startedCards, starting: Set(starting.values)))
         change.finished.forEach(finish)
     }
 
@@ -1163,8 +1163,7 @@ public final class BoardModel: ObservableObject {
 
     /// Where a new card's agent would run, unless the person picks another.
     private var defaultProject: ProjectKey? {
-        [filter.count == 1 ? filter.first : nil, app.launcherDefaultProjectKey].compactMap { $0 }.first { app.canStartSession(on: $0.host) }
-            ?? projectChoices.first
+        app.launcherDefaultProjectKey.flatMap { app.canStartSession(on: $0.host) ? $0 : nil } ?? projectChoices.first
     }
 
     var projectChoices: [ProjectKey] {
@@ -1174,7 +1173,9 @@ public final class BoardModel: ObservableObject {
     func agents(for project: ProjectKey?) -> [Agent] { app.agents(on: project?.host ?? .local) }
 
     func compose(in column: String, project: ProjectKey? = nil, atTop: Bool = false) {
-        let project = project.flatMap { app.canStartSession(on: $0.host) ? $0 : nil } ?? defaultProject
+        // The project they are looking at, also when nothing can start there
+        // now: a message must not go to another one unasked.
+        let project = project ?? (filter.count == 1 ? filter.first : nil) ?? defaultProject
         keepUnfinished()
         composer = Composer(column: column, project: project, agent: agents(for: project).first ?? .claude, atTop: atTop,
                             outcome: column != BoardState.later && state.sendsNewMessages ? .send : .draft)
@@ -1347,8 +1348,8 @@ public final class BoardModel: ObservableObject {
                 state.planned[at].missedAt = nil
                 switch outcome {
                 case .schedule(let date): state.planned[at].sendsAt = date
-                case .draft: state.planned[at].sendsAt = nil
-                case .send: break
+                // Also when it can't go now: not later by itself, then.
+                case .draft, .send: state.planned[at].sendsAt = nil
                 }
             }
             if outcome == .send { start(editing) }

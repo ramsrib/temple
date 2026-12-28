@@ -1407,7 +1407,11 @@ private struct ComposerView: View {
         .followsControl(board)
         .onAppear {
             takeKeyboard()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { board.geometry.reveal(.composer) }
+            // Again once a long list has its real height, which it doesn't
+            // when the page has just opened.
+            for wait in [0.03, 0.3] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + wait) { board.geometry.reveal(.composer) }
+            }
         }
         .onChange(of: board.composer?.expanded) { _, expanded in
             if expanded == false { takeKeyboard() }
