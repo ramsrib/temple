@@ -3197,6 +3197,25 @@ the summaries as facts (Codex's titles path): each read takes the row as it
 is then, so only the revision is shared. A fixture `agy` for the demo: a
 Claude or Codex session started from the demo writes the real store too.
 
+**Note (Antigravity CLI bug, 2026-12-27; open as of agy 1.6.4).** The mouse
+wheel goes dead in an Antigravity tab after switching conversations in Agent
+View. Not a Temple or libghostty bug: measured in plain tmux. On the way back
+to the inline view `agy` writes `\x1b[?1049l` but not `\x1b[?1002l`,
+`\x1b[?1003l` and `\x1b[?1006l`, so mouse reporting stays on, the terminal
+hands it the wheel, and inline it ignores it (3 of 3 times). Closed without
+switching, it writes all four (4 of 4).
+
+- **To get scrolling back:** left `⌥[`, then `⌥]` until the list is gone,
+  without switching conversation.
+- **To check a newer `agy`:** in an Antigravity tab whose conversation is
+  longer than the screen, with `Rendering Mode` left at its inline default,
+  press left `⌥[`, then `n` (a new conversation), then `⌥[` and pick the long
+  one again with Return, then `⌥]` until the list is gone. If the wheel
+  scrolls, the bug is fixed: say so here, with the version. For proof, do the
+  same under tmux: `#{mouse_all_flag}` must be 0 once the list is gone.
+- **Temple does not work around it.** Turning mouse reporting off whenever a
+  program leaves the full screen would break one that wants the mouse inline.
+
 ## ADR-044 — Antigravity on hosts, as Claude and Codex run there
 
 **Date:** 2026-11-25 · **Status:** Accepted. Supersedes ADR-043's "this Mac only"
