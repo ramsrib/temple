@@ -225,7 +225,8 @@ public struct RootView: View {
             Button("Cancel", role: .cancel) { model.openSessions.remoteTabs.cancelClose() }
         } message: {
             if let tab = model.openSessions.pendingRemoteCloseTab {
-                Text(model.openSessions.chipMayBeRunning(tab) ? RemoteCopy.chipMayBeRunningMessage(tab.host.rawValue)
+                Text(tab.cutOffWhileRunning ? RemoteCopy.cutOffMessage(tab.host.rawValue, session: model.tabDisplayTitle(tab))
+                     : model.openSessions.chipMayBeRunning(tab) ? RemoteCopy.chipMayBeRunningMessage(tab.host.rawValue)
                      : model.openSessions.workingIsUncertain(tab) ? RemoteCopy.mayStillBeWorkingMessage(tab.host.rawValue)
                      : RemoteCopy.stillWorkingMessage(tab.host.rawValue))
             }

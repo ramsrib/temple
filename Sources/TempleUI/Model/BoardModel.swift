@@ -183,7 +183,8 @@ public final class BoardModel: ObservableObject {
             return working.count == 1 ? "This agent \(verb) working" : "\(working.count) agents \(verb) working"
         }
         var message: String {
-            working.count == 1 ? "Moving “\(working[0])” to Done stops it." : "Moving these sessions to Done stops them."
+            working.count == 1 ? "Moving “\(working[0])” to Done stops it."
+                : "Moving these to Done stops them: " + working.map { "“\($0)”" }.joined(separator: ", ") + "."
         }
     }
 
@@ -698,19 +699,20 @@ public final class BoardModel: ObservableObject {
                 }
                 continue
             }
-            // Codex and Antigravity name their session a moment later; one
-            // that has ended has that moment, and then never will.
+            // Codex and Antigravity name their session a moment later, also
+            // when they have ended by then: given long enough that a message
+            // which did arrive isn't offered to be sent again.
             guard let key = tab.sessionKey else {
                 guard tab.activity.isExited, tab.remote?.mayBeRunning != true else { continue }
                 guard let ended = endedNameless[tabID] else {
                     endedNameless[tabID] = .now
                     Task { [weak self, sentGrace] in
-                        try? await Task.sleep(for: sentGrace + .milliseconds(20))
+                        try? await Task.sleep(for: sentGrace * 6 + .milliseconds(20))
                         self?.refresh()
                     }
                     continue
                 }
-                if ContinuousClock.now - ended >= sentGrace { didNotStart(tab) }
+                if ContinuousClock.now - ended >= sentGrace * 6 { didNotStart(tab) }
                 continue
             }
             var next = state
@@ -794,7 +796,9 @@ public final class BoardModel: ObservableObject {
                 self.checking[key] = nil
                 self.settle(sent, arrival)
                 guard self.state.sent.contains(where: { $0.key == key }) else { return self.refresh() }
-                self.checking[key] = self.lookAgain(key, after: min(self.sentGrace, .seconds(2)))
+                // Soon for an agent about to take it; seldom for a file
+                // that can't be read.
+                self.checking[key] = self.lookAgain(key, after: arrival == .unknown ? self.sentGrace * 6 : min(self.sentGrace, .seconds(2)))
             }
         }
     }
@@ -869,9 +873,8 @@ public final class BoardModel: ObservableObject {
     private struct Change {
         var before: BoardState
         var after: BoardState
-        /// Moved to Done: archived once their agents have stopped.
+        /// Moved to Done: their agents stopped and tabs closed.
         var finished: [SessionKey] = []
-        var pinned: Set<SessionKey> = []
         /// Out of Done: taken out of the archive.
         var restored: [SessionKey] = []
         /// Sessions whose tab this closed; undo puts the tab back, not running.
@@ -901,8 +904,6 @@ public final class BoardModel: ObservableObject {
     private func revert(_ change: Change) {
         for key in change.finished {
             finishing.removeValue(forKey: key)?.cancel()
-            if app.overlay.isArchived(key) { app.overlay.setArchived(false, session: key) }
-            if change.pinned.contains(key), !app.overlay.isPinned(key) { app.overlay.togglePin(key) }
         }
         for key in change.restored {
             // Opened since: never archived from under its tab or its agent.
@@ -918,8 +919,14 @@ public final class BoardModel: ObservableObject {
 
     private func reapply(_ change: Change) {
         for key in change.restored { app.overlay.setArchived(false, session: key) }
-        for session in change.closedTabs where !change.finished.contains(session.id) && !isWorking(session.id) { closeTab(session.id) }
-        save(change.after.restored(over: state, from: change.before, started: startedCards))
+        var after = change.after
+        for session in change.closedTabs where !change.finished.contains(session.id) {
+            let key = session.id
+            // Given work since: its tab stays open, and its card where it is.
+            guard !isWorking(key) else { after.placements[key] = change.before.placements[key]; after.doneAt[key] = change.before.doneAt[key]; continue }
+            closeTab(key)
+        }
+        save(after.restored(over: state, from: change.before, started: startedCards))
         change.finished.forEach(finish)
     }
 
@@ -950,7 +957,6 @@ public final class BoardModel: ObservableObject {
         let arrived = moving.filter { !shown.contains($0) }
         if column == BoardState.done {
             change.finished = arrived.compactMap(\.session)
-            change.pinned = Set(change.finished.filter(app.overlay.isPinned))
             change.closedTabs = change.finished.filter { app.openSessions.openTab(for: $0) != nil }.compactMap(session)
         } else {
             change.restored = arrived.compactMap(\.session).filter(app.overlay.isArchived)

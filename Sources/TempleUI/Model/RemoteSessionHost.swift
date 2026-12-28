@@ -630,6 +630,12 @@ public enum RemoteCopy {
         "Temple reattached to it a moment ago and can't tell yet. Detach leaves it running on \(host); Stop ends it."
     }
 
+    /// The close prompt for a tab cut off from its host: which session it
+    /// is, since nothing on screen shows it.
+    public static func cutOffMessage(_ host: String, session: String) -> String {
+        "Temple lost its connection to “\(session)”. Detach leaves it running on \(host); Stop ends it."
+    }
+
     /// Stopping a working agent from Running sessions or a row's menu asks
     /// first, naming the session; an agent waiting for input stops at once.
     public static func stopWorkingTitle(_ title: String, host: String) -> String {

@@ -57,6 +57,9 @@ final class BoardStateTests: XCTestCase {
         draft.planned[0].sendsAt = nil
         current = draft; current.planned[0].text = "New"
         XCTAssertNil(before.restored(over: current, from: draft, started: []).planned[0].sendsAt, "a time is for the words it was set for")
+        current = draft; current.planned[0].project = .init(host: .local, path: "/other")
+        XCTAssertNil(before.restored(over: current, from: draft, started: []).planned[0].sendsAt, "and for the project")
+        XCTAssertNotNil(before.restored(over: draft, from: draft, started: []).planned[0].sendsAt)
     }
 
     func testAPlacedSessionStaysWhereItWasPut() {
@@ -751,6 +754,38 @@ final class BoardModelTests: XCTestCase {
         XCTAssertEqual(board.question?.cards, [card("a")])
         XCTAssertEqual(app.openSessions.openTab(for: key("a"))?.hasLiveProcess, true)
         XCTAssertFalse(app.overlay.isArchived(key("a")))
+    }
+
+    /// What the person did to the session since is theirs: Undo of a move to
+    /// Done puts back the card and the tab.
+    func testUndoOfDoneLeavesThePinAndTheArchiveAlone() async throws {
+        await open([("a", 1)])
+        app.overlay.togglePin(key("a"))
+        await settle { app.overlay.isPinned(key("a")) }
+        undoable { board.move([card("a")], to: BoardState.done, undoManager: undo) }
+        await settle { app.openSessions.openTab(for: key("a")) == nil }
+        app.overlay.togglePin(key("a"))
+        await settle { !app.overlay.isPinned(key("a")) }
+        undo.undo()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(app.overlay.isPinned(key("a")))
+        XCTAssertEqual(cards(BoardState.inProgress), [card("a")])
+    }
+
+    func testRedoOfACloseLeavesAWorkingTabsCardWhereItIs() async throws {
+        await open([("a", 1)])
+        board.move([card("a")], to: BoardState.later, undoManager: nil)
+        board.move([card("a")], to: BoardState.inProgress, undoManager: nil)
+        XCTAssertEqual(board.state.placements, [key("a"): BoardState.inProgress])
+        undoable { board.closeTabs([key("a")], undoManager: undo) }
+        XCTAssertEqual(cards(BoardState.done), [card("a")])
+        undo.undo()
+        board.open(card("a"))
+        fake("a")?.simulateProgramStatus(.init(state: .working))
+        app.showBoard()
+        undo.redo()
+        XCTAssertNotNil(app.openSessions.openTab(for: key("a")))
+        XCTAssertEqual(board.state.placements, [key("a"): BoardState.inProgress])
     }
 
     /// Cut off from its host, an agent may be working there: closing several

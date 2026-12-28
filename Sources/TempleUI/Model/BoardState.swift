@@ -447,8 +447,11 @@ struct BoardState: Codable, Equatable {
                 if mine.project != far.project { next.planned[at].project = mine.project }
                 if mine.agent != far.agent { next.planned[at].agent = mine.agent }
                 if mine.missedAt != far.missedAt { next.planned[at].missedAt = mine.missedAt }
-                // A time is for the words it was set for.
-                if mine.sendsAt != far.sendsAt, mine.sendsAt == nil || next.planned[at].text == mine.text {
+                // A time is for the message it was set for: these words, to
+                // this agent, in this project.
+                let now = next.planned[at]
+                if mine.sendsAt != far.sendsAt, mine.sendsAt == nil
+                    || (now.text == mine.text && now.project == mine.project && now.agent == mine.agent) {
                     next.planned[at].sendsAt = mine.sendsAt
                 }
             } else if let mine, card(other) == nil {
