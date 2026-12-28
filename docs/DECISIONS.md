@@ -4352,7 +4352,7 @@ sized to the window, crossed the sidebar's edge. The shell-PATH warning
   adaptive 7-colour sRGB palette (`TabColorMark`) rather than raw `.system*`
   colours, and active coloured tabs share the same quiet neutral `Palette.hairline`
   outline as uncoloured tabs. Full taste guide and rejected alternatives live in
-  `docs/designs/design-system-2026-12.md`.
+  `docs/DESIGN.md`.
 - **`⌘K` and `⌘N` say their keys at their foot,** as the switchers'
   "Release ⌃ to switch" does. No "Open" / "Recent" sections in `⌘K`: its
   empty-query list is open sessions only, so a header would only name the
@@ -4955,3 +4955,42 @@ session from History, or the old one after `/clear`, no longer starts a second
 agent or refuses a free one. A tab whose Claude moved still names the first
 session. After its agent ends, the conversation is opened by its new id (File ▸
 Open Session by ID).
+
+## ADR-072 — The page is a rounded panel on the window's own surface
+
+**Date:** 2026-12-28 · **Status:** Proposed; in the demo, not released
+
+**Context.** The Board's columns made it plain that the page met the sidebar with
+nothing between them. The owner asked for the frame other apps have, on every page:
+terminals, Settings, History, Home and the Board.
+
+**Decision.**
+
+- **One surface, one panel** (`PageFrame` in MainContentView). The sidebar and the
+  tab strip share `Palette.tabStripBackground`; the page sits on it with 12 pt
+  corners, 8 pt from the window's edges and 4 pt from the sidebar. The sidebar
+  gives up its translucent material for this.
+- **The active tab still joins the page.** The panel's top line is drawn 1 pt up in
+  the title band, where the strip's opaque tab covers it. With no tabs and the
+  sidebar open, the panel rises into the empty band.
+- **Corners are painted, not masked.** A mask over a terminal would have each of its
+  frames composed again.
+- **The system's line beside the sidebar is made transparent** by its view's class
+  name, as there is no setting; if that name changes the line is back and
+  `SidebarSpringLoadingTests` says so.
+
+---
+
+## ADR-073 — Only the terminal has a scroll bar
+
+**Date:** 2026-12-28 · **Status:** Proposed; in the demo, not released
+
+**Context.** On the Board a scroll bar ran down every column. Pages had thin bars of
+our own drawing, a few had the system's, and lists and panels had none.
+
+**Decision.** The owner drags the bar in a terminal, whose history is long, and
+nowhere else. So the terminal keeps its bar and every other scrolling view hides
+it. The thin scroller is deleted. `DesignRulesTests` fails on a scroll view that
+doesn't hide its bar, and the rule is in `docs/DESIGN.md` with the owner's others.
+
+**Accepted.** In a long page of History nothing shows how far down you are.

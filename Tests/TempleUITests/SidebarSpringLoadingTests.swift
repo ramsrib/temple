@@ -71,6 +71,14 @@ final class SidebarSpringLoadingTests: XCTestCase {
         XCTAssertFalse(sidebar.isSpringLoaded)
     }
 
+    /// The page's frame and the sidebar are one surface (ADR-072).
+    func testTheSystemsLineBesideTheSidebarIsNotDrawn() throws {
+        let (_, controller) = try hostSplitView(withDisabler: true)
+        let lines = controller.splitView.subviews.filter { $0.className.contains("Divider") }
+        XCTAssertFalse(lines.isEmpty, "macOS draws the line some other way now: see clearDivider")
+        XCTAssertTrue(lines.allSatisfy { $0.alphaValue == 0 })
+    }
+
     func testDisablerReappliesWhenTheSplitViewResizes() throws {
         let (window, controller) = try hostSplitView()
         let disabler = SidebarSpringLoadingDisabler.DisablerView()

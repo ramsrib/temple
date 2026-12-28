@@ -77,7 +77,7 @@ struct HistoryFacetRailView: View, Equatable {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 12)
             }
-            .thinScrollers()
+            .scrollIndicators(.never)
 
             Divider().overlay(Palette.hairline.opacity(0.65))
             footer

@@ -390,13 +390,13 @@ final class TitleBandHeightTests: XCTestCase {
 
     /// A tab page that scrolls, scrolled to its end: its page has moved up
     /// past the band's bottom edge (so the check is not vacuous), and none
-    /// of it shows above that edge. Its scrollers are still the thin ones.
+    /// of it shows above that edge. It has no scroll bar (docs/DESIGN.md).
     private func assertAScrolledPageStaysOutOfTheBand(_ page: String, _ tag: String,
                                                       file: StaticString = #filePath, line: UInt = #line) throws {
         let bandBottom = window.contentLayoutRect.maxY
         let scroll = try detailScrollView()
         let document = try XCTUnwrap(scroll.documentView, file: file, line: line)
-        XCTAssertTrue(scroll.verticalScroller is ThinScroller, "\(page) keeps its thin scrollers at \(tag)",
+        XCTAssertFalse(scroll.hasVerticalScroller, "\(page) shows a scroll bar at \(tag)",
                       file: file, line: line)
         self.scroll(scroll, toEnd: true)
         let frame = document.convert(document.bounds, to: nil)

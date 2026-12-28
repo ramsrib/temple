@@ -59,6 +59,17 @@ struct SidebarSpringLoadingDisabler: NSViewRepresentable {
         return changed
     }
 
+    /// Makes the system's line beside the sidebar invisible: the sidebar and
+    /// the page's frame are one surface (`PageFrame`). There is no setting for
+    /// it, so its view is found by class name; were that to change, the line
+    /// would only be back. Transparent rather than hidden, so whatever part it
+    /// has in dragging the sidebar's edge stays.
+    static func clearDivider(in split: NSSplitView) {
+        for view in split.subviews where view.className.contains("SplitDivider") && view.alphaValue > 0 {
+            view.alphaValue = 0
+        }
+    }
+
     /// The first split view under `root` whose delegate is a split view
     /// controller — SwiftUI's, in this window.
     static func controlledSplitView(under root: NSView) -> NSSplitView? {
@@ -115,11 +126,13 @@ struct SidebarSpringLoadingDisabler: NSViewRepresentable {
             guard let window, let contentView = window.contentView else { return }
             if let split, split.window === window {
                 SidebarSpringLoadingDisabler.disableSpringLoading(in: split)
+                SidebarSpringLoadingDisabler.clearDivider(in: split)
                 return
             }
             guard let found = SidebarSpringLoadingDisabler.controlledSplitView(under: contentView) else { return }
             split = found
             SidebarSpringLoadingDisabler.disableSpringLoading(in: found)
+            SidebarSpringLoadingDisabler.clearDivider(in: found)
         }
     }
 }

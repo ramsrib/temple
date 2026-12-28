@@ -109,7 +109,7 @@ struct ShortcutsView: View {
                 .padding(.horizontal, 28)
                 .padding(.bottom, 28)
             }
-            .thinScrollers()
+            .scrollIndicators(.never)
         }
         .frame(width: Self.cardWidth)
         // A flexible frame clamps the card's ideal height, which is what the

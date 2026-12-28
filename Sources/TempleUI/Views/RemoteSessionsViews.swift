@@ -100,6 +100,7 @@ struct RemoteSessionsList: View {
                         }
                     }
                 }
+                .scrollIndicators(.never)
                 .frame(maxHeight: maxHeight)
             }
         } else {

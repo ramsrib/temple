@@ -149,7 +149,7 @@ struct HostsManagerSheet: View {
                     }
                     .padding(8)
                 }
-                .thinScrollers()
+                .scrollIndicators(.never)
                 .focusable()
                 .focusEffectDisabled()
                 .focused($listFocused)
@@ -271,6 +271,7 @@ struct HostsManagerSheet: View {
                 .padding(.top, 24)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .scrollIndicators(.never)
         } else {
             VStack(spacing: 10) {
                 Text("No hosts yet")

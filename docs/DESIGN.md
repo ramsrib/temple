@@ -1,9 +1,108 @@
-# Temple Design System, Taste & Rationale (Dec 2026)
+# Design guide
 
-This document captures the visual grammar, tokens, and design taste established
-across Temple's v0.20 UX/UI polish pass (`Theme.swift`, `TabBarView.swift`,
-`ProjectSwitcherHUD.swift`, `MainContentView.swift`, `LauncherView.swift`).
-Build new surfaces on top of these choices instead of re-deriving them.
+How Temple looks and behaves. Read it before building or changing a page, and add
+to it when the owner says how something should look, so that he says it once.
+A rule that code can check is also a test (`DesignRulesTests`).
+
+## House rules
+
+What the owner has asked for, across the app.
+
+**Scroll bars**
+- Only the terminal shows one: its history is long and he drags it. Everywhere
+  else he scrolls with the mouse or trackpad, so a bar is only a line over the
+  content. Every `ScrollView` takes `.scrollIndicators(.never)`.
+- Something cut off at the edge says there is more. Don't add an arrow or a fade.
+
+**Space and grouping**
+- A group is a block: one surface, with space around it. The space between two
+  groups is clearly more than any space inside one (on the Board, 22 pt between
+  projects, 8 pt between cards). A line or a small heading alone is not enough.
+- A group's name is the top of its block, not a row above it.
+- A division shown in a header goes on through the content under it, at the same
+  place: one surface for the whole header, a thin line between its parts.
+- A block is round at every corner in every state, also folded and scrolled.
+- Start with things grouped by project. A view of everything together is what you
+  switch to.
+- The page is a rounded panel, apart from the sidebar and the window's edges.
+
+**Headings and counts**
+- A heading over a list or column is in capitals, spaced out, as the sidebar's
+  projects are. A heading must look different from what is under it.
+- A count is smaller and quieter than the name beside it, never the same size.
+  The sidebar's project headings have none.
+
+**Colour**
+- Only what the app already has: `Palette`'s neutral surfaces. No colour per
+  project, no tinted panels. Colour means an agent, its status, or a mark a person
+  gave a session.
+
+**Buttons and words**
+- One place for each action. Before adding a button, look for one already in the
+  window: a New Session button on the Board repeated the tab strip's **+**.
+- An action on one group is on that group, not in the page's header.
+- Two controls that look the same do the same thing.
+- Everything in a box can be done from the keyboard: Tab to a control, arrows to change it,
+  Return to press it, Esc back to the text. The outline on it is the only outline.
+- No shortcut is a letter alone, on any page: it gets pressed by accident. Use a ⌘ chord.
+- Choosing something never moves what is around it: a time that is too long gets shorter,
+  it doesn't take a line of its own.
+- A line between columns goes the whole way down, through a project's bar too.
+- A box for a message has room for three lines before a word is typed, and keeps its size
+  until a fourth: nobody writes a prompt in one line.
+- An action is where its result will appear (New Session after the last card), never
+  inside a menu named for something else.
+- A control the owner has to find by accident is missing: keep it faintly in sight, not
+  only under the pointer.
+- A card holds content, so it has room: 14 pt text, up to four lines (a draft six), 13 to
+  14 pt around it. The room is for what helps (what the agent last said, the branch),
+  never empty; a time alone says little. It is not a row with a border.
+- What is hidden stays out of sight: in a list in a panel, never a strip on the page.
+- What acts on the whole page (Add Column, Display) is in its top bar, always in sight.
+- A column is never narrower than 340 pt. More columns than fit scroll sideways; text is
+  never squeezed to two or three words a line to fit them in.
+- On a selected card the words come first. The card is a step lighter (in light, lifted by
+  a soft shadow) with an edge a little stronger than its neighbours'. No ring: a bright
+  outline is read before the title. No grey wash either: that dulls the words.
+- In dark, depth is dark: columns are darker than the page and cards lighter than the
+  columns, as in light. Layers of grey a shade apart read as one flat grey.
+- The pointer makes a control stronger, never different: no words that come and go, and
+  only when it is on the control itself.
+- A button says what happens (Draft, Send), not what the app makes (Add Card).
+- An icon must be known without its tooltip: the bookmark for "save for later" was not.
+- Several outcomes of one thing are one button with a menu, not a row of buttons. The menu
+  chooses; only the button acts.
+- A panel opens from one place (the calendar from the clock), whichever way it is asked for.
+- Cancel is in the top corner, away from the controls that do something.
+- Content in a panel has its own rounded frame on the panel's darker surround, as the page
+  has in the window; text never floats on the bare panel.
+- What has not been sent has no session: opening a draft edits it, never a terminal.
+- Text the owner types is never lost: `Esc` keeps it as a draft, and × has an Undo.
+- Text the owner types is never submitted by Return alone: Return is a new line, `⌘↩`
+  submits.
+- Panels are drawn like the usage card (13 pt text, hairlines between groups, neutral
+  fills), never with the system's calendar, stepper or bezelled fields.
+- How a page is laid out is one **Display** panel that stays open while it is used.
+- Starting work on a page leaves you on that page.
+- What a button opens appears where the button was.
+- In a small box, common actions are icons with tooltips, in one row; the one Return
+  does is filled. Don't repeat what the surroundings already say (the project's name
+  inside its own block).
+- A text box for a prompt has a way to a large one.
+- Strengthen a visual cue before adding words to explain it.
+- As few words as will do, everywhere: a hint is one word ("Name", "Message"), a tooltip
+  names the thing and its key. Only an error explains.
+- A field's hint and its caret start at the left. Never a centred field: the caret blinks
+  in the middle of the hint.
+- Content never pops up because the pointer stopped on it: a preview is asked for (Space),
+  and scrolling or a click closes it. It has nothing to press. A click selects; a double-click
+  opens.
+- Only gestures people know from other Mac apps, never an invented modifier key.
+
+**Quiet**
+- No warnings in the sidebar. What he can't fix goes to a log file.
+- Hiding something keeps it one click away, with its name and count in sight.
+- "Compact" and "modern" mean clearer and smoother, not smaller.
 
 ## Core Principles
 

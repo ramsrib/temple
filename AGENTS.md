@@ -426,6 +426,13 @@ during that refactor:
   `(host, session_id)` are the places it stands alone. Don't add a lookup by
   id alone, and don't give a host a default in an API that takes one.
 
+## How it should look: docs/DESIGN.md
+
+Read [docs/DESIGN.md](docs/DESIGN.md) before building or changing any page: the
+owner's rules on scroll bars, spacing, headings, colour and buttons, then the
+tokens. When he says how something should look, add it there in the same change,
+and to `DesignRulesTests` if code can check it.
+
 ## User-facing words get a cold read, not just a design review
 
 Any change that adds or rewords a label, button, link, menu item, sheet

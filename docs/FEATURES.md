@@ -254,6 +254,10 @@ its own; Settings and History leave the highlight where it was.
 
 ## Terminal tabs & the working surface
 
+- **Every page is a rounded panel** (ADR-072): terminals, Home, Settings, History
+  and the Board sit in one bordered frame, with the sidebar and the tab strip as
+  the surface around it. The active tab opens into the panel.
+- **Only the terminal has a scroll bar** (ADR-073).
 The sidebar and tab bar form a two-part navigation model:
 
 - The sidebar contains discovered sessions, whether open or closed.

@@ -20,24 +20,8 @@ struct MainContentView: View {
             // The band itself never moved (TitleBandHeightTests).
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
             .background(TitlebarTabStripInstaller())
-            // Muted trough + bottom 1 pt hairline behind the titlebar tab strip
-            // only (fills only the top titlebar safe area when tabs are open,
-            // leaving Home clean). Living behind the titlebar accessory means
-            // the opaque active tab naturally covers the 1 pt divider under it
-            // and connects seamlessly into the pane below.
-            .background(alignment: .top) {
-                if !model.openSessions.visibleTabs.isEmpty {
-                    Color.clear
-                        .frame(height: 0)
-                        .background(
-                            VStack(spacing: 0) {
-                                Palette.tabStripBackground
-                                Palette.tabStripHairline.frame(height: 1)
-                            }
-                            .ignoresSafeArea(edges: .top)
-                        )
-                }
-            }
+            .modifier(PageFrame(tabs: !model.openSessions.visibleTabs.isEmpty,
+                                sidebar: !model.sidebarVisibility.isSidebarHidden))
     }
 
     @ViewBuilder
@@ -749,5 +733,55 @@ private extension View {
             .overlay(alignment: .bottom) {
                 Rectangle().fill(Palette.hairline).frame(height: 1)
             }
+    }
+}
+
+/// The page as a rounded panel on the window's own surface, which the sidebar
+/// and the tab strip share. The active tab joins its top edge: the strip is a
+/// titlebar accessory, in front of this pane, so the opaque tab covers the
+/// line drawn 1 pt up into the band.
+private struct PageFrame: ViewModifier {
+    let tabs: Bool
+    let sidebar: Bool
+
+    static let gap: CGFloat = 8
+    static let radius = Radius.card
+
+    func body(content: Content) -> some View {
+        GeometryReader { pane in
+            // With no tabs the band is empty, and the panel takes its room;
+            // not with the sidebar away, when the window's buttons are there.
+            let rise = tabs || !sidebar ? 1 : max(1, pane.safeAreaInsets.top - Self.gap)
+            content
+                .background(alignment: .bottom) {
+                    Palette.panelBackground.padding(.top, -rise)
+                }
+                // Painted over the corners, not a mask: a terminal draws
+                // through its own layer, and a mask would have every frame
+                // of it composed again.
+                .overlay {
+                    ZStack {
+                        Corners(radius: Self.radius).fill(Palette.tabStripBackground, style: FillStyle(eoFill: true))
+                        RoundedRectangle(cornerRadius: Self.radius, style: .continuous).strokeBorder(Palette.tabStripHairline)
+                    }
+                    .padding(.top, -rise)
+                    .allowsHitTesting(false)
+                }
+                // Less beside the sidebar, whose rows keep a margin already.
+                .padding(.leading, sidebar ? 4 : Self.gap)
+                .padding([.trailing, .bottom], Self.gap)
+        }
+        .background(Palette.tabStripBackground, ignoresSafeAreaEdges: .all)
+    }
+
+    /// What a rounded rectangle leaves of its square corners.
+    private struct Corners: Shape {
+        let radius: CGFloat
+
+        func path(in rect: CGRect) -> Path {
+            var path = Path(rect)
+            path.addPath(RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: rect))
+            return path
+        }
     }
 }

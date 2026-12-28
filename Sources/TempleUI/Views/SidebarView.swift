@@ -60,7 +60,8 @@ struct SidebarView: View {
                 .onAppear { model.paneLayout.record(sidebarWidth: geo.size.width) }
                 .onChange(of: geo.size.width) { _, width in model.paneLayout.record(sidebarWidth: width) }
         })
-        .background(.ultraThinMaterial)
+        // One surface with the tab strip: the page is a panel on it (PageFrame).
+        .background(Palette.tabStripBackground)
         // The rail's actions live in the title bar, where a Mac app keeps
         // them (Finder, Mail, Notes) — not in a row of their own over the
         // list. The magnifier unfolds the search field under the band; the

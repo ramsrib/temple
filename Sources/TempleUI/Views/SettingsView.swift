@@ -73,7 +73,7 @@ struct SettingsView: View {
                 // two sibling tabs put their titles at the same x.
                 .pageColumn(pageWidth: width)
             }
-            .thinScrollers()
+            .scrollIndicators(.never)
             // SwiftUI runs a pane-top scroll view up under the transparent
             // title band and insets only its content, so a scrolled page drew
             // over the chips. Clipped to the pane, as History and the
@@ -738,6 +738,7 @@ private struct OutputPopover: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .scrollIndicators(.never)
             .frame(height: height)
         }
         .padding(12)

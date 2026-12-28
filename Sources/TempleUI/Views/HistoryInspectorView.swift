@@ -103,7 +103,7 @@ struct HistoryInspectorView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 14)
             }
-            .thinScrollers()
+            .scrollIndicators(.never)
 
             Divider().overlay(Palette.hairline.opacity(0.65))
             singleFooter(row)
@@ -903,7 +903,7 @@ struct HistoryInspectorView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 14)
             }
-            .thinScrollers()
+            .scrollIndicators(.never)
 
             Divider().overlay(Palette.hairline.opacity(0.65))
             HStack {

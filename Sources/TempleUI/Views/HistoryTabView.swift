@@ -714,7 +714,7 @@ struct HistoryTabView: View {
                 .padding(.horizontal, 10)
                 .padding(.bottom, history.notice != nil ? 64 : 18)
             }
-            .thinScrollers()
+            .scrollIndicators(.never)
             .onChange(of: history.scrollRequest) {
                 guard let id = history.cursorID else { return }
                 if let idx = history.snapshot.indexByKey[id], idx >= displayLimit {

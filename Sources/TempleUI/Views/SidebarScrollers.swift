@@ -22,3 +22,32 @@ struct SidebarScrollers: NSViewRepresentable {
         }
     }
 }
+
+/// A `.background` view sits OUTSIDE its scrollable sibling's NSScrollView —
+/// neither inside it nor an ancestor of it — so `enclosingScrollView` is nil
+/// and walking up never reaches it. Climb to the enclosing container and
+/// search back down instead.
+enum ScrollViewFinder {
+    static func scrollViews(near view: NSView) -> [NSScrollView] {
+        var container: NSView? = view.superview
+        for _ in 0..<4 {
+            guard let current = container else { break }
+            let found = descendantScrollViews(of: current)
+            if !found.isEmpty { return found }
+            container = current.superview
+        }
+        return []
+    }
+
+    static func descendantScrollViews(of view: NSView) -> [NSScrollView] {
+        var found: [NSScrollView] = []
+        for subview in view.subviews {
+            if let scrollView = subview as? NSScrollView {
+                found.append(scrollView)
+            } else {
+                found.append(contentsOf: descendantScrollViews(of: subview))
+            }
+        }
+        return found
+    }
+}
