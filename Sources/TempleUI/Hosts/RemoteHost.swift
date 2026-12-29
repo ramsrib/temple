@@ -206,6 +206,7 @@ final class RemoteHostLauncher: RemoteSessionHost {
         case .present: return .present
         case .absent: return .absent
         case .hostRestarted: return .hostRestarted
+        case .serverGone: return .serverGone
         case .unknown(let reason, _): return .unknown(reason: reason)
         case .unreachable(let reason): return .unreachable(reason: reason)
         }

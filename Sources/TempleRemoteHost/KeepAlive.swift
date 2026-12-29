@@ -24,6 +24,12 @@ public protocol KeepAlive: Sendable {
     func liveness(session: String, socket: String?, using exec: RemoteExec) async -> Liveness
     /// Liveness with the attached count, for "Running sessions on <host>".
     func probe(session: String, socket: String?, using exec: RemoteExec) async -> Probe
+    /// Asks the tmux server at `serverPID` to make its socket again
+    /// (`SIGUSR1`, tmux's own documented repair), when that pid is still
+    /// Temple's tmux server: this account's, a tmux, started when the run's
+    /// record says (`serverStart`, where `/proc` gives one), or otherwise
+    /// with Temple's `-L temple` on its command line and daemonized (ADR-075).
+    func repairSocket(serverPID: Int, serverStart: String?, using exec: RemoteExec) async -> SocketRepair
     /// The one-command, attached-checked stop. `waitTenths`: how long the
     /// host may wait for Temple's own client (already detached on this
     /// side) to leave before the check, in tenths of a second.
@@ -104,6 +110,17 @@ enum TmuxDiagnostic {
     }
 }
 
+/// What asking a run's recorded tmux server to make its socket again found.
+public enum SocketRepair: Sendable, Equatable {
+    /// The server is still there and was signalled: ask tmux again.
+    case signalled
+    /// No such process, or not Temple's tmux server any more: the server
+    /// the run was pinned to is gone.
+    case serverGone
+    /// No answer, or an answer this can't read: nothing is known.
+    case unknown
+}
+
 /// The liveness contract (section 5): `has-session` against the pinned
 /// socket, with stderr kept.
 public enum Liveness: Sendable, Equatable {
@@ -115,6 +132,11 @@ public enum Liveness: Sendable, Equatable {
     /// Not tmux's answer but the host's: it has restarted since the session
     /// was started, which ended it (`HostBoot`, ADR-068).
     case hostRestarted
+    /// Not tmux's answer either: there is no server at the run's socket, a
+    /// signal to its recorded server did not bring one back, and no process
+    /// on the host runs the session (ADR-069's look). The agent is gone
+    /// (ADR-075).
+    case serverGone
     /// Anything else. `socketMissing`: tmux said there is no server at the
     /// socket (`no server running on`, or `error connecting to … (No such
     /// file or directory)`), which in v1 is not proof: tmux can lose its
@@ -473,6 +495,40 @@ public struct TmuxKeepAlive: KeepAlive {
     static let tmuxFunction = #"t() { if [ -n "$sock" ]; then tmux -S "$sock" "$@"; else tmux -L temple "$@"; fi; }"#
 
     /// Arguments `socket session`.
+    /// Arguments `pid start`: sends `SIGUSR1` to `pid` only if it is still
+    /// Temple's tmux server (this account's; a tmux; on `/proc`, started at
+    /// `start` when the record has one; otherwise `-L temple` on its command
+    /// line and daemonized, its parent pid 1, which no client is), then
+    /// gives it a moment to listen again. Prints
+    /// `signalled` or `gone`; anything else is no answer.
+    static let repairSocketScript = """
+    p=$1; want=$2
+    case $p in ''|*[!0-9]*) exit 2 ;; esac
+    gone() { echo gone; exit 0; }
+    # No such process is gone; a look that fails is no answer.
+    ps -p "$p" >/dev/null 2>&1 || { kill -0 "$p" 2>/dev/null && exit 1; [ -d "/proc/$p" ] && exit 1; gone; }
+    u=$(ps -o uid= -p "$p" 2>/dev/null | tr -d ' ') || exit 1
+    [ -n "$u" ] || exit 1
+    [ "$u" = "$(id -u)" ] || gone
+    c=$(ps -o comm= -p "$p" 2>/dev/null) || exit 1
+    case ${c##*/} in tmux*) ;; *) gone ;; esac
+    if [ -n "$want" ] && [ -r "/proc/$p/stat" ]; then
+      x=$(cat "/proc/$p/stat" 2>/dev/null) || exit 1
+      x=${x##*)}; set -- $x
+      [ $# -ge 20 ] || exit 1
+      shift 19
+      [ "$1" = "$want" ] || gone
+    else
+      a=$(ps -o args= -p "$p" 2>/dev/null) || exit 1
+      case $a in *"-L temple"*) ;; *) gone ;; esac
+      pp=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ') || exit 1
+      [ "$pp" = 1 ] || gone
+    fi
+    kill -USR1 "$p" 2>/dev/null || exit 1
+    echo signalled
+    sleep 1
+    """
+
     static let hasSessionScript = """
     sock=$1; s=$2
     \(tmuxFunction)
@@ -530,6 +586,18 @@ public struct TmuxKeepAlive: KeepAlive {
         }
     }
 
+    public func repairSocket(serverPID: Int, serverStart: String?, using exec: RemoteExec) async -> SocketRepair {
+        guard serverPID > 1 else { return .serverGone }
+        guard let output = try? await exec.run(script: Self.repairSocketScript, args: [String(serverPID), serverStart ?? ""],
+                                               deadline: Self.queryDeadline),
+              output.reachedCommand, output.status == 0 else { return .unknown }
+        switch output.stdout.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "signalled": return .signalled
+        case "gone": return .serverGone
+        default: return .unknown
+        }
+    }
+
     public func probe(session: String, socket: String?, using exec: RemoteExec) async -> Probe {
         precondition(RemoteQuoting.isSafeToken(session))
         do {
@@ -541,7 +609,7 @@ public struct TmuxKeepAlive: KeepAlive {
             switch Liveness.classify(output, session: session) {
             case .absent: return socket == nil ? .unknown(reason: Self.unpinned, reachedHost: true) : .absent
             case .present: return .unknown(reason: "tmux answered without a count", reachedHost: true)
-            case .hostRestarted: return .absent
+            case .hostRestarted, .serverGone: return .absent
             case .unknown(let reason, _): return .unknown(reason: reason, reachedHost: true)
             case .unreachable(let reason): return .unknown(reason: reason, reachedHost: false)
             }

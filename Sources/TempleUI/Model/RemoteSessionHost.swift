@@ -99,6 +99,10 @@ public enum RemoteLiveness: Equatable {
     /// The host has restarted since the run started, so it is Ended too
     /// (written), and nobody ended it: the tab stays, to be resumed.
     case hostRestarted
+    /// Its tmux server is gone and nothing on the host runs the session, so
+    /// it is Ended (written). Whether its tab stays depends on whether the
+    /// person saw it end (ADR-075).
+    case serverGone
     /// The host answered, and nothing it said settles it.
     case unknown(reason: String)
     /// The host did not answer: nothing is known, and it is asked again.
@@ -380,8 +384,12 @@ public struct RemoteTabState: Equatable {
         /// (ADR-068). `reason` is why, in ssh's words.
         case waiting(reason: String)
         /// The host restarted, which ended the session (its run is Ended):
-        /// the tab stays, and opening it resumes the session (ADR-068).
+        /// the tab stays, and resumes when it is on screen (ADR-068, 075).
         case hostRestarted
+        /// The session's tmux server went while the connection was down,
+        /// and nothing on the host runs it (its run is Ended): as a
+        /// restart, the tab stays and resumes when on screen (ADR-075).
+        case serverGone
         /// The agent ended seconds after it was started: the tab stays, so
         /// what it printed can be read (as for a local tab).
         case exitedEarly
@@ -406,6 +414,12 @@ public struct RemoteTabState: Equatable {
     public var creating = false
     /// This Open already turned an attach that found nothing into a resume.
     public var resumedAfterAbsence = false
+    /// Temple already resumed this session on its own, on screen, since its
+    /// agent last lived past the early-exit grace (ADR-075).
+    public var autoResumed = false
+    /// The client's last end was one the person saw: established, and
+    /// clean (ADR-075). Nil until a client ends.
+    public var endWatched: Bool?
     /// What the pane showed, for an agent that ended at once: the last
     /// lines, plain text.
     public var diagnostics: [String] = []
@@ -473,7 +487,7 @@ public struct RemoteTabState: Equatable {
     var mayBeRunning: Bool {
         switch phase {
         case .connected, .checking, .disconnected, .unknown, .waiting, .stopping, .stopFailed: handle != nil
-        case .opening, .hostRestarted, .failedToStart, .exitedEarly, .needsDecision, .endedPending: false
+        case .opening, .hostRestarted, .serverGone, .failedToStart, .exitedEarly, .needsDecision, .endedPending: false
         }
     }
 }
@@ -535,20 +549,44 @@ public enum RemoteCopy {
     }
 
     /// The host isn't answering, or an attach to it failed on the way. The
-    /// session may well be running, so the band offers nothing that could
-    /// start a second one.
+    /// session may well be running, so the band offers nothing at all:
+    /// Temple reconnects on its own (ADR-068, ADR-075).
     public static func waiting(_ host: String) -> String {
-        "Lost the connection to \(host). This session may still be running there. Temple keeps trying to reconnect."
+        "Reconnecting to \(host)\u{2026}"
     }
 
-    /// The host restarted under the session. Resume continues it.
-    public static func hostRestarted(_ host: String) -> String {
-        "\(host) restarted, so this session's agent stopped. Resume continues the conversation."
+    /// Why the waiting band says no more: a reason waiting can't mend (a
+    /// refused key, a changed host key) is shown under it; one that only
+    /// says the host didn't answer is the band's own sentence, and goes to
+    /// the log only.
+    /// The waiting band when its reason is one waiting can't mend: Temple
+    /// still asks, but the person has something to fix (ADR-075).
+    public static func waitingStuck(_ host: String) -> String {
+        "Can't sign in to \(host). Temple keeps trying."
+    }
+    public static func waitingReasonShown(_ reason: String) -> Bool {
+        let lower = reason.lowercased()
+        return ["permission denied", "host key", "identification has changed", "too many authentication"]
+            .contains { lower.contains($0) }
+    }
+
+    /// The host restarted under the session. Seen only when Temple's own
+    /// resume on screen didn't hold (ADR-075); Resume tries again.
+    public static func hostRestarted(_ host: String, agent: Agent) -> String {
+        "\(host) restarted, so \(agent.displayName) stopped. Your conversation is saved."
+    }
+    /// The session's tmux server went while Temple was disconnected, and
+    /// nothing runs it there (ADR-075). Seen as `hostRestarted` is.
+    public static func serverGone(_ host: String, agent: Agent) -> String {
+        "\(agent.displayName) stopped while Temple couldn't reach \(host). Your conversation is saved."
     }
     public static let resumeButton = "Resume"
 
+    /// The host answered and nothing settles whether the agent runs (rare:
+    /// the host side settles a restart and a lost server). Resume looks
+    /// whether something runs the session there first (ADR-069, ADR-075).
     public static func unknown(_ host: String, agent: Agent, reason: String) -> String {
-        "Disconnected from \(host). Temple can't tell whether \(agent.displayName) is still running there: \(sentence(reason))"
+        "Can't tell if \(agent.displayName) is still running on \(host). If it is, Resume asks before starting a second one."
     }
 
     public static func failedToStart(_ host: String, agent: Agent) -> String {
@@ -591,11 +629,8 @@ public enum RemoteCopy {
     public static let cancelConnectingHelp =
         "Stops only this tab's connection attempt. An agent that already started on the host keeps running."
 
-    /// B3's answers: each opens a confirmation first.
-    /// The Unknown band's button: Temple may be retrying on its own
-    /// meanwhile, so the label says this one is now (owner, 2026-11-16).
-    public static let reconnectNowButton = "Reconnect Now"
-    public static let resumeAnywayButton = "Resume anyway\u{2026}"
+    /// A new Codex or Antigravity session Temple lost track of: opens a
+    /// confirmation first.
     public static let startNewPendingButton = "Start a new session\u{2026}"
 
     /// B4, B5, B12: a fresh agent in this tab, same folder.
@@ -1012,17 +1047,7 @@ public enum RemoteCopy {
     /// Return or Add waits for the config's read.
     public static let addHostReadingConfig = "Reading ~/.ssh/config\u{2026}"
 
-    /// Resume anyway's confirmation (a sheet): a short title, why, and the
-    /// command that stops the original on the host, apart, to copy.
-    public static let resumeAnywayTitle = "Resume anyway?"
-
-    public static func resumeAnyway(_ host: String) -> String {
-        "Temple can't reach this session on \(host) and can't tell whether it is still running. "
-            + "If it is, it keeps running."
-    }
-
-    /// The hint under either confirmation: how to stop the original there.
-    public static func stopHint(_ host: String) -> String { "To stop the original on \(host), run:" }
+    /// The hint under the confirmation: how to stop the original there.
 
     /// Start a new session for a new Codex or Antigravity session Temple
     /// can't reach.

@@ -519,6 +519,8 @@ final class ControlServiceTests: XCTestCase {
         // Later open of the same tab without `--force`: `--force` did not stick.
         remote.runningCheckGate = nil
         remote.liveness = .hostRestarted
+        // Off screen, so the restart doesn't resume it on its own (ADR-075).
+        app.openSessions.showHome()
         try XCTUnwrap(tab.surface as? FakeTerminalSurface).simulateExit(status: 0)
         try await settle { tab.remote?.phase == .hostRestarted }
         remote.runs[0].ended = true

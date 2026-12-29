@@ -155,10 +155,8 @@ private struct SessionTerminalView: View {
             }
         }
         .sheet(item: $confirmation) { confirmation in
-            RemoteConfirmationSheet(confirmation: confirmation, host: tab.host.rawValue, agent: tab.agent,
-                                    stopCommand: model.openSessions.remoteTabs.stopCommand(tab)) {
+            RemoteConfirmationSheet(confirmation: confirmation, host: tab.host.rawValue, agent: tab.agent) {
                 switch confirmation {
-                case .resumeAnyway: model.openSessions.remoteTabs.resumeAnyway(tab)
                 case .startNewPending: model.openSessions.remoteTabs.startNewPending(tab)
                 }
             }
@@ -354,6 +352,7 @@ private struct SessionTerminalView: View {
         case unknown(String)
         case waiting(String)
         case hostRestarted
+        case serverGone
         case stopFailed(String)
         case failure
         case exitedEarly
@@ -367,6 +366,7 @@ private struct SessionTerminalView: View {
             case .unknown(let reason): .unknown(reason)
             case .waiting(let reason): .waiting(reason)
             case .hostRestarted: .hostRestarted
+            case .serverGone: .serverGone
             case .stopFailed(let message): .stopFailed(message)
             case .failedToStart: .failure
             case .exitedEarly: .exitedEarly
@@ -411,28 +411,31 @@ private struct SessionTerminalView: View {
                 EmptyView()
             }
         case .waiting(let reason):
+            // Nothing to choose: Temple reconnects on its own, and sooner
+            // while this tab is on screen (ADR-075).
             VStack(spacing: 0) {
-                notice(symbol: "hourglass", text: RemoteCopy.waiting(host)) {
-                    Button(RemoteCopy.reconnectNowButton) { model.openSessions.remoteTabs.reconnect(tab) }
+                let stuck = RemoteCopy.waitingReasonShown(reason)
+                notice(symbol: stuck ? "exclamationmark.triangle" : "arrow.triangle.2.circlepath",
+                       text: stuck ? RemoteCopy.waitingStuck(host) : RemoteCopy.waiting(host)) {
+                    EmptyView()
                 } dismiss: {
                     EmptyView()
                 }
-                // Why, in ssh's words: a refused key or a changed host key
-                // is not something waiting mends.
-                diagnosticLines([reason])
+                // Why, in ssh's words, only when waiting won't mend it: a
+                // refused key or a changed host key.
+                if stuck { diagnosticLines([reason]) }
             }
         case .hostRestarted:
-            notice(symbol: "arrow.clockwise.circle", text: RemoteCopy.hostRestarted(host)) {
-                Button(RemoteCopy.resumeButton) { model.openSessions.remoteTabs.reconnect(tab) }
-            } dismiss: {
-                EmptyView()
-            }
+            // Seen only when Temple's own resume on screen didn't hold.
+            stoppedBand(RemoteCopy.hostRestarted(host, agent: tab.agent))
+        case .serverGone:
+            stoppedBand(RemoteCopy.serverGone(host, agent: tab.agent))
         case .unknown(let reason):
             VStack(spacing: 0) {
                 notice(symbol: "questionmark.circle", text: RemoteCopy.unknown(host, agent: tab.agent, reason: reason)) {
-                    Button(RemoteCopy.reconnectNowButton) { model.openSessions.remoteTabs.reconnect(tab) }
                     if tab.sessionID != nil {
-                        Button(RemoteCopy.resumeAnywayButton) { confirmation = .resumeAnyway }
+                        // Looks first whether something runs it there (ADR-069).
+                        Button(RemoteCopy.resumeButton) { model.openSessions.remoteTabs.resumeAnyway(tab) }
                     } else if tab.agent.mintsOwnID {
                         Button(RemoteCopy.startNewPendingButton) { confirmation = .startNewPending }
                     }
@@ -448,6 +451,16 @@ private struct SessionTerminalView: View {
             } dismiss: {
                 EmptyView()
             }
+        }
+    }
+
+    /// A session that stopped on its host while nobody watched, whose resume
+    /// on screen didn't hold: Resume tries again (ADR-075).
+    private func stoppedBand(_ text: String) -> some View {
+        notice(symbol: "info.circle", text: text) {
+            Button(RemoteCopy.resumeButton) { model.openSessions.remoteTabs.reconnect(tab) }
+        } dismiss: {
+            EmptyView()
         }
     }
 
@@ -662,30 +675,25 @@ private struct SessionTerminalView: View {
     }
 }
 
-/// The two ways out of a session Temple can't reach that start another
-/// agent while the original may still run.
+/// The way out of a new Codex or Antigravity session Temple lost track of,
+/// which starts another agent while the original may still run.
 enum RemoteConfirmation: String, Identifiable {
-    case resumeAnyway, startNewPending
+    case startNewPending
     var id: String { rawValue }
 }
 
-/// Resume anyway, or Start a new session: a short question, why, and the
-/// command that stops the original on the host, apart and selectable.
+/// Start a new session: a short question and why. No command to run on
+/// the host: what runs there is Temple's to know (ADR-075).
 private struct RemoteConfirmationSheet: View {
     let confirmation: RemoteConfirmation
     let host: String
     let agent: Agent
-    let stopCommand: String?
     let action: () -> Void
     @Environment(\.dismiss) private var dismiss
 
-    private var title: String {
-        confirmation == .resumeAnyway ? RemoteCopy.resumeAnywayTitle : RemoteCopy.startNewPendingTitle
-    }
+    private var title: String { RemoteCopy.startNewPendingTitle }
 
-    private var message: String {
-        confirmation == .resumeAnyway ? RemoteCopy.resumeAnyway(host) : RemoteCopy.startNewPending(host, agent: agent)
-    }
+    private var message: String { RemoteCopy.startNewPending(host, agent: agent) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -693,26 +701,12 @@ private struct RemoteConfirmationSheet: View {
             Text(message)
                 .font(.system(size: 12))
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if let stopCommand {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(RemoteCopy.stopHint(host))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                    Text(stopCommand)
-                        .font(.system(size: 11, design: .monospaced))
-                        .textSelection(.enabled)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Palette.surfaceFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                }
-            }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .buttonStyle(.temple)
-                Button(confirmation == .resumeAnyway ? "Resume anyway" : "Start a new session") {
+                Button("Start a new session") {
                     dismiss()
                     action()
                 }

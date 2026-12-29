@@ -31,6 +31,10 @@ public struct RemoteRun: Equatable, Sendable {
         case killed
         /// The host has restarted since the run was started (ADR-068).
         case restarted
+        /// The run's tmux server is gone on the same boot and nothing on
+        /// the host runs the session (ADR-075). An older Temple reads an
+        /// unknown value as no evidence; the run is Ended all the same.
+        case serverGone = "server_gone"
     }
 
     /// Why a stop Temple could not carry out and confirm left the session

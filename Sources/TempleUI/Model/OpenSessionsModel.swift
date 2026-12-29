@@ -587,6 +587,9 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
             touchProject(tab.projectKey)
             if openable { ensureSurface(for: tab, evenIfRunning: evenIfRunning) }
             if tab.remote != nil, tab.hasLiveProcess { remoteTabs.activated(tab) }
+            // A tab on a host with no client: what Temple can settle without
+            // asking, it does now that the tab is shown (ADR-075).
+            if tab.remote != nil, !tab.hasLiveProcess { remoteTabs.shown(tab) }
             // Keep the saved active tab, project order and visit trail current
             // even when the switch happens by focusing an already-open tab (no
             // open/close): a force-quit then comes back to this tab, and the

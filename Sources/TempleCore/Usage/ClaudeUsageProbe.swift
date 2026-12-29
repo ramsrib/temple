@@ -7,7 +7,11 @@ import Foundation
 // (which says which sign-in the CLI is using) and `get_usage` (the plan's
 // windows, read by the CLI with its own sign-in). Claude Code reads its own
 // Keychain item, which always trusts it, and refreshes an expired token
-// itself, so no Keychain prompt can appear and Temple never holds the token.
+// itself, so Temple never holds the token. One prompt can still appear: a
+// locked login Keychain makes Claude Code's own read ask for its password,
+// attributed to `security`, and the probe then runs out of time. So a probe
+// that times out is not run on Temple's own again for an hour
+// (`stalledProbeHold`); the in-process read, which never prompts, stands in.
 // No model request is made: nothing is sent but the two control requests.
 //
 // What 2.1.340 answers (2026-12-09):
@@ -89,6 +93,10 @@ public enum ClaudeUsageProbe {
         /// account report, when `initialize` gave one, still says which
         /// sign-in the CLI uses, so a fallback never reads another.
         case failed(String, account: ClaudeAccountReport?)
+        /// The CLI ran out of time: as `failed`, and its unattended runs are
+        /// held back, since a locked Keychain's prompt is the likely cause
+        /// and each run would put it up again.
+        case timedOut(String, account: ClaudeAccountReport?)
     }
 
     /// A cold start takes a few seconds; a warm one under one.
@@ -135,7 +143,7 @@ public enum ClaudeUsageProbe {
         if result.truncated { return .failed("claude wrote more than expected", account: nil) }
         let parsed = parse(result.output)
         if result.timedOut, !result.answered, case .failed(_, let account) = parsed {
-            return .failed("claude did not answer within \(Int(timeout))s", account: account)
+            return .timedOut("claude did not answer within \(Int(timeout))s", account: account)
         }
         return parsed
     }
@@ -343,12 +351,52 @@ public enum ClaudeUsageSource {
     /// Temple's own environment: the one its sessions are started with.
     nonisolated(unsafe) static var environment: () -> [String: String] = { ProcessInfo.processInfo.environment }
 
+    /// How long a probe that ran out of time keeps the CLI from being run
+    /// on Temple's own. A locked login Keychain makes Claude Code ask for its
+    /// password, so every unattended run would put the prompt up again; the
+    /// refresh control, a person's click, runs it whatever the hold.
+    public static let stalledProbeHold: TimeInterval = 60 * 60
+    /// Until when (uptime) unattended reads skip the CLI.
+    nonisolated(unsafe) static var probeHeldUntil: TimeInterval?
+    private static let holdLock = NSLock()
+
+    static func probeHeld() -> Bool {
+        holdLock.lock()
+        defer { holdLock.unlock() }
+        guard let until = probeHeldUntil else { return false }
+        if uptime() < until { return true }
+        probeHeldUntil = nil
+        return false
+    }
+
+    static func setProbeHold(_ on: Bool) {
+        holdLock.lock()
+        defer { holdLock.unlock() }
+        probeHeldUntil = on ? uptime() + stalledProbeHold : nil
+    }
+
     public static func read(_ request: Request) async -> ClaudeUsageReader.Outcome {
         let environment = environment()
         guard let path = request.claudePath else {
             return await fallback(request, environment: environment, account: nil)
         }
-        switch await probe(path, environment) {
+        if !request.interactive, probeHeld() {
+            UsageLog.info("claude usage: claude timed out recently (a locked Keychain asks for its password); not run on Temple's own for now")
+            return await fallback(request, environment: environment, account: nil)
+        }
+        var result = await probe(path, environment)
+        switch result {
+        case .timedOut(let reason, let account):
+            setProbeHold(true)
+            UsageLog.notice("claude usage: \(reason); claude is not run on Temple's own for \(Int(stalledProbeHold / 60)) minutes")
+            result = .failed(reason, account: account)
+        case .usage, .noWindows:
+            // Only an answer proves the CLI can read its sign-in again.
+            setProbeHold(false)
+        case .failed:
+            break
+        }
+        switch result {
         case .usage(let usage):
             UsageLog.info("claude credentials: read by claude itself (get_usage)")
             return .usage(usage)
@@ -367,6 +415,8 @@ public enum ClaudeUsageSource {
             }
             UsageLog.info("claude usage: \(reason)")
             return await fallback(request, environment: environment, account: account)
+        case .timedOut:
+            preconditionFailure("turned into .failed above")
         }
     }
 

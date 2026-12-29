@@ -236,7 +236,7 @@ final class FakeRemoteHost: RemoteSessionHost {
         exitChecks += 1
         if let exitGate { await exitGate() }
         let liveness = livenessAnswers.isEmpty ? self.liveness : livenessAnswers.removeFirst()
-        let ended = liveness == .absent || liveness == .hostRestarted
+        let ended = liveness == .absent || liveness == .hostRestarted || liveness == .serverGone
         if ended, let index = runs.firstIndex(where: { $0.handle == handle }) { runs[index].ended = true }
         if ended, let index = pending.firstIndex(where: { $0.handle == handle }) { pending[index].ended = true }
         return liveness
@@ -831,28 +831,32 @@ final class RemoteLifecycleTests: XCTestCase {
         XCTAssertEqual(remote.runs.count, 1)
     }
 
-    func testExitUnknownOffersResumeAnywayWhichStartsANewRunAndKeepsTheOld() async throws {
+    /// The host answers and nothing settles it (rare now: the host side
+    /// settles a restart and a lost server). Opening again is attach-only;
+    /// the band's one button, Resume, starts a new run under the host's
+    /// look for a copy already running (ADR-069), with no sheet (ADR-075).
+    /// The old run is kept, so its Stop still reaches it.
+    func testExitUnknownOffersResumeWhichStartsANewRunUnderTheLookAndKeepsTheOld() async throws {
         let tab = await openRow()
         try await Task.sleep(for: .milliseconds(600))
-        remote.liveness = .unknown(reason: "no server running on /tmp/tmux-1000/temple")
+        remote.liveness = .unknown(reason: "protocol version mismatch")
         factory.created.last?.simulateExit(status: 0)
-        await settle(tab.remote?.phase == .unknown(reason: "no server running on /tmp/tmux-1000/temple"))
-        // The confirmation is short; the command that stops the original
-        // stands apart in its sheet.
-        XCTAssertEqual(RemoteCopy.resumeAnyway("box"),
-                       "Temple can't reach this session on box and can't tell whether it is still running. "
-                       + "If it is, it keeps running.")
-        XCTAssertEqual(model.remoteTabs.stopCommand(tab), "tmux -L temple kill-session -t temple-h1")
+        await settle(tab.remote?.phase == .unknown(reason: "protocol version mismatch"))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(factory.created.count, 1, "nothing on its own")
+        XCTAssertEqual(RemoteCopy.unknown("box", agent: .claude, reason: "x"),
+                       "Can't tell if Claude Code is still running on box. If it is, Resume asks before starting a second one.")
         // Opening again is attach-only.
         model.remoteTabs.reconnect(tab)
         await settle(tab.hasLiveProcess)
         XCTAssertEqual(factory.created.last?.startedCommand?.argv, ["ssh", "attach", "h1"])
         factory.created.last?.simulateExit(status: 1)
-        await settle(tab.remote?.phase == .unknown(reason: "no server running on /tmp/tmux-1000/temple"))
+        await settle(tab.remote?.phase == .unknown(reason: "protocol version mismatch"))
         model.remoteTabs.resumeAnyway(tab)
         await settle(tab.hasLiveProcess)
         XCTAssertEqual(remote.opens.last?.resumeAnyway, true)
         XCTAssertEqual(remote.opens.last?.resume, true)
+        XCTAssertEqual(remote.evenIfRunningOpens.last, false, "the host looks for a running copy first")
         XCTAssertEqual(factory.created.last?.startedCommand?.argv, ["ssh", "create", "h2"])
         XCTAssertFalse(remote.runs[0].ended, "the old run is kept, so Stop still reaches it")
     }
@@ -1263,7 +1267,11 @@ final class RemoteLifecycleTests: XCTestCase {
         XCTAssertEqual(tab.remote?.phase, .waiting(reason: "Operation timed out"))
         XCTAssertEqual(tab.remote?.mayBeRunning, true, "a close still tries to stop it")
         XCTAssertEqual(tab.remote?.recheckSpent, 1, "only the schedule's own turns count")
-        XCTAssertEqual(RemoteCopy.waiting("box"), "Lost the connection to box. This session may still be running there. Temple keeps trying to reconnect.")
+        XCTAssertEqual(RemoteCopy.waiting("box"), "Reconnecting to box\u{2026}")
+        XCTAssertFalse(RemoteCopy.waitingReasonShown("Operation timed out"), "the band's own sentence says it")
+        XCTAssertFalse(RemoteCopy.waitingReasonShown("Didn't answer within 5 seconds."))
+        XCTAssertTrue(RemoteCopy.waitingReasonShown("Permission denied (publickey)."), "waiting won't mend it")
+        XCTAssertTrue(RemoteCopy.waitingReasonShown("Host key verification failed."))
         remote.liveness = .present
         await settle(self.factory.created.count == 2 && tab.hasLiveProcess)
         XCTAssertEqual(factory.created.last?.startedCommand?.argv, ["ssh", "attach", "h1"])
@@ -1286,8 +1294,8 @@ final class RemoteLifecycleTests: XCTestCase {
         XCTAssertEqual(remote.opens.count, 1)
     }
 
-    /// The host answers, but its server is gone on the same boot: now
-    /// Temple can't tell, and says that instead, asked no more.
+    /// The host answers, but nothing settles it: now Temple can't tell,
+    /// and says that instead, asked no more.
     func testAWaitingTabWhoseHostAnswersWithoutTellingBecomesUnknown() async throws {
         let tab = try await waitingTab()
         remote.liveness = .unknown(reason: "no server running on /tmp/tmux-1000/temple")
@@ -1296,6 +1304,14 @@ final class RemoteLifecycleTests: XCTestCase {
         let checks = remote.exitChecks
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(remote.exitChecks, checks, "a host that answered is not asked forever")
+    }
+
+    /// A waiting tab on screen is asked about sooner than one that isn't.
+    func testAWaitingTabOnScreenIsAskedAtTheShownInterval() async throws {
+        model.remoteTabs.shownWaitingInterval = 0.05
+        let tab = try await waitingTab([0.02], interval: 10)
+        await settle(self.remote.exitChecks >= 5, "asked at the shown interval, not the 10 s one")
+        XCTAssertEqual(tab.remote?.phase, .waiting(reason: "Operation timed out"))
     }
 
     /// Whatever ended the client: the band promises to reconnect.
@@ -1699,32 +1715,135 @@ final class RemoteLifecycleTests: XCTestCase {
     // MARK: A host that restarted (ADR-068)
 
     /// The connection drops as the host goes down; once it is back, its
-    /// boot proves the session ended. The tab stays and says so, resumes
-    /// nothing on its own, and Resume (or any open) resumes the session.
-    func testAHostThatRestartedKeepsTheTabWhichResumesWhenOpened() async throws {
+    /// boot proves the session ended. A tab that isn't on screen stays,
+    /// resumes nothing, and resumes the session once shown (ADR-075).
+    func testAHostThatRestartedKeepsTheTabWhichResumesWhenShown() async throws {
         var gone = 0
         model.remoteTabs.sessionGoneHandler = { _, _ in gone += 1 }
         model.remoteTabs.recheckDelays = Array(repeating: 0.05, count: 20)
         let tab = await openRow()
         try await Task.sleep(for: .milliseconds(600))
-        remote.liveness = .unknown(reason: "deadline")
+        remote.liveness = .unreachable(reason: "Operation timed out")
         remote.clientExitStatus = 255
         factory.created.last?.simulateExit(status: 0)
         await settle(self.remote.exitChecks >= 2)
+        model.showHome()
         remote.liveness = .hostRestarted
         await settle(tab.remote?.phase == .hostRestarted)
         try await Task.sleep(for: .milliseconds(150))
         XCTAssertTrue(model.tabs.contains { $0 === tab })
-        XCTAssertEqual(factory.created.count, 1, "nothing resumed on Temple's own")
+        XCTAssertEqual(factory.created.count, 1, "nothing resumed while it isn't shown")
         XCTAssertEqual(gone, 0)
         XCTAssertEqual(tab.remote?.mayBeRunning, false)
-        XCTAssertEqual(RemoteCopy.hostRestarted("box"), "box restarted, so this session's agent stopped. Resume continues the conversation.")
-        // The sidebar's click, as the band's Resume.
-        model.openSession(rows[SessionKey(id: "s1", host: hostID)]!)
+        XCTAssertEqual(RemoteCopy.hostRestarted("box", agent: .claude), "box restarted, so Claude Code stopped. Your conversation is saved.")
+        model.activate(tabID: tab.id)
         await settle(self.factory.created.count == 2 && tab.hasLiveProcess)
         XCTAssertEqual(factory.created.last?.startedCommand?.argv, ["ssh", "create", "h2"])
         XCTAssertEqual(remote.opens.last?.resume, true)
         XCTAssertEqual(remote.opens.last?.resumeAnyway, false, "an ordinary open: the run is Ended")
+    }
+
+    /// The tab on screen when the restart is found resumes at once.
+    func testAHostThatRestartedResumesTheTabOnScreenAtOnce() async throws {
+        model.remoteTabs.recheckDelays = Array(repeating: 0.05, count: 20)
+        let tab = await openRow()
+        try await Task.sleep(for: .milliseconds(600))
+        remote.liveness = .unreachable(reason: "Operation timed out")
+        remote.clientExitStatus = 255
+        factory.created.last?.simulateExit(status: 0)
+        await settle(self.remote.exitChecks >= 2)
+        remote.liveness = .hostRestarted
+        await settle(self.factory.created.count == 2 && tab.hasLiveProcess, "resumed with no click")
+        XCTAssertEqual(remote.opens.last?.resume, true)
+        XCTAssertEqual(remote.opens.last?.resumeAnyway, false)
+    }
+
+    /// A server gone while the connection was down, with nothing running
+    /// the session: as a restart, the tab stays and resumes when shown.
+    func testAServerGoneWhileDisconnectedResumesTheTabOnScreen() async throws {
+        model.remoteTabs.recheckDelays = Array(repeating: 0.05, count: 20)
+        let tab = await openRow()
+        try await Task.sleep(for: .milliseconds(600))
+        remote.liveness = .serverGone
+        remote.clientExitStatus = 255
+        factory.created.last?.simulateExit(status: 0)
+        await settle(self.factory.created.count == 2 && tab.hasLiveProcess, "resumed with no click")
+        XCTAssertEqual(remote.opens.last?.resume, true)
+        XCTAssertEqual(RemoteCopy.serverGone("box", agent: .claude),
+                       "Claude Code stopped while Temple couldn't reach box. Your conversation is saved.")
+    }
+
+    /// One the person saw end (the client exited cleanly, as after /exit)
+    /// closes as any finished agent's tab does, server or no server.
+    func testAServerGoneUnderThePersonsEyesClosesTheTab() async throws {
+        let tab = await openRow()
+        try await Task.sleep(for: .milliseconds(600))
+        remote.liveness = .serverGone
+        factory.created.last?.simulateExit(status: 0)
+        await settle(!self.model.tabs.contains { $0 === tab })
+        XCTAssertEqual(factory.created.count, 1, "nothing resumed")
+    }
+
+    /// Temple's own reattach that the person then worked in: their /exit
+    /// later, a clean end of the server's last session, is theirs, and the
+    /// tab closes; nothing comes back (ADR-075).
+    func testAnExitAfterTemplesOwnReattachIsThePersonsAndNothingComesBack() async throws {
+        let tab = await openRow()
+        try await Task.sleep(for: .milliseconds(600))
+        remote.liveness = .present
+        remote.clientExitStatus = 255
+        factory.created.last?.simulateExit(status: 0)
+        await settle(self.remote.reattaches == ["h1"] && tab.hasLiveProcess, "reattached on its own")
+        model.remoteTabs.titleArrived(tab)
+        try await Task.sleep(for: .milliseconds(600))
+        remote.liveness = .serverGone
+        remote.clientExitStatus = 0
+        factory.created.last?.simulateExit(status: 0)
+        await settle(!self.model.tabs.contains { $0 === tab })
+        XCTAssertEqual(remote.opens.count, 1, "nothing resumed")
+    }
+
+    /// The person's /exit seconds after opening the tab, of the server's
+    /// last session: the attach reached the session, so nothing resumes.
+    func testAQuickExitOfThePersonsOwnOpenResumesNothing() async throws {
+        let tab = await openRow()
+        model.remoteTabs.titleArrived(tab)
+        remote.liveness = .serverGone
+        factory.created.last?.simulateExit(status: 0)
+        await settle(!self.model.tabs.contains { $0 === tab } || tab.remote?.phase == .exitedEarly)
+        XCTAssertEqual(factory.created.count, 1, "nothing resumed")
+    }
+
+    /// A clean end whose first check finds the host silent is still the
+    /// person's when a later check finds the server gone.
+    func testACleanEndThatWaitedIsStillThePersonsWhenTheServerIsFoundGone() async throws {
+        model.remoteTabs.recheckDelays = Array(repeating: 0.05, count: 20)
+        let tab = await openRow()
+        try await Task.sleep(for: .milliseconds(600))
+        remote.liveness = .unreachable(reason: "Operation timed out")
+        factory.created.last?.simulateExit(status: 0)
+        await settle(self.remote.exitChecks >= 2)
+        remote.liveness = .serverGone
+        await settle(!self.model.tabs.contains { $0 === tab })
+        XCTAssertEqual(factory.created.count, 1, "nothing resumed")
+    }
+
+    /// A selected tab in a window nobody can see (hidden, minimized) is not
+    /// on screen: it resumes when the window comes back.
+    func testNothingResumesInAWindowNobodyCanSee() async throws {
+        var visible = false
+        model.remoteTabs.windowOnScreen = { visible }
+        let tab = await openRow()
+        try await Task.sleep(for: .milliseconds(600))
+        remote.liveness = .hostRestarted
+        remote.clientExitStatus = 255
+        factory.created.last?.simulateExit(status: 0)
+        await settle(tab.remote?.phase == .hostRestarted)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(factory.created.count, 1)
+        visible = true
+        model.remoteTabs.windowCameForward()
+        await settle(self.factory.created.count == 2 && tab.hasLiveProcess, "resumed once seen")
     }
 
     /// A restored tab opened after the restart: the attach finds no server,
@@ -1746,6 +1865,7 @@ final class RemoteLifecycleTests: XCTestCase {
     func testClosingATabOfARestartedHostAsksTheHostNothing() async throws {
         let tab = await openRow()
         try await Task.sleep(for: .milliseconds(600))
+        model.showHome()
         remote.liveness = .hostRestarted
         factory.created.last?.simulateExit(status: 0)
         await settle(tab.remote?.phase == .hostRestarted)

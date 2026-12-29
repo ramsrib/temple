@@ -612,16 +612,28 @@ it. What follows appears for an enabled host only.
   that Temple can't tell; **Reconnect** attaches to the same session.
   When the connection itself failed (the Mac slept, the network changed),
   Temple reattaches on its own as soon as the host confirms the session is
-  still running, to that same session and nothing else: it never starts
-  or resumes anything by itself. While the host isn't answering, the tab
-  says "Lost the connection to <host>. This session may still be running
-  there. Temple keeps trying to reconnect.", with ssh's
-  reason and **Reconnect Now**. It asks often at first, then every five
-  minutes for as long as the host is on in Settings, and at once when your
-  Mac wakes or a network path becomes usable. It does not offer to resume
-  the session, which may still be running there. A host that answers but
-  can't say whether the session runs is asked for about 34 minutes; then
-  Reconnect is yours. A client detached from the host's side stays disconnected.
+  still running, to that same session and nothing else; the one thing it
+  resumes by itself is a session proven to have stopped while nobody
+  watched (below). While the host isn't answering, the tab
+  says "Reconnecting to <host>…" and offers nothing to choose: it asks
+  often at first, then every five minutes for as long as the host is on in
+  Settings (every 30 seconds while that tab is on screen), at once when
+  your Mac wakes or a network path becomes usable, and when you switch to
+  the tab. When waiting won't mend it (a refused key, a changed host key)
+  it says "Can't sign in to <host>. Temple keeps trying." with
+  ssh's reason under it, and keeps asking. It never resumes the session,
+  which may still be running there, and a window nobody can see (hidden,
+  minimized) resumes nothing until it comes back. A host that answers but
+  can't say whether the session runs is asked for about 34 minutes; its
+  tab says "Can't tell if Claude Code is still running on <host>. If it
+  is, Resume asks before starting a second one." with **Resume**, which first looks
+  whether anything on the host runs the session (below) and opens it when
+  nothing does. That is rare: when Temple's tmux server on a host that
+  didn't restart can't be reached, Temple settles it itself on the machine
+  the run started on: a server still there is asked to make its socket
+  again, and a server gone, with nothing on the host running the session,
+  ends it ([ADR-075](./DECISIONS.md#adr-075--a-session-that-stopped-on-its-host-comes-back-without-a-question)).
+  A client detached from the host's side stays disconnected.
   A reattach that fails on the way (after a sleep the old connection can
   be half-down, and the step that sends the attach over it fails) keeps
   the tab on its session, waiting to reconnect in the same way; it never
@@ -638,13 +650,21 @@ it. What follows appears for an enabled host only.
   why in the sidebar; a line for one session offers Open session while the
   session is still there (opening it can resume the conversation from its
   transcript), and lines for several sessions are grouped by host. When the
-  host itself restarted, which ended everything on it, the tab stays and
-  says "<host> restarted, so this session's agent stopped. Resume continues
-  the conversation."; **Resume**, or opening
-  the session any other way, continues it from its transcript. Temple knows
-  by the host's boot, so a session started by an older Temple and not checked
-  since says it can't tell instead
-  ([ADR-068](./DECISIONS.md#adr-068--a-restarted-host-and-a-silent-one-are-told-apart)).
+  host itself restarted, which ended everything on it, or Temple's tmux
+  server there went while the connection was down and nothing runs the
+  session, the tab stays and resumes the conversation from its transcript
+  as soon as it is on screen, with no question: at once for the tab you are
+  looking at, and for the others when you switch to them. A server that
+  went under your eyes (you ended its last session with `/exit`) is yours:
+  that tab closes as any finished agent's does. If Temple's own resume
+  doesn't hold (its connection drops at once), the tab says "<host>
+  restarted, so Claude Code stopped. Your conversation is saved." (or
+  "Claude Code stopped while Temple couldn't reach <host>. …") with
+  **Resume**; a resumed agent that itself ends at once shows what it
+  printed, as any agent that ends at once does. Temple knows a restart by
+  the host's boot
+  ([ADR-068](./DECISIONS.md#adr-068--a-restarted-host-and-a-silent-one-are-told-apart),
+  [ADR-075](./DECISIONS.md#adr-075--a-session-that-stopped-on-its-host-comes-back-without-a-question)).
 - **A new tab gets the host's environment as it is now.** Each new tab on a
   host starts with what your login shell there exports at that moment, not
   what Temple's tmux server on the host started with, so a variable you
@@ -738,10 +758,12 @@ it. What follows appears for an enabled host only.
   resume there asks
   ([ADR-069](./DECISIONS.md#adr-069--before-resuming-a-session-temple-looks-whether-it-is-already-running)).
 - **When Temple can't tell.** If a host answers and Temple still cannot tell
-  whether a session is running there, opening it only tries to attach. **Resume
-  anyway…** starts it again from its transcript; the sheet says that the
-  original, if it is running, keeps running, and gives the tmux command that
-  stops it on the host. A session stopped before it had a conversation offers
+  whether a session is running there, opening it only tries to attach.
+  **Resume** starts it again from its transcript after the same look as any
+  resume: it opens when nothing on the host runs the session, and asks as above
+  when something does or the host can't be looked at
+  ([ADR-075](./DECISIONS.md#adr-075--a-session-that-stopped-on-its-host-comes-back-without-a-question)).
+  A session stopped before it had a conversation offers
   **Start a new session here**; one whose conversation Temple couldn't check
   offers **Try to resume** too. Either removes it with a link that says
   which: **Remove from Temple**, or **Archive session** when it is named,
@@ -813,7 +835,7 @@ it. What follows appears for an enabled host only.
   here** and **Remove from Temple**. Its title, folder and first prompt are
   read on the host with its own `sqlite3`, and nothing is written to
   `agy`'s files.
-- **Banners.** A tab's banner puts its answers (Reconnect, Resume anyway…,
+- **Banners.** A tab's banner puts its answers (Reconnect, Resume,
   Start a new session here, Yes and No) right after its sentence as small
   buttons; only a dismiss-type link (Remove from Temple, Archive session,
   Cancel connecting) sits at the trailing edge.
@@ -1359,7 +1381,11 @@ CLI is asked, the `claude` and `codex` Temple's sessions run, with Temple's
 own environment, so the figures are those of the sign-in a new session would
 use (ADR-059). Claude Code answers from its own sign-in, which it reads and
 refreshes itself: Temple needs no Keychain permission, and nothing to allow
-after a restart.
+after a restart. One prompt can still come from it: while the login Keychain
+is locked, Claude Code's own read asks for its password ("security wants to
+use the login keychain"). A `claude` that runs out of time that way is not run
+by the poll again for an hour (the refresh control still runs it), so the
+prompt doesn't return every five minutes (ADR-075).
 Codex answers what `/status` shows, read from OpenAI now, through Codex's
 background server when one is running or a short-lived `codex app-server`
 otherwise. Codex plans go by the names Codex gives them (Pro 200, Business,

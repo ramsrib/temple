@@ -5151,3 +5151,107 @@ nor a network.
 
 **Rejected.** `temple skill install`, which writes into an agent's folder: each agent has
 its own place and people keep theirs in repositories. A shell redirect does it.
+
+## ADR-075 — A session that stopped on its host comes back without a question
+
+**Date:** 2026-12-28 · **Status:** Accepted (Mentes 551ca408, 06a5c0d4). Amends ADR-036 and ADR-068
+
+**Context.** After a host restart (2026-12-20) every tab showed "Disconnected
+from <host>. Temple can't tell whether Claude Code is still running there" with
+**Reconnect Now** and **Resume anyway…**, and Resume anyway opened a sheet with a
+tmux command. ADR-068 then told a restart apart by the host's boot, but still
+left the tab with a **Resume** button, and a waiting tab kept **Reconnect Now**
+and ssh's reason ("Didn't answer within 5 seconds."). The owner's verdict: a
+person can't know any better than Temple whether tmux is running on another
+machine, so asking them is handing over Temple's problem. Temple decides.
+
+**Decision: what Temple can settle, it settles, and the tab on screen acts.**
+
+- **A session that stopped while nobody watched resumes when its tab is on
+  screen**: at once for the tab being looked at, and for any other when it is
+  switched to (`RemoteTabController.shown`, called on activation, when the
+  verdict arrives, and when the window comes forward or back from the Dock).
+  On screen means selected in a window that can be seen: a hidden or minimized
+  window resumes nothing. "Nobody watched" is a host restart (ADR-068) or a tmux
+  server gone while the connection was down (below). A resume goes through the
+  ordinary open, so ADR-069's look runs first. Once per stretch of life
+  (`autoResumed`, cleared with `resumedAfterAbsence` once an agent lives past
+  the early-exit grace with a sign of life): a resume whose connection drops at
+  once keeps its band, which says what happened, with **Resume**.
+- **An end the person saw is theirs.** A client that was established (a
+  person's open, or Temple's own reattach that showed a sign of life) and ended
+  cleanly, as after `/exit` of the server's last session, closes its tab as any
+  finished agent's does, whatever the host answers then or on a later check
+  (`endWatched`, kept for the rechecks).
+- **A missing tmux server on the same machine is settled on the host**
+  (`RemoteSessions.settleMissingServer`), when tmux says there is no server at
+  the run's socket and the boot proves no restart. Only for a run with a boot
+  and a server pid on record, on the machine the boot names: a run from before
+  Temple kept boots, or another machine behind the name (an alias moved, login
+  nodes sharing a home), stays unknown, as in ADR-068.
+  1. If the recorded pid is still Temple's tmux server (this account's uid, a
+     tmux, and on Linux the start time the record has; otherwise `-L temple` on
+     its command line and a parent pid of 1, as a daemonized server has and no
+     client does), it is sent `SIGUSR1`, tmux's documented way to make its
+     socket again, and tmux is asked again: present or absent then is the
+     answer, and anything else stays unknown (the repair ADR-036 deferred).
+  2. If it is not, the server is gone, and ADR-069's look asks whether anything
+     on the host runs the session: nothing seen is `serverGone` (end evidence
+     `server_gone`). Asked again later, a run already ended that way answers
+     the same, so a verdict a tab missed isn't lost.
+- **A restart is asked about whenever tmux lacks the session**, "can't find
+  session" included: after a reboot, the first tab resumed starts a new server
+  at the same socket, and every other tab of the old boot must still hear
+  "restarted", not an end it saw.
+  A run whose server went under the person's eyes (the client ended cleanly, as
+  after `/exit` of the server's last session) closes as a finished agent's tab
+  does; one whose connection was down stays and resumes when shown.
+- **A host that isn't answering is waited for with nothing to choose.** The band
+  says "Reconnecting to <host>…" with no button. When waiting won't mend it (a
+  refused key, a changed host key) it says "Can't sign in to <host>. Temple keeps
+  trying." with ssh's reason under it; other reasons are in
+  `remote.log`. While the tab is on screen the host is asked every 30 seconds
+  past the schedule (`shownWaitingInterval`), and switching to the tab asks at
+  once (one per 30 seconds).
+- **What still can't be settled** (a host that answers with something else, or
+  where a copy of the session is seen running) says "Can't tell if Claude Code
+  is still running on <host>. If it is, Resume asks before starting a second one." with
+  one button, **Resume**: a new run under ADR-069's look, which opens when
+  nothing runs the session and is that ADR's question otherwise. No sheet, and
+  no tmux command anywhere: Start a new session for a Codex or Antigravity tab
+  Temple never learned the id of keeps its question, without the command.
+  Resume anyway's open path now runs that look too. Rechecks run as before,
+  and a present session reattaches.
+- **The stopped bands** say "<host> restarted, so Claude Code stopped. Your
+  conversation is saved." and "Claude Code stopped while Temple couldn't reach
+  <host>. Your conversation is saved.", with **Resume**.
+- **The usage meter stops repeating the Keychain prompt.** Its `claude -p`
+  probe (ADR-059) reads Claude Code's sign-in through `security`; with the
+  login Keychain locked, macOS asks for its password and the probe times out,
+  and the five-minute poll put the prompt up again each time (seen on mac-work,
+  2026-12-28). A probe that times out holds unattended probes back for an hour
+  (`stalledProbeHold`); the in-process read, which never prompts, stands in, the
+  refresh control runs the probe regardless, and only a probe that answers lifts
+  the hold early. One prompt per hour can remain while the Keychain stays
+  locked; this amends ADR-059.
+
+**Rejected.** Resuming tabs that aren't on screen: a host with ten tabs would
+start ten agents for a person who may only want one. Resuming from "can't tell"
+on Temple's own: the old tests and the reasons behind ADR-036 still hold for
+answers Temple can't read, and with restarts and lost servers settled those
+are rare. Removing Resume from every band: when Temple's own resume didn't
+hold, a person's retry is the honest way on.
+
+**Costs.** A same-boot check that tmux can't answer asks up to two more
+questions of the host (the signal, ADR-069's look). A Linux server with no start
+time on record, reparented to a user-session reaper, is not signalled; the look
+still guards it. ADR-069's look has its known blind spots
+and a race window, and "nothing seen" now ends a run whose server is proven
+gone: a session ended on purpose from another terminal while the connection was
+down looks like one that stopped unseen, and resumes when shown. Two Temples
+(two Macs) showing the same tab when a host comes back can both resume it: the
+look on the host runs before either agent starts. A Claude Code that moved to
+another session id (`/clear`, `/restart`) is not seen running by the first id;
+ADR-070 (Proposed) would close that, and until it is built such a tab is taken
+as gone. A selected tab resumes when its window is seen, whether or not the
+person meant to return to that conversation (closing a neighbour selects it).

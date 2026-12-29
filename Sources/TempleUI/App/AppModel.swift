@@ -955,6 +955,8 @@ public final class AppModel: ObservableObject {
     private var cancellables: Set<AnyCancellable> = []
     private var themeObserver: NSObjectProtocol?
     private var activationObserver: NSObjectProtocol?
+    /// A window back from the Dock shows its tab again (ADR-075).
+    private var deminiaturizeObserver: NSObjectProtocol?
     /// The command line's socket (ADR-034); the app's alone, never a test's.
     var controlServer: ControlServer?
     /// How long `sessions open` waits for a host to decide an open before
@@ -1660,7 +1662,14 @@ public final class AppModel: ObservableObject {
         armArchiveSweep()
         activationObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.armArchiveSweep() }
+                MainActor.assumeIsolated {
+                    self?.armArchiveSweep()
+                    self?.openSessions.remoteTabs.windowCameForward()
+                }
+            }
+        deminiaturizeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didDeminiaturizeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.openSessions.remoteTabs.windowCameForward() }
             }
         // U10: follow macOS appearance live when theme == .system.
         themeObserver = DistributedNotificationCenter.default().addObserver(

@@ -24,6 +24,8 @@ final class LiveUsageCheckTests: XCTestCase {
             print("LIVE claude: no windows in \(took), route \(account.route)")
         case .failed(let reason):
             XCTFail("LIVE claude failed in \(took): \(reason)")
+        case .timedOut(let reason, _):
+            XCTFail("LIVE claude timed out in \(took): \(reason)")
         }
     }
 

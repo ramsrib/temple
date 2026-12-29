@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import TempleCore
 import TempleTerminalAPI
@@ -68,6 +69,25 @@ public final class RemoteTabController {
     /// How often a host that isn't answering is asked once that schedule is
     /// spent, for as long as it is one of Temple's hosts (ADR-068).
     var waitingInterval: TimeInterval = 300
+    /// The same, while the waiting tab is the one on screen: the person is
+    /// looking at it, so it comes back within this long of the host
+    /// answering again (ADR-075).
+    var shownWaitingInterval: TimeInterval = 30
+    /// Whether Temple's window can be seen: not hidden (⌘H) and not
+    /// minimized. A selected tab in a window nobody can see is not "on
+    /// screen", so nothing resumes there until the window comes back
+    /// (`windowCameForward`).
+    var windowOnScreen: @MainActor () -> Bool = {
+        // No window at all is a process with no UI (tests, templectl).
+        guard let app = NSApp, !app.windows.isEmpty else { return true }
+        if app.isHidden { return false }
+        // A minimized window answers false to `canBecomeMain` too, so look
+        // at every ordinary window, not only main-capable ones.
+        return app.windows.contains { $0.isVisible && !$0.isMiniaturized && $0.level == .normal && !($0 is NSPanel) }
+    }
+    /// When a tab on screen last asked its host on its own (ADR-075):
+    /// switching back and forth asks once per `recheckTriggerMinimumInterval`.
+    private var lastShownAsk: [SessionTab.ID: Date] = [:]
     /// How soon after a wake or a network change the first question goes.
     var recheckTriggerDelay: TimeInterval = 1
     /// Wakes and path updates arrive in bursts (a VPN, roaming): one
@@ -109,7 +129,7 @@ public final class RemoteTabController {
 
     static func reconnectable(_ state: RemoteTabState) -> Bool {
         switch state.phase {
-        case .disconnected, .unknown, .waiting, .hostRestarted: true
+        case .disconnected, .unknown, .waiting, .hostRestarted, .serverGone: true
         default: false
         }
     }
@@ -166,6 +186,7 @@ public final class RemoteTabController {
         if automatic, reattachHandle == nil { return }
         var state = RemoteTabState(phase: .opening)
         state.resumedAfterAbsence = tab.remote?.resumedAfterAbsence ?? false
+        state.autoResumed = tab.remote?.autoResumed ?? false
         state.automatic = automatic
         state.automaticShortLived = automatic ? (tab.remote?.automaticShortLived ?? 0) : 0
         // Temple's own retries continue the schedule; a person's open starts it over.
@@ -568,7 +589,20 @@ public final class RemoteTabController {
             RemoteLog.notice("\(host.hostName) \(handle): client exited (terminal \(status), ssh \(sshStatus.map(String.init) ?? "unrecorded"), \(automatic ? "automatic attach" : "attach"), \(Int(age.isFinite ? age : -1))s)")
             if let self, self.gate.valid(ticket), let tab = ticket.tab {
                 tab.remote?.connectionFailed = connectionFailed
+                // The person saw this end: the client was established (a
+                // person's open, or Temple's own attach that reached the
+                // session) and ended cleanly, as after /exit. Kept for the
+                // rechecks, so a later answer can't take it for an end
+                // nobody saw (ADR-075).
+                tab.remote?.endWatched = !connectionFailed && (!automatic || state.evidenceSeen)
                 tab.remote?.automaticShortLived = shortLivedCount
+                // An agent that lived past the early-exit grace, with a sign
+                // of life, ran the session: a later end is a new one, which
+                // may resume on its own once again (ADR-075).
+                if !soon, state.evidenceSeen {
+                    tab.remote?.autoResumed = false
+                    tab.remote?.resumedAfterAbsence = false
+                }
                 if exhausted {
                     RemoteLog.notice("\(host.hostName) \(handle): automatic reattach stopped after \(shortLivedCount) short-lived attaches; Reconnect is the way")
                     tab.remote?.automaticAttachFailed = true
@@ -661,8 +695,10 @@ public final class RemoteTabController {
                 // takes the server with it, and the check can't tell; what
                 // it printed is still shown, and proves nothing either way.
                 wantDiagnostics = early
-                // The host could not say (its server gone): it is asked
-                // again for a while.
+                // The host could not say: it is asked again for a while.
+                // A restart or a server gone with nothing running the
+                // session never gets here: the host side settles those
+                // (ADR-068, ADR-075).
                 if mayReattach { self.scheduleRecheck(tab, host: host, handle: handle, delays: self.recheckDelays) }
             case .unreachable(let reason):
                 // Asked until it answers, however this client ended: the
@@ -672,10 +708,20 @@ public final class RemoteTabController {
                 self.scheduleRecheck(tab, host: host, handle: handle, delays: exhausted ? [] : self.recheckDelays)
             case .hostRestarted where !early || creating || state.resumedAfterAbsence:
                 self.hostRestarted(tab, host: host, handle: handle)
-            case .absent, .hostRestarted:
-                if !creating, !state.resumedAfterAbsence, early, tab.sessionID != nil {
+            case .serverGone where tab.remote?.endWatched == false && (!early || creating || state.resumedAfterAbsence):
+                // The agent ended while nobody watched it (the connection
+                // was down): nobody ended it, so its tab stays and resumes
+                // when shown, as after a restart. One the person saw end
+                // closes as any finished agent does (below).
+                self.stoppedUnseen(tab, host: host, handle: handle)
+            case .absent, .hostRestarted, .serverGone:
+                if !creating, !state.resumedAfterAbsence, early, tab.sessionID != nil,
+                   !(liveness == .serverGone && state.evidenceSeen && !connectionFailed) {
                     // The attach found nothing there: the end is proven, so
-                    // the session resumes from its transcript, once.
+                    // the session resumes from its transcript, once. Not a
+                    // server gone after an attach that reached the session
+                    // and ended cleanly: that was the person's /exit of its
+                    // last session (ADR-075).
                     tab.remote?.resumedAfterAbsence = true
                     tab.dropSurface()
                     self.model.ensureSurface(for: tab)
@@ -767,6 +813,55 @@ public final class RemoteTabController {
     private func hostRestarted(_ tab: SessionTab, host: RemoteSessionHost, handle: String) {
         if isPending(tab) { return agentFinished(tab, host: host, handle: handle) }
         tab.remote?.phase = .hostRestarted
+        shown(tab)
+    }
+
+    /// Temple came forward, or its window came back from the Dock: the tab
+    /// on screen is shown again (ADR-075).
+    public func windowCameForward() {
+        guard let tab = model.activeTab, tab.remote != nil else { return }
+        shown(tab)
+    }
+
+    /// The tab's tmux server went while the connection was down, and
+    /// nothing on the host runs the session (ADR-075): as a restart, the
+    /// tab stays and resumes when shown.
+    private func stoppedUnseen(_ tab: SessionTab, host: RemoteSessionHost, handle: String) {
+        if isPending(tab) { return agentFinished(tab, host: host, handle: handle) }
+        tab.remote?.phase = .serverGone
+        shown(tab)
+    }
+
+    /// The tab is on screen and has no client (ADR-075). Nothing here asks
+    /// the person anything:
+    ///
+    /// - a session whose agent stopped while nobody watched (its host
+    ///   restarted, or its tmux server went) resumes now;
+    /// - one waiting for its host asks the host now.
+    ///
+    /// A session resumes on its own once per stretch of life: one whose
+    /// resumed agent ends at once again keeps its band. One whose state the
+    /// host can't give at all (rare since the host side settles restarts
+    /// and lost servers) is left to its band's Resume.
+    func shown(_ tab: SessionTab) {
+        guard model.activeTabID == tab.id, windowOnScreen(), tab.kind == .session, !tab.hasLiveProcess, !isQuitting,
+              tab.alreadyRunning == nil, let state = tab.remote else { return }
+        switch state.phase {
+        case .hostRestarted, .serverGone:
+            guard !state.resumedAfterAbsence, !state.autoResumed else { return }
+            RemoteLog.notice("\(tab.host.rawValue) \(state.handle ?? "-"): resuming on screen after its agent stopped")
+            tab.remote?.autoResumed = true
+            reconnect(tab)
+        case .waiting:
+            guard let handle = state.handle, let host = remoteHost(for: tab) else { return }
+            let now = Date()
+            if let last = lastShownAsk[tab.id], now.timeIntervalSince(last) < recheckTriggerMinimumInterval { return }
+            lastShownAsk[tab.id] = now
+            scheduleRecheck(tab, host: host, handle: handle,
+                            delays: [0] + Array(recheckDelays.dropFirst(state.recheckSpent)), uncounted: 1)
+        default:
+            break
+        }
     }
 
     /// A session found gone by Temple's own doing (a reattach, a later
@@ -802,7 +897,8 @@ public final class RemoteTabController {
                 if turn < delays.count {
                     delay = delays[turn]
                 } else if case .waiting? = ticket.tab?.remote?.phase, let self {
-                    delay = self.waitingInterval
+                    delay = self.model.activeTabID == ticket.tab?.id
+                        ? min(self.waitingInterval, self.shownWaitingInterval) : self.waitingInterval
                 } else {
                     break
                 }
@@ -842,6 +938,15 @@ public final class RemoteTabController {
                     RemoteLog.notice("\(host.hostName) \(handle): recheck found the host restarted")
                     tab.remote?.recheckOperation = nil
                     self.hostRestarted(tab, host: host, handle: handle)
+                    return
+                case .serverGone:
+                    RemoteLog.notice("\(host.hostName) \(handle): recheck found the session's server gone, and nothing running it")
+                    tab.remote?.recheckOperation = nil
+                    if tab.remote?.endWatched == true {
+                        self.agentFinished(tab, host: host, handle: handle, say: true)
+                    } else {
+                        self.stoppedUnseen(tab, host: host, handle: handle)
+                    }
                     return
                 case .unknown(let reason):
                     RemoteLog.notice("\(host.hostName) \(handle): recheck still can't tell: \(reason)")
@@ -898,13 +1003,6 @@ public final class RemoteTabController {
         tab.activity = .idle
         tab.remote?.phase = .disconnected
         ensureSurface(for: tab, on: host, resumeAnyway: true)
-    }
-
-    /// The command that stops this tab's run from the host itself, for the
-    /// Resume anyway and Start a new session confirmations.
-    public func stopCommand(_ tab: SessionTab) -> String? {
-        guard let host = remoteHost(for: tab), let handle = tab.remote?.handle else { return nil }
-        return host.manualStopCommand(handle: handle)
     }
 
     private func decisionPending(_ tab: SessionTab) -> Bool {
@@ -1436,7 +1534,7 @@ public final class RemoteTabController {
         guard let remote else { return .open }
         switch remote.phase {
         case .connected, .disconnected, .unknown, .waiting, .checking, .stopping, .opening: return .reconnect
-        case .hostRestarted, .needsDecision, .endedPending, .failedToStart, .exitedEarly, .stopFailed: return .other
+        case .hostRestarted, .serverGone, .needsDecision, .endedPending, .failedToStart, .exitedEarly, .stopFailed: return .other
         }
     }
 

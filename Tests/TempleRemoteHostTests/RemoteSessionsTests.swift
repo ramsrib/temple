@@ -222,8 +222,12 @@ final class RemoteSessionsTests: XCTestCase {
         }
         try insertRun(store, handle: "old") { $0.socketPath = host.tmuxDir + "/gone" }
 
-        // Same boot: the server's socket is missing, which proves nothing.
+        // Same boot: the server's socket is missing, which proves nothing
+        // while something on the host still runs the session.
+        let running = try agent(host, "claude", ["--resume", "sess-1"])
         guard case .unknown(_, true) = await sessions.exitCheck("h1") else { return XCTFail("the same boot stays unknown") }
+        running.terminate()
+        running.waitUntilExit()
         // Another machine behind the same name: never a restart.
         bootFiles(files, machine: "m2", boot: "b2")
         guard case .unknown = await sessions.exitCheck("h1") else { return XCTFail("another machine stays unknown") }
@@ -251,6 +255,122 @@ final class RemoteSessionsTests: XCTestCase {
         XCTAssertEqual(tracked.sessions.map(\.run.handle), ["old"])
         XCTAssertEqual(try store.run("h3")?.endEvidence, .restarted)
         XCTAssertNil(try store.run("old")?.endedAt, "no boot on record proves nothing")
+    }
+
+    /// No server at the socket on the same boot, a recorded server pid that
+    /// is not a tmux process, and nothing on the host running the session:
+    /// the server is gone, and the agent with it (ADR-075). Another machine
+    /// behind the name proves nothing.
+    func testAServerGoneOnTheSameBootWithNothingRunningTheSessionEndsTheRun() async throws {
+        let host = StandIn()
+        try host.installRealTmux()
+        let store = try RemoteStateStore()
+        let sessions = controller(host, store: store)
+        let files = TempTree("boot")
+        sessions.bootRoot = files.path
+        bootFiles(files, boot: "b1")
+        let read = await HostBoot.read(root: files.path, using: host.exec)
+        let started = try XCTUnwrap(read)
+        let notTmux = try agent(host, "sleeper")
+        defer { notTmux.terminate() }
+        try insertRun(store, handle: "h1") {
+            $0.socketPath = host.tmuxDir + "/gone"; $0.boot = started; $0.serverPID = Int(notTmux.processIdentifier)
+        }
+        try insertRun(store, handle: "h2") { $0.socketPath = host.tmuxDir + "/gone"; $0.boot = started }
+        try insertRun(store, handle: "old") { $0.socketPath = host.tmuxDir + "/gone" }
+
+        bootFiles(files, machine: "m2", boot: "b1")
+        guard case .unknown = await sessions.exitCheck("h2") else { return XCTFail("another machine stays unknown") }
+        bootFiles(files, boot: "b1")
+
+        let gone = await sessions.exitCheck("h1")
+        XCTAssertEqual(gone, .serverGone)
+        XCTAssertEqual(try store.run("h1")?.endEvidence, .serverGone)
+        XCTAssertNotNil(try store.run("h1")?.endedAt)
+        XCTAssertTrue(notTmux.isRunning, "a pid that is not tmux is never signalled")
+        // Asked again (a tab that missed the first answer), the same answer,
+        // even with a new server at the socket that has no such session.
+        let again = await sessions.exitCheck("h1")
+        XCTAssertEqual(again, .serverGone)
+        _ = try host.tmux(["-S", host.tmuxDir + "/gone", "-f", "/dev/null", "new-session", "-d", "-s", "temple-other", "sleep 60"])
+        defer { _ = try? host.tmux(["-S", host.tmuxDir + "/gone", "kill-server"]) }
+        let underANewServer = await sessions.exitCheck("h1")
+        XCTAssertEqual(underANewServer, .serverGone)
+        _ = try? host.tmux(["-S", host.tmuxDir + "/gone", "kill-server"])
+        // No recorded server to look at: nothing is settled.
+        guard case .unknown = await sessions.exitCheck("h2") else { return XCTFail("no server pid stays unknown") }
+        // A run from before Temple kept boots can't prove its machine.
+        guard case .unknown = await sessions.exitCheck("old") else { return XCTFail("no boot on record stays unknown") }
+        XCTAssertNil(try store.run("old")?.endedAt)
+    }
+
+    /// After a restart, the first tab resumed starts a new server at the
+    /// same socket. Every other tab of the old boot then hears "can't find
+    /// session", which is the restart too, not an end it saw (ADR-075).
+    func testANewServerAfterARestartIsStillTheRestartForTheOtherTabs() async throws {
+        let host = StandIn()
+        try host.installRealTmux()
+        let socket = host.tmuxDir + "/after"
+        _ = try host.tmux(["-S", socket, "-f", "/dev/null", "new-session", "-d", "-s", "temple-new", "sleep 60"])
+        defer { _ = try? host.tmux(["-S", socket, "kill-server"]) }
+        let store = try RemoteStateStore()
+        let sessions = controller(host, store: store)
+        let files = TempTree("boot")
+        sessions.bootRoot = files.path
+        bootFiles(files, boot: "b1")
+        let read = await HostBoot.read(root: files.path, using: host.exec)
+        let started = try XCTUnwrap(read)
+        try insertRun(store, handle: "h1") { $0.socketPath = socket; $0.boot = started }
+        let sameBoot = await sessions.exitCheck("h1")
+        XCTAssertEqual(sameBoot, .absent, "on its own boot, an ordinary end")
+        try insertRun(store, handle: "h2") { $0.socketPath = socket; $0.boot = started }
+        bootFiles(files, boot: "b2")
+        let restarted = await sessions.exitCheck("h2")
+        XCTAssertEqual(restarted, .hostRestarted)
+        XCTAssertEqual(try store.run("h2")?.endEvidence, .restarted)
+    }
+
+    /// A server that lost its socket and still runs: asked to make it
+    /// again (tmux's SIGUSR1), it answers, and the session is there.
+    func testAServerThatLostItsSocketIsAskedToMakeItAgain() async throws {
+        let host = StandIn()
+        try host.installRealTmux()
+        let store = try RemoteStateStore()
+        let sessions = controller(host, store: store)
+        let files = TempTree("boot")
+        sessions.bootRoot = files.path
+        bootFiles(files, boot: "b1")
+        let read = await HostBoot.read(root: files.path, using: host.exec)
+        let started = try XCTUnwrap(read)
+        let socket = host.tmuxDir + "/repair"
+        // Started as Temple starts its server (`-L temple`), which is how
+        // the repair knows the pid is still Temple's server here.
+        _ = try host.tmux(["-L", "temple", "-S", socket, "-f", "/dev/null", "new-session", "-d", "-s", "temple-h1", "sleep 60"])
+        defer { _ = try? host.tmux(["-S", socket, "kill-server"]) }
+        let pid = try XCTUnwrap(Int(host.tmux(["-S", socket, "display-message", "-p", "#{pid}"]).stdout
+            .trimmingCharacters(in: .whitespacesAndNewlines)))
+        try FileManager.default.removeItem(atPath: socket)
+        try insertRun(store, handle: "h1") { $0.socketPath = socket; $0.serverPID = pid; $0.boot = started }
+        let found = await sessions.exitCheck("h1")
+        XCTAssertEqual(found, .present)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: socket), "the socket is back")
+        XCTAssertNil(try store.run("h1")?.endedAt)
+    }
+
+    /// Resume anyway starts nothing while the session runs there: the same
+    /// look as any resume (ADR-069), since Temple no longer asks first.
+    func testResumeAnywayLooksForARunningCopyFirst() async throws {
+        let host = StandIn()
+        let store = try RemoteStateStore()
+        try insertRun(store) { $0.conversation = .confirmed }
+        let other = try agent(host, "claude", ["--resume", "sess-1"])
+        defer { other.terminate() }
+        let outcome = try await controller(host, store: store).open(request(.resume, resumeAnyway: true))
+        guard case .alreadyRunning(.running) = outcome else { return XCTFail("\(outcome)") }
+        other.terminate()
+        other.waitUntilExit()
+        let started = try plan(await controller(host, store: store).open(request(.resume, resumeAnyway: true)))
+        XCTAssertTrue(started.creating)
     }
 
     /// tmux naming the session wins over anything the boot says, and gives

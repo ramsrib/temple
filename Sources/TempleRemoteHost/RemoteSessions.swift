@@ -511,8 +511,19 @@ public final class RemoteSessions {
         let resume = request.mode == .resume && !request.startNew
         let candidate = newRun(request, resume: resume)
         if request.resumeAnyway || request.startNew {
-            // Explicit choices, never the ordinary reservation.
+            // Never the ordinary reservation: the run the tab was in is not
+            // proven ended. A resume first looks whether the session runs
+            // there (ADR-069): Temple starts this one on its own, with no
+            // question asked, so the look is what keeps it from being a
+            // second copy (ADR-075).
             do { try await write { try $0.insert(candidate) } } catch { throw OpenError.store(error.localizedDescription) }
+            if request.resumeAnyway, resume, !request.evenIfRunning {
+                let check = await runningElsewhere(request, excluding: candidate.handle, verifiedRoot: nil)
+                if check != .notSeen {
+                    try await failUnspawned(candidate.handle, creating: true, reason: "the session may be running there already")
+                    return .alreadyRunning(check)
+                }
+            }
             return .plan(try await createPlan(candidate, request: request, connection: connection))
         }
         return try await reserveAndPlan(request, candidate: candidate, connection: connection, recovering: true)
@@ -1148,12 +1159,39 @@ public final class RemoteSessions {
             return .unreachable(reason: error.localizedDescription)
         }
         var liveness = await keepAlive.liveness(session: run.sessionName, socket: run.socketPath, using: exec)
-        if case .unknown = liveness, await hostRestarted(since: run, using: exec) { liveness = .hostRestarted }
+        // A restart is asked about whenever tmux doesn't have the session:
+        // after a reboot, the first tab resumed starts a new server at the
+        // same socket, which then answers "can't find session" for every
+        // other tab of the old boot (ADR-075).
+        switch liveness {
+        case .unknown, .absent:
+            if await hostRestarted(since: run, using: exec) { liveness = .hostRestarted }
+        default: break
+        }
+        // Settled before: the same answer again, so a verdict a tab never
+        // received isn't lost to the next check, even once another tab has
+        // started a new server at the same socket ("can't find session").
+        if run.isEnded, run.endEvidence == .serverGone {
+            switch liveness {
+            case .absent, .unknown(_, true): liveness = .serverGone
+            default: break
+            }
+        }
+        if case .unknown(_, true) = liveness, !run.isEnded {
+            if let settled = await settleMissingServer(run, using: exec) {
+                liveness = settled
+            }
+        }
         switch liveness {
         case .present:
             await rememberBoot(run, using: exec)
-        case .absent, .hostRestarted:
-            do { try await markEnded(handle, evidence: liveness == .absent ? .absent : .restarted) } catch {
+        case .absent, .hostRestarted, .serverGone:
+            let evidence: RemoteRun.EndEvidence = switch liveness {
+            case .absent: .absent
+            case .hostRestarted: .restarted
+            default: .serverGone
+            }
+            do { try await markEnded(handle, evidence: evidence) } catch {
                 return .unknown(reason: "Temple couldn't record that it ended: \(error.localizedDescription)", socketMissing: false)
             }
             if !retired { endedOutput[handle] = await LaunchStage.discardAll(marker: marker(run), using: exec) }
@@ -1172,6 +1210,55 @@ public final class RemoteSessions {
     private func hostRestarted(since run: RemoteRun, using exec: RemoteExec) async -> Bool {
         guard let started = run.boot, let now = await HostBoot.read(root: bootRoot, using: exec) else { return false }
         return now.isRestart(of: started)
+    }
+
+    /// tmux says there is no server at the run's socket, on the boot the run
+    /// started on (or one Temple can't compare). Two things leave that
+    /// answer, and Temple tells them apart itself rather than asking the
+    /// person (ADR-075):
+    ///
+    /// - the server lost its socket and still runs: the recorded server pid,
+    ///   if it is still a tmux process, is asked to make it again
+    ///   (`SIGUSR1`), and tmux's answer after that is the answer;
+    /// - the server is gone, and every agent it kept with it: its recorded
+    ///   pid is no longer Temple's tmux server, and ADR-069's look finds
+    ///   nothing on the host that runs the session.
+    ///
+    /// Nil when neither is proven, or when the host is not provably the
+    /// machine the run started on: the run stays unknown.
+    private func settleMissingServer(_ run: RemoteRun, using exec: RemoteExec) async -> Liveness? {
+        // Only on the machine the run started on, proven: another machine
+        // behind the same name (an alias moved, login nodes sharing a home)
+        // may be running it where it was (ADR-068). A run with no boot on
+        // record learns one the next time its session is found.
+        guard let started = run.boot, let now = await HostBoot.read(root: bootRoot, using: exec),
+              now.machine == started.machine else { return nil }
+        // The server the run was pinned to: still there and signalled, its
+        // answer after that is the answer, and a live server that still
+        // can't be reached stays unknown; gone, the look below decides.
+        guard let pid = run.serverPID, run.socketPath != nil else { return nil }
+        switch await keepAlive.repairSocket(serverPID: pid, serverStart: run.serverStart, using: exec) {
+        case .signalled:
+            let again = await keepAlive.liveness(session: run.sessionName, socket: run.socketPath, using: exec)
+            RemoteLog.notice("\(record.name) \(run.handle): asked tmux server \(pid) to make its socket again; now \(again)")
+            switch again {
+            case .present, .absent: return again
+            default: return nil
+            }
+        case .unknown:
+            return nil
+        case .serverGone:
+            break
+        }
+        guard let sessionID = run.sessionID, !Task.isCancelled else { return nil }
+        var roots: [String] = []
+        if run.agent == .claude {
+            for case .set(let root)? in [Self.effectiveRoot(of: run), launchConfig]
+            where root.hasPrefix("/") && !roots.contains(root) { roots.append(root) }
+        }
+        let check = await HostRunningCheck.run(agent: run.agent, sessionID: sessionID, roots: roots, using: exec)
+        RemoteLog.notice("\(record.name) \(run.handle): tmux server gone; is the session running there? \(check)")
+        return check == .notSeen ? .serverGone : nil
     }
 
     /// A run with no boot on record (from before Temple kept it) takes the

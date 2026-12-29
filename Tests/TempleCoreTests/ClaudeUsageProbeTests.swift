@@ -194,6 +194,8 @@ final class ClaudeUsageProbeTests: XCTestCase {
             (ClaudeUsageSource.probe, ClaudeUsageSource.quotaHeaders,
              ClaudeUsageSource.keychainRead, ClaudeUsageSource.environment) = saved
         }
+        ClaudeUsageSource.probeHeldUntil = nil
+        defer { ClaudeUsageSource.probeHeldUntil = nil }
         let calls = Calls()
         let reading = ClaudeUsage(plan: nil, fiveHour: UsageWindow(pct: 1), weekly: nil, scoped: [], creditsPct: nil)
         ClaudeUsageSource.probe = { _, _ in calls.probes += 1; return probe }
@@ -265,6 +267,28 @@ final class ClaudeUsageProbeTests: XCTestCase {
         await withSource(probe: .failed("timeout", account: loginReport)) { calls in
             _ = await ClaudeUsageSource.read(request())
             XCTAssertEqual(calls.keychainReads, [false])
+        }
+    }
+
+    /// A probe that ran out of time (a locked Keychain asking for its
+    /// password) is not run on Temple's own again for an hour: each run
+    /// would put the prompt up again. The refresh control runs it anyway.
+    func testAProbeThatTimedOutIsHeldBackFromUnattendedReads() async {
+        await withSource(probe: .timedOut("claude did not answer within 20s", account: nil)) { calls in
+            _ = await ClaudeUsageSource.read(request())
+            XCTAssertEqual(calls.probes, 1)
+            XCTAssertEqual(calls.keychainReads, [false], "the in-process read stands in, never prompting")
+            _ = await ClaudeUsageSource.read(request())
+            XCTAssertEqual(calls.probes, 1, "held back")
+            XCTAssertEqual(calls.keychainReads, [false, false])
+            _ = await ClaudeUsageSource.read(request(interactive: true))
+            XCTAssertEqual(calls.probes, 2, "a person's refresh runs it")
+            let saved = ClaudeUsageSource.uptime
+            defer { ClaudeUsageSource.uptime = saved }
+            let now = saved()
+            ClaudeUsageSource.uptime = { now + ClaudeUsageSource.stalledProbeHold + 1 }
+            _ = await ClaudeUsageSource.read(request())
+            XCTAssertEqual(calls.probes, 3, "after the hold, as before")
         }
     }
 
