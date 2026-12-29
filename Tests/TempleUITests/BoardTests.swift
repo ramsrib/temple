@@ -1205,7 +1205,9 @@ final class BoardModelTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: BoardView(board: board))
         window.setFrameOrigin(NSPoint(x: -9000, y: -9000)); window.orderBack(nil)
-        defer { window.close() }
+        // Writing ends before the window goes: closed under the keyboard, it
+        // leaves SwiftUI's next text field, in another window, without ⌘Z.
+        defer { window.makeFirstResponder(nil); window.close() }
         board.compose(in: BoardState.inProgress, project: Fixture.key("/p"))
         var heights: [CGFloat] = []
         for text in ["", "One", "One\nTwo", "One\nTwo\nThree", "One\nTwo\nThree\nFour"] {
@@ -1216,6 +1218,45 @@ final class BoardModelTests: XCTestCase {
         XCTAssertEqual(Set(heights.prefix(4)).count, 1, "\(heights)")
         XCTAssertGreaterThan(heights[4], heights[3], "\(heights)")
         XCTAssertGreaterThan(heights[0], 100, "\(heights)")
+    }
+
+    /// Written on the Board, then on to a page with a search field, in the one
+    /// window Temple has: ⌘Z there still reaches the window's own steps.
+    func testUndoStillReachesTheWindowAfterWritingOnTheBoard() async throws {
+        final class Place: ObservableObject { @Published var onBoard = true; @Published var text = "" }
+        struct Pages: View {
+            @ObservedObject var place: Place
+            let board: BoardModel
+            var body: some View {
+                if place.onBoard { BoardView(board: board) } else { TextField("Search", text: $place.text).frame(width: 300) }
+            }
+        }
+        await open([("a", 1)])
+        let place = Place()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Pages(place: place, board: board))
+        window.setFrameOrigin(NSPoint(x: -9000, y: -9000)); window.orderBack(nil)
+        defer { window.makeFirstResponder(nil); window.undoManager?.removeAllActions(); window.close() }
+        board.compose(in: BoardState.inProgress, project: Fixture.key("/p"))
+        await settle("the box has the keyboard") { window.firstResponder is NSTextView }
+        (window.firstResponder as? NSTextView)?.insertText("Hello", replacementRange: NSRange(location: NSNotFound, length: 0))
+        await settle("typed") { board.composer?.text == "Hello" }
+        place.onBoard = false
+        func field(in view: NSView) -> NSTextField? {
+            (view as? NSTextField).flatMap { $0.isEditable ? $0 : nil } ?? view.subviews.lazy.compactMap(field(in:)).first
+        }
+        await settle("the other page") { window.contentView.flatMap(field(in:)) != nil }
+        let search = try XCTUnwrap(window.contentView.flatMap(field(in:)))
+        XCTAssertTrue(window.makeFirstResponder(search))
+        (window.firstResponder as? NSTextView)?.insertText("deploy", replacementRange: NSRange(location: NSNotFound, length: 0))
+        final class Step: NSObject { var undone = false }
+        let step = Step()
+        try XCTUnwrap(window.undoManager).registerUndo(withTarget: step) { $0.undone = true }
+        FieldEditorUndo.forget(in: window)
+        XCTAssertTrue(NSApplication.shared.sendAction(Selector(("undo:")), to: window, from: nil))
+        XCTAssertTrue(step.undone)
+        XCTAssertEqual((window.firstResponder as? NSTextView)?.string, "deploy", "and the text stays")
     }
 
     /// The columns' places are what a drag, a scroll and a reveal go by.
