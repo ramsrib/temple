@@ -132,6 +132,19 @@ final class KeyBindingTests: XCTestCase {
         XCTAssertEqual(model.openSessions.activeTab?.sessionID, "a3", "the last, though there are three")
     }
 
+    func testCommandShiftBIsTheBoardAndCommandBTheSidebar() {
+        openTabs(["a1"], in: "/p/a")
+        let hidden = model.sidebarColumn.visibility.isSidebarHidden
+        XCTAssertTrue(catcher.handle(key("B", [.command, .shift], keyCode: 11), model))
+        XCTAssertEqual(model.openSessions.activeTab?.kind, .board)
+        XCTAssertEqual(model.sidebarColumn.visibility.isSidebarHidden, hidden)
+        for (letter, flags) in [("b", NSEvent.ModifierFlags.command), ("B", [.command, .capsLock])] {
+            let before = model.sidebarColumn.visibility.isSidebarHidden
+            XCTAssertTrue(catcher.handle(key(letter, flags, keyCode: 11), model))
+            XCTAssertNotEqual(model.sidebarColumn.visibility.isSidebarHidden, before, letter)
+        }
+    }
+
     func testCapsLockIsThePlainKey() {
         openTabs(["a1"], in: "/p/a")
         XCTAssertTrue(catcher.handle(key("T", [.command, .capsLock], keyCode: 17), model))

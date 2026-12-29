@@ -1076,10 +1076,10 @@ struct KeyCatcher: NSViewRepresentable {
                 model.advanceProjectSwitcher(by: 1); return true
             case "/":
                 model.toggleShortcuts(); return true
-            case "B":   // ⌘⇧B — the Board
-                model.showBoard(); return true
-            case "b":  // VS Code / ChatGPT convention (supersedes UX.md's ⌘\)
-                withAnimation { model.toggleSidebar() }
+            // ⌘⇧B — the Board; ⌘B (caps lock too) — the sidebar, the VS Code /
+            // ChatGPT convention (supersedes UX.md's ⌘\)
+            case "b", "B":
+                if shift { model.showBoard() } else { withAnimation { model.toggleSidebar() } }
                 return true
             case ",":
                 model.openSessions.openSettings(); return true

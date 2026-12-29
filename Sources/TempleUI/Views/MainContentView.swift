@@ -479,7 +479,7 @@ private struct SessionTerminalView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Palette.surfaceFill)
+        .background(Palette.surfaceFill, ignoresSafeAreaEdges: [])
         .overlay(alignment: .bottom) {
             Rectangle().fill(Palette.hairline).frame(height: 1)
         }
@@ -503,7 +503,7 @@ private struct SessionTerminalView: View {
         .padding(.horizontal, 14)
         .padding(.bottom, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Palette.surfaceFill)
+        .background(Palette.surfaceFill, ignoresSafeAreaEdges: [])
     }
 
     /// A remote band: the sentence, its answers right after it (compact
@@ -655,7 +655,7 @@ private struct SessionTerminalView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Palette.surfaceFill)
+        .background(Palette.surfaceFill, ignoresSafeAreaEdges: [])
         .overlay(alignment: .bottom) {
             Rectangle().fill(Palette.hairline).frame(height: 1)
         }
@@ -732,7 +732,8 @@ private extension View {
         padding(.horizontal, 14)
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Palette.surfaceFill)
+            // Not up into the tab strip, which a colour fills by itself.
+            .background(Palette.surfaceFill, ignoresSafeAreaEdges: [])
             .overlay(alignment: .bottom) {
                 Rectangle().fill(Palette.hairline).frame(height: 1)
             }
