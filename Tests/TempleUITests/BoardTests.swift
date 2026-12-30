@@ -1526,4 +1526,127 @@ final class BoardModelTests: XCTestCase {
         send(.leftMouseDragged, point)
         if end { send(.leftMouseUp, point) }
     }
+
+    /// Project summaries are precomputed in the snapshot so horizontal scroll
+    /// never rescans every card in every project bar.
+    func testProjectSummariesMatchCardsOfProject() async throws {
+        await open([("a", 1), ("b", 2), ("c", 1)], project: { $0 == "c" ? "/p/two" : "/p/one" })
+        board.open(card("a"))
+        board.open(card("b"))
+        app.showBoard()
+        try XCTUnwrap(fake("a")).simulateProgramStatus(.init(state: .working))
+        try XCTUnwrap(fake("b")).simulateBell()
+        board.refresh()
+        let one = Fixture.key("/p/one"), two = Fixture.key("/p/two")
+        XCTAssertEqual(board.snapshot.projectSummaries[one],
+                       .init(count: 2, needsYou: 1, finished: 0, working: 1))
+        XCTAssertEqual(board.snapshot.projectSummaries[two],
+                       .init(count: 1, needsYou: 0, finished: 0, working: 0))
+    }
+
+    /// ProjectScope fits as many chips as available width allows without
+    /// building 13 ViewThatFits variants.
+    func testProjectScopeFittingCount() {
+        let projects = (0..<15).map { Fixture.key("/p/project-\($0)") }
+        XCTAssertEqual(ProjectScope.fittingCount(projects: projects, standouts: [:], filter: [], availableWidth: 4000), 12)
+        let narrow = ProjectScope.fittingCount(projects: projects, standouts: [:], filter: [], availableWidth: 320)
+        XCTAssertGreaterThan(narrow, 0)
+        XCTAssertLessThan(narrow, 5)
+        XCTAssertEqual(ProjectScope.fittingCount(projects: projects, standouts: [:], filter: [], availableWidth: 80), 0)
+    }
+
+    /// A tab that was used earlier in this run and then went quiet (>3 days)
+    /// while the Board was hidden must still file to Later (not Done) when
+    /// closed, even though `closeTab` touches recency on close.
+    func testClosingATabThatWentQuietWhileBoardWasHiddenKeepsItInLater() async throws {
+        var clock = Date()
+        app.now = { clock }
+        app.openSessions.touchHandler = { [weak self] key, at in
+            self?.app.overlay.touch(key, at: at ?? clock)
+        }
+        await open([("q", 1)])
+        // Open and use the tab so `closeTab` will call `touchHandler`.
+        board.open(card("q"))
+        XCTAssertFalse(board.shown)
+        try XCTUnwrap(fake("q")).simulateSubmitInput()
+        // Four days pass with the Board hidden; the open tab is now quiet.
+        clock = clock.addingTimeInterval(4 * day)
+        let tab = try XCTUnwrap(app.openSessions.openTab(for: key("q")))
+        app.openSessions.closeTab(tab.id)
+        await settle("tab closed") { app.openSessions.openTab(for: key("q")) == nil }
+        app.showBoard()
+        XCTAssertEqual(cards(BoardState.later), [card("q")], "quiet tab closed while hidden stays in Later")
+        XCTAssertTrue(cards(BoardState.done).isEmpty)
+    }
+
+    /// In combined mode with a long scrolled column, clicking + in the heading
+    /// still mounts and reveals the composer visibly inside the viewport.
+    func testCombinedModeComposerMountsWhenColumnIsScrolledDown() async throws {
+        await open((0..<25).map { ("c\($0)", Double($0) * 0.05) })
+        if board.snapshot.grouped { board.toggleGrouping() }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 420), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: BoardView(board: board))
+        window.setFrameOrigin(NSPoint(x: -9000, y: -9000)); window.orderBack(nil)
+        defer { window.makeFirstResponder(nil); window.close() }
+        await settle("list mounted") { board.geometry.scrollView(.list(BoardState.inProgress)) != nil }
+        let scroll = try XCTUnwrap(board.geometry.scrollView(.list(BoardState.inProgress)))
+        scroll.contentView.scroll(to: CGPoint(x: 0, y: 1200))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        try? await Task.sleep(for: .milliseconds(100))
+
+        board.compose(in: BoardState.inProgress, atTop: true)
+        await settle("composer mounted and visible") {
+            guard let frame = board.geometry.frame(.composer), let root = board.geometry.root else { return false }
+            let viewport = scroll.convert(scroll.bounds, to: root)
+            return viewport.intersects(frame)
+        }
+    }
+
+    /// Opening the Board from a session in an off-screen project still mounts
+    /// and reveals that card visibly even when the Board returns with a saved
+    /// scroll offset at the top.
+    func testOpeningBoardRevealsOffscreenCardInLazyGroupedList() async throws {
+        await open((0..<12).map { ("p\($0)", Double($0) * 0.05) }, project: { "/p/\($0)" })
+        // First visit: mount, record a saved scroll offset at y = 20, then leave.
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 420), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: BoardView(board: board))
+        window.setFrameOrigin(NSPoint(x: -9000, y: -9000)); window.orderBack(nil)
+        defer { window.close() }
+        await settle("projects scroll mounted") { board.geometry.scrollView(.projects) != nil }
+        let initialScroll = try XCTUnwrap(board.geometry.scrollView(.projects))
+        initialScroll.contentView.scroll(to: CGPoint(x: 0, y: 20))
+        initialScroll.reflectScrolledClipView(initialScroll.contentView)
+        try? await Task.sleep(for: .milliseconds(80))
+
+        // Unmount Board, open the last project's session, then return to Board.
+        window.contentView = NSView()
+        board.open(card("p11"))
+        app.showBoard()
+        window.contentView = NSHostingView(rootView: BoardView(board: board))
+
+        await settle("off-screen card mounted, acknowledged, and inside viewport") {
+            guard board.revealed == board.reveal?.serial,
+                  let frame = board.geometry.frame(.card(card("p11"))),
+                  let scroll = board.geometry.scrollView(.projects),
+                  let root = board.geometry.root else { return false }
+            return scroll.convert(scroll.bounds, to: root).intersects(frame)
+        }
+
+        // Reverse direction: with the saved offset now at the bottom (p11),
+        // leave Board, open the top project (p0), and return.
+        window.contentView = NSView()
+        board.open(card("p0"))
+        app.showBoard()
+        window.contentView = NSHostingView(rootView: BoardView(board: board))
+
+        await settle("top card stays revealed after bottom saved scroll restore") {
+            guard board.revealed == board.reveal?.serial,
+                  let frame = board.geometry.frame(.card(card("p0"))),
+                  let scroll = board.geometry.scrollView(.projects),
+                  let root = board.geometry.root else { return false }
+            return scroll.convert(scroll.bounds, to: root).intersects(frame)
+        }
+    }
 }

@@ -786,6 +786,7 @@ public final class AppModel: ObservableObject {
     /// way (see `isSidebarHidden`). A second copy is a second chance to get it
     /// wrong, and neither copy was reachable from a test.
     public func toggleSidebar() {
+        openSessions.activeTab?.surface?.holdResizeForAnimation()
         sidebarVisibility = sidebarVisibility.isSidebarHidden ? .all : .detailOnly
     }
 
@@ -1546,6 +1547,7 @@ public final class AppModel: ObservableObject {
             sidebarReveal = request
             return
         }
+        openSessions.activeTab?.surface?.holdResizeForAnimation()
         sidebarVisibility = .all
         // A scroll inside a column still sliding in does not take; ask once
         // it is there (the sidebar search's reveal waits the same way).
@@ -2218,7 +2220,22 @@ public final class AppModel: ObservableObject {
     /// half-list.
     /// Every project in the order the sidebar has it now (its sort, and held
     /// while the pointer is over it), with those Open Only leaves out.
-    var sidebarProjectOrder: [ProjectKey] { sidebarProjects(matching: "", includeClosed: true).map(\.key) }
+    /// Computed without sorting every project's sessions: callers (Board) only
+    /// need the project order.
+    var sidebarProjectOrder: [ProjectKey] {
+        let projects = sidebarRanksFrozen ? rowProjects : visibleRowProjects
+        let active = projects.filter { project in
+            guard !overlay.isProjectArchived(project.key) else { return false }
+            if sidebarRanksFrozen {
+                return (frozenSessionOrder[project.key] ?? []).contains { id in
+                    guard let row = presentedByID[id], row.project == project.key else { return false }
+                    return !row.state.archived
+                }
+            }
+            return project.sessions.contains { !$0.state.archived }
+        }
+        return grouped(sorted(active)).map(\.key)
+    }
 
     public var orderedVisibleProjectKeys: [ProjectKey] { sidebarProjects(matching: "").map(\.key) }
 

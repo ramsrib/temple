@@ -53,7 +53,15 @@ struct ClosedTabRecord {
 public final class OpenSessionsModel: NSObject, ObservableObject {
     /// Where a link clicked in a terminal goes; a test's stands in.
     var linkOpener = LinkOpener()
-    @Published public private(set) var tabs: [SessionTab] = []
+    @Published public private(set) var tabs: [SessionTab] = [] {
+        didSet {
+            sessionTabCache = nil
+            for tab in tabs where tab.onSessionIDChanged == nil {
+                tab.onSessionIDChanged = { [weak self] in self?.sessionTabCache = nil }
+            }
+        }
+    }
+    private var sessionTabCache: [SessionKey: SessionTab]?
     @Published public private(set) var activeTabID: SessionTab.ID? {
         didSet {
             // Going anywhere else is the user's answer: the tab that could
@@ -109,6 +117,9 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     /// does not.
     public var openedHandler: ((SessionOpen) -> JoinResult)?
     public var touchHandler: ((_ session: SessionKey, _ at: Date?) -> Void)?
+    /// The person is closing a session tab (fires before `touchHandler` updates
+    /// recency so the Board records its pre-close column accurately).
+    var willCloseTabHandler: ((_ session: SessionKey) -> Void)?
     /// The person gave a session's agent something to do (Return in its
     /// terminal, typed or sent by the command line).
     var workStartedHandler: ((_ session: SessionKey) -> Void)?
@@ -262,7 +273,14 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
     /// The tab of a session: its id on its host. A tab of the same id on
     /// another host is another session's (ADR-041).
     func sessionTab(for key: SessionKey) -> SessionTab? {
-        tabs.first { $0.kind == .session && $0.sessionKey == key }
+        if let cache = sessionTabCache { return cache[key] }
+        var map: [SessionKey: SessionTab] = [:]
+        map.reserveCapacity(tabs.count)
+        for tab in tabs where tab.kind == .session {
+            if let k = tab.sessionKey, map[k] == nil { map[k] = tab }
+        }
+        sessionTabCache = map
+        return map[key]
     }
 
     /// Open sessions across ALL projects, in tab order (⌘K switcher).
@@ -1313,7 +1331,9 @@ public final class OpenSessionsModel: NSObject, ObservableObject {
         // A closing tab adopts nothing more (ADR-043).
         tab.processAdoption?.cancel(); tab.processAdoption = nil
         if tab.kind == .session, let sessionID = tab.sessionID {
-            if !unusedThisRun(tab) { touchHandler?(SessionKey(id: sessionID, host: tab.host), nil) }
+            let key = SessionKey(id: sessionID, host: tab.host)
+            if !closingTabIDs.contains(tabID), tab.remote?.phase != .stopping { willCloseTabHandler?(key) }
+            if !unusedThisRun(tab) { touchHandler?(key, nil) }
             closedTabs.append(ClosedTabRecord(
                 host: tab.host,
                 sessionID: sessionID,
@@ -2444,7 +2464,9 @@ extension OpenSessionsModel {
     /// A tab the user closed, for ⌘⇧T.
     func recordClosed(_ tab: SessionTab) {
         guard tab.kind == .session, let sessionID = tab.sessionID else { return }
-        if !unusedThisRun(tab) { touchHandler?(SessionKey(id: sessionID, host: tab.host), nil) }
+        let key = SessionKey(id: sessionID, host: tab.host)
+        if !closingTabIDs.contains(tab.id), tab.remote?.phase != .stopping { willCloseTabHandler?(key) }
+        if !unusedThisRun(tab) { touchHandler?(key, nil) }
         closedTabs.append(ClosedTabRecord(host: tab.host, sessionID: sessionID, agent: tab.agent,
                                           projectPath: tab.projectPath, title: tab.title))
         if closedTabs.count > Self.closedTabLimit { closedTabs.removeFirst(closedTabs.count - Self.closedTabLimit) }

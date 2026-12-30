@@ -18,11 +18,11 @@ struct BoardView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            BoardHeader(board: board)
-            HorizontalLine()
-            GeometryReader { page in
-                let width = page.size.width
+        GeometryReader { page in
+            let width = page.size.width
+            VStack(spacing: 0) {
+                BoardHeader(board: board, width: width)
+                HorizontalLine()
                 if board.snapshot.columns.allSatisfy(\.collapsed), board.renaming?.isNew != true {
                     VStack(spacing: 10) {
                         Text("All columns hidden").font(.system(size: 13)).foregroundStyle(.secondary)
@@ -30,12 +30,14 @@ struct BoardView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    BoardPage(board: board, drag: drag, width: laidOut(for: width)).equatable()
+                    BoardPage(board: board, drag: drag, width: laidOut(for: width), viewportWidth: settledWidth ?? width).equatable()
                         .frame(width: width, alignment: .leading)
+                        .frame(maxHeight: .infinity)
                         .clipped()
                         .onChange(of: width, initial: true) { _, width in settle(width) }
                 }
             }
+            .frame(width: width, height: page.size.height, alignment: .top)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(BoardMouse(geometry: board.geometry, onPress: { _ in board.clearSelection() }))
@@ -81,10 +83,14 @@ struct BoardView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.09, execute: work)
     }
 
-    /// After the page has laid out what it was told to show.
+    /// After the page has laid out what it was told to show. When the card is
+    /// still off-screen inside a `LazyVStack`, the inner `ScrollViewReader`
+    /// brings it into view first and then acknowledges the serial.
     private func reveal() {
         guard let reveal = board.reveal, reveal.serial != board.revealed else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+            guard board.reveal?.serial == reveal.serial, board.revealed != reveal.serial,
+                  board.geometry.frame(.card(reveal.card)) != nil else { return }
             board.revealed = reveal.serial
             board.geometry.reveal(reveal.card)
         }
@@ -135,14 +141,46 @@ struct BoardView: View {
     }
 }
 
+/// Brings a card inside a `LazyVStack` into view after `BoardGeometry.track`
+/// has restored any saved scroll offset on the next run-loop turn. Only
+/// acknowledges `board.revealed` once the card has a live frame and has been
+/// scrolled into view.
+@MainActor
+private func revealLazyCard(board: BoardModel, reveal: BoardModel.Reveal,
+                            attemptsRemaining: Int = 8, initialDelay: Bool = true,
+                            scroll: @escaping @MainActor () -> Void) {
+    guard board.reveal?.serial == reveal.serial, board.revealed != reveal.serial else { return }
+    if initialDelay {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+            revealLazyCard(board: board, reveal: reveal, attemptsRemaining: attemptsRemaining,
+                           initialDelay: false, scroll: scroll)
+        }
+        return
+    }
+    if board.geometry.frame(.card(reveal.card)) != nil {
+        board.revealed = reveal.serial
+        board.geometry.reveal(reveal.card)
+        return
+    }
+    scroll()
+    guard attemptsRemaining > 0 else { return }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+        revealLazyCard(board: board, reveal: reveal, attemptsRemaining: attemptsRemaining - 1,
+                       initialDelay: false, scroll: scroll)
+    }
+}
+
 /// The columns and their cards. Equal while its width is: what moves around
 /// it (the sidebar) must not have it worked out again.
 private struct BoardPage: View, Equatable {
     @ObservedObject var board: BoardModel
     @ObservedObject var drag: BoardDrag
     let width: CGFloat
+    let viewportWidth: CGFloat
 
-    nonisolated static func == (a: BoardPage, b: BoardPage) -> Bool { a.width == b.width }
+    nonisolated static func == (a: BoardPage, b: BoardPage) -> Bool {
+        a.width == b.width && a.viewportWidth == b.viewportWidth
+    }
 
     var body: some View {
         if board.snapshot.grouped { projects(width: width) } else { columns(width: width) }
@@ -219,18 +257,30 @@ private struct BoardPage: View, Equatable {
                 // No surface of its own: in the columns' colour it was a piece
                 // of them that the first project's lighter bar cut off.
                 .background { ColumnLines(order: order, frames: frames) }
-                ScrollView(.vertical) {
-                    VStack(spacing: BoardLayout.projectGap) {
-                        ForEach(shownProjects, id: \.self) { project in
-                            ProjectPanel(board: board, drag: drag, project: project, order: order, frames: frames,
-                                         columns: columns,
-                                         items: sections.mapValues { $0.first { $0.project == project }?.items ?? [] })
+                ScrollViewReader { verticalProxy in
+                    ScrollView(.vertical) {
+                        LazyVStack(spacing: BoardLayout.projectGap) {
+                            ForEach(shownProjects, id: \.self) { project in
+                                ProjectPanel(board: board, drag: drag, project: project,
+                                             summary: board.snapshot.projectSummaries[project] ?? .init(),
+                                             viewportWidth: viewportWidth,
+                                             order: order, frames: frames,
+                                             columns: columns,
+                                             items: sections.mapValues { $0.first { $0.project == project }?.items ?? [] })
+                            }
                         }
+                        .background(BoardAnchor(geometry: board.geometry, part: .projects))
                     }
-                    .background(BoardAnchor(geometry: board.geometry, part: .projects))
+                    .scrollIndicators(.never)
+                    .coordinateSpace(name: ProjectPanel.space)
+                    .onChange(of: board.reveal, initial: true) { _, reveal in
+                        guard let reveal, reveal.serial != board.revealed,
+                              let card = board.snapshot.card(reveal.card) else { return }
+                        revealLazyCard(board: board, reveal: reveal, scroll: {
+                            verticalProxy.scrollTo(card.project, anchor: .center)
+                        })
+                    }
                 }
-                .scrollIndicators(.never)
-                .coordinateSpace(name: ProjectPanel.space)
             }
             .padding(.horizontal, BoardLayout.inset)
             // Where a card may be dropped: a column, whole from its name to
@@ -260,7 +310,7 @@ private struct BoardPage: View, Equatable {
     private var shownProjects: [ProjectKey?] {
         var projects = board.snapshot.projects.filter { board.filter.isEmpty || board.filter.contains($0) }.map(Optional.some)
         if let composer = board.composer, let project = composer.project, !projects.contains(project) { projects.insert(project, at: 0) }
-        if !board.snapshot.cards(of: nil).isEmpty { projects.append(nil) }
+        if (board.snapshot.projectSummaries[nil]?.count ?? 0) > 0 { projects.append(nil) }
         return projects
     }
 
@@ -370,10 +420,19 @@ private struct InHand: ViewModifier {
 /// the page is laid out and which columns it has.
 private struct BoardHeader: View {
     @ObservedObject var board: BoardModel
+    let width: CGFloat
+
+    /// Reserve space for Add Column, Display, spacing and horizontal padding.
+    private static let trailingBudget: CGFloat = 260
 
     var body: some View {
+        let projects = board.snapshot.projects
+        let available = max(0, width - Self.trailingBudget)
+        let showing = ProjectScope.fittingCount(projects: projects, standouts: board.snapshot.standouts,
+                                                filter: board.filter, availableWidth: available)
         HStack(spacing: 8) {
-            ProjectScope(board: board)
+            ProjectScope(board: board, projects: projects, standouts: board.snapshot.standouts,
+                         filter: board.filter, showing: showing, availableWidth: available).equatable()
             Spacer(minLength: 16)
             Button { board.addColumn() } label: {
                 HStack(spacing: 6) {
@@ -451,60 +510,113 @@ private struct DisplayPanel: View {
 /// The projects as a row to pick from, not a menu to open: which ones there
 /// are, which are shown and which one wants you are all in sight. Those that
 /// don't fit are in a menu at the end.
-private struct ProjectScope: View {
-    @ObservedObject var board: BoardModel
+///
+/// Measures once with AppKit font metrics instead of building 13 `ViewThatFits`
+/// variants (~90 buttons/menus) on every open and sidebar slide frame.
+struct ProjectScope: View, Equatable {
+    let board: BoardModel
+    let projects: [ProjectKey]
+    let standouts: [ProjectKey: BoardCard.Status]
+    let filter: Set<ProjectKey>
+    let showing: Int
+    let availableWidth: CGFloat
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.projects == b.projects && a.standouts == b.standouts && a.filter == b.filter
+            && a.showing == b.showing && (a.showing > 0 || abs(a.availableWidth - b.availableWidth) < 1)
+    }
+
+    private static let labelAttributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12.5, weight: .medium)]
+    private static let hostAttributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11)]
+
+    private static func textWidth(_ text: String, attributes: [NSAttributedString.Key: Any]) -> CGFloat {
+        ceil((text as NSString).size(withAttributes: attributes).width)
+    }
+
+    private static let allProjectsWidth: CGFloat = textWidth("All Projects", attributes: labelAttributes) + 22
+
+    static func fittingCount(projects: [ProjectKey], standouts: [ProjectKey: BoardCard.Status],
+                             filter: Set<ProjectKey>, availableWidth: CGFloat) -> Int {
+        let cap = min(projects.count, 12)
+        guard cap > 0 else { return 0 }
+        let chipWidths: [CGFloat] = projects.prefix(cap).map { project in
+            let nameW = textWidth(project.name, attributes: labelAttributes)
+            let hostW: CGFloat = project.host.isLocal ? 0 : (5 + 15 + textWidth(project.host.rawValue, attributes: hostAttributes))
+            let dotW: CGFloat = standouts[project] != nil ? 12 : 0
+            return 22 + 16 + 6 + nameW + hostW + dotW
+        }
+        var prefix = [CGFloat](repeating: allProjectsWidth, count: cap + 1)
+        for i in 0..<cap {
+            prefix[i + 1] = prefix[i] + 2 + chipWidths[i]
+        }
+        for count in (0...cap).reversed() {
+            var total = prefix[count]
+            if count < projects.count {
+                let hidden = projects.dropFirst(count)
+                let chosen = hidden.filter(filter.contains)
+                let label = chosen.count == 1 ? chosen[0].name : chosen.isEmpty ? "\(hidden.count) More" : "\(chosen.count) Selected"
+                total += 2 + 22 + textWidth(label, attributes: labelAttributes) + 5 + 10
+            }
+            if total <= availableWidth { return count }
+        }
+        return 0
+    }
 
     var body: some View {
-        let projects = board.snapshot.projects
-        ViewThatFits(in: .horizontal) {
-            ForEach(Array((0...min(projects.count, 12)).reversed()), id: \.self) { row(projects, showing: $0) }
-        }
+        row(projects, showing: showing)
     }
 
     private func row(_ projects: [ProjectKey], showing count: Int) -> some View {
         HStack(spacing: 2) {
             Button { board.filter = [] } label: { Text("All Projects").padding(.horizontal, 10).frame(height: 28) }
-                .buttonStyle(ScopeButtonStyle(on: board.filter.isEmpty))
-                .accessibilityAddTraits(board.filter.isEmpty ? .isSelected : [])
+                .buttonStyle(ScopeButtonStyle(on: filter.isEmpty))
+                .fixedSize()
+                .accessibilityAddTraits(filter.isEmpty ? .isSelected : [])
             ForEach(projects.prefix(count), id: \.self) { project in
-                let on = board.filter.contains(project)
+                let on = filter.contains(project)
                 Button { board.toggleFilter(project, adding: NSEvent.modifierFlags.contains(.command)) } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "folder").font(.system(size: 11)).foregroundStyle(.secondary)
                         ProjectNameLabel(key: project, font: .system(size: 12.5, weight: on ? .medium : .regular),
                                          nameStyle: on ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-                        if let status = board.snapshot.standouts[project] { StatusDot(status: status) }
+                        if let status = standouts[project] { StatusDot(status: status) }
                     }
                     .padding(.horizontal, 10)
                     .frame(height: 28)
                 }
                 .buttonStyle(ScopeButtonStyle(on: on))
+                .fixedSize()
                 .help("\(project.displayName) (⌘-click to show several)")
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
-            if count < projects.count { more(Array(projects.dropFirst(count))) }
+            if count < projects.count {
+                more(Array(projects.dropFirst(count)), maxWidth: count == 0 ? max(80, availableWidth - Self.allProjectsWidth - 4) : nil)
+            }
         }
-        .fixedSize()
     }
 
-    private func more(_ hidden: [ProjectKey]) -> some View {
-        let chosen = hidden.filter(board.filter.contains)
+    private func more(_ hidden: [ProjectKey], maxWidth: CGFloat?) -> some View {
+        let chosen = hidden.filter(filter.contains)
         return Menu {
             ForEach(hidden, id: \.self) { project in
-                Toggle(project.displayName, isOn: Binding(get: { board.filter.contains(project) },
+                Toggle(project.displayName, isOn: Binding(get: { filter.contains(project) },
                                                           set: { _ in board.toggleFilter(project, adding: !chosen.isEmpty) }))
             }
         } label: {
             HStack(spacing: 5) {
                 Text(chosen.count == 1 ? chosen[0].name : chosen.isEmpty ? "\(hidden.count) More" : "\(chosen.count) Selected")
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
             }
             .padding(.horizontal, 10)
             .frame(height: 28)
+            .frame(maxWidth: maxWidth, alignment: .leading)
         }
         .menuStyle(.button)
         .buttonStyle(ScopeButtonStyle(on: !chosen.isEmpty))
         .menuIndicator(.hidden)
+        .fixedSize(horizontal: maxWidth == nil, vertical: true)
         .help("More projects")
     }
 }
@@ -635,31 +747,50 @@ private struct BoardColumnView: View {
     private var full: some View {
         VStack(spacing: 0) {
             ColumnHeading(board: board, column: column).frame(height: BoardLayout.heading)
-            ScrollView(.vertical) {
-                VStack(spacing: 8) {
-                    let writing = board.composer.map { $0.column == column.id && $0.editing == nil } ?? false
-                    if writing, board.composer?.atTop == true { ComposerView(board: board) }
-                    BoardCards(board: board, column: column, grouped: board.filter.count == 1, items: items)
-                    if writing, board.composer?.atTop == false { ComposerView(board: board) }
-                    if column.count == 0, !isTarget, board.composer?.column != column.id {
-                        Text(emptyText)
-                            .font(.system(size: 12))
-                            .foregroundStyle(Palette.quietText)
-                            .lineSpacing(2)
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: .infinity)
-                            .padding(.horizontal, 12)
-                            .padding(.top, 4)
+            ScrollViewReader { proxy in
+                ScrollView(.vertical) {
+                    VStack(spacing: 8) {
+                        let writing = board.composer.map { $0.column == column.id && $0.editing == nil } ?? false
+                        if writing, board.composer?.atTop == true {
+                            ComposerView(board: board).id("composer-top")
+                        }
+                        LazyVStack(spacing: 8) {
+                            BoardCards(board: board, column: column, grouped: board.filter.count == 1, items: items)
+                        }
+                        if writing, board.composer?.atTop == false {
+                            ComposerView(board: board).id("composer-bottom")
+                        }
+                        if column.count == 0, !isTarget, board.composer?.column != column.id {
+                            Text(emptyText)
+                                .font(.system(size: 12))
+                                .foregroundStyle(Palette.quietText)
+                                .lineSpacing(2)
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: .infinity)
+                                .padding(.horizontal, 12)
+                                .padding(.top, 4)
+                        }
                     }
+                    .padding(.horizontal, 8)
+                    .padding(.top, 2)
+                    .padding(.bottom, 8)
+                    .background(BoardAnchor(geometry: board.geometry, part: .list(column.id)))
                 }
-                .padding(.horizontal, 8)
-                .padding(.top, 2)
-                .padding(.bottom, 8)
-                .background(BoardAnchor(geometry: board.geometry, part: .list(column.id)))
+                // No bar: over cards even a thin one is a line down the column. A
+                // card cut off at the edge says there is more.
+                .scrollIndicators(.never)
+                .onChange(of: board.composer?.column) { _, col in
+                    guard col == column.id, board.composer?.editing == nil else { return }
+                    proxy.scrollTo(board.composer?.atTop == true ? "composer-top" : "composer-bottom", anchor: .center)
+                }
+                .onChange(of: board.reveal, initial: true) { _, reveal in
+                    guard let reveal, reveal.serial != board.revealed,
+                          column.shown.contains(where: { $0.id == reveal.card }) else { return }
+                    revealLazyCard(board: board, reveal: reveal, scroll: {
+                        proxy.scrollTo(BoardSection.Item.id(for: reveal.card), anchor: .center)
+                    })
+                }
             }
-            // No bar: over cards even a thin one is a line down the column. A
-            // card cut off at the edge says there is more.
-            .scrollIndicators(.never)
         }
     }
 
@@ -837,6 +968,8 @@ private struct ProjectPanel: View {
     @ObservedObject var board: BoardModel
     @ObservedObject var drag: BoardDrag
     let project: ProjectKey?
+    let summary: BoardSnapshot.ProjectSummary
+    let viewportWidth: CGFloat
     let order: [String]
     let frames: [String: CGRect]
     let columns: [String: BoardSnapshot.Column]
@@ -877,9 +1010,9 @@ private struct ProjectPanel: View {
         .background(BoardAnchor(geometry: board.geometry, part: .project(project)))
         .overlay(alignment: .top) {
             GeometryReader { panel in
-                let aside = max(0, BoardLayout.inset - panel.frame(in: .named(Self.page)).minX)
                 let down = min(max(0, -panel.frame(in: .named(Self.space)).minY), max(0, panel.size.height - BoardLayout.projectBar))
-                ProjectBar(board: board, project: project, folded: folded, held: down > 0, aside: aside, order: order, frames: frames).equatable()
+                ProjectBar(board: board, project: project, summary: summary, viewportWidth: viewportWidth,
+                           folded: folded, held: down > 0, order: order, frames: frames).equatable()
                     .offset(y: down)
             }
         }
@@ -888,14 +1021,16 @@ private struct ProjectPanel: View {
 }
 
 /// The project's bar. Anywhere on it folds the project.
+/// Horizontal sticking uses `.visualEffect` so scrolling left/right never
+/// invalidates SwiftUI layout or re-evaluates `body`.
 private struct ProjectBar: View, Equatable {
-    @ObservedObject var board: BoardModel
+    let board: BoardModel
     let project: ProjectKey?
+    let summary: BoardSnapshot.ProjectSummary
+    let viewportWidth: CGFloat
     let folded: Bool
     /// Held at the top of the page while its cards scroll under it.
     let held: Bool
-    /// How far the columns are scrolled sideways: the name stays in sight.
-    let aside: CGFloat
     let order: [String]
     let frames: [String: CGRect]
     @State private var hovering = false
@@ -903,7 +1038,8 @@ private struct ProjectBar: View, Equatable {
 
     /// The page asks at every step of a scroll or a slide.
     nonisolated static func == (a: Self, b: Self) -> Bool {
-        a.project == b.project && a.folded == b.folded && a.held == b.held && a.aside == b.aside && a.order == b.order && a.frames == b.frames
+        a.project == b.project && a.summary == b.summary && a.viewportWidth == b.viewportWidth
+            && a.folded == b.folded && a.held == b.held && a.order == b.order && a.frames == b.frames
     }
 
     /// The bar's colour, opaque.
@@ -924,43 +1060,45 @@ private struct ProjectBar: View, Equatable {
     }
 
     var body: some View {
-        let cards = board.snapshot.cards(of: project)
         HStack(spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .rotationEffect(.degrees(folded ? 0 : 90))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 12)
-                Image(systemName: "folder").font(.system(size: 13)).foregroundStyle(.secondary)
-                if let project {
-                    ProjectNameLabel(key: project, font: .system(size: 13.5, weight: .semibold), hostFont: .system(size: 12))
-                } else {
-                    Text("No Project").font(.system(size: 13.5, weight: .semibold))
-                }
-                Text("\(cards.count)").font(.system(size: 12).monospacedDigit()).foregroundStyle(.secondary).padding(.trailing, 4)
-                ForEach([BoardCard.Status.needsYou, .finished, .working], id: \.self) { status in
-                    let count = cards.filter { $0.status == status }.count
-                    if count > 0 {
-                        HStack(spacing: 6) {
-                            StatusDot(status: status)
-                            Text("\(count) \(status.spoken ?? "")").font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                        .padding(.trailing, 4)
-                    }
-                }
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .semibold))
+                .rotationEffect(.degrees(folded ? 0 : 90))
+                .foregroundStyle(.secondary)
+                .frame(width: 12)
+            Image(systemName: "folder").font(.system(size: 13)).foregroundStyle(.secondary)
+            if let project {
+                ProjectNameLabel(key: project, font: .system(size: 13.5, weight: .semibold), hostFont: .system(size: 12))
+            } else {
+                Text("No Project").font(.system(size: 13.5, weight: .semibold))
             }
-            // A column's line passes behind the words, not through them.
-            .background(fill.padding(.vertical, -4))
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .overlay {
-                BoardMouse(geometry: board.geometry, onRelease: toggle, onDoubleClick: { toggle() }, onHover: { hovering = $0 })
-                    .contextMenu { if let project { menu(project) } }
+            Text("\(summary.count)").font(.system(size: 12).monospacedDigit()).foregroundStyle(.secondary).padding(.trailing, 4)
+            ForEach([BoardCard.Status.needsYou, .finished, .working], id: \.self) { status in
+                let count = summary.count(for: status)
+                if count > 0 {
+                    HStack(spacing: 6) {
+                        StatusDot(status: status)
+                        Text("\(count) \(status.spoken ?? "")").font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    .padding(.trailing, 4)
+                }
             }
         }
-        .padding(.leading, 12 + aside)
+        // A column's line passes behind the words, not through them.
+        .background(fill.padding(.vertical, -4).padding(.horizontal, -4))
+        .padding(.leading, 12)
         .padding(.trailing, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: max(200, viewportWidth - 2 * BoardLayout.inset), alignment: .leading)
+        .visualEffect { content, proxy in
+            let aside = max(0, BoardLayout.inset - proxy.frame(in: .named(ProjectPanel.page)).minX)
+            return content.offset(x: aside)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .clipped()
+        .overlay {
+            BoardMouse(geometry: board.geometry, onRelease: toggle, onDoubleClick: { toggle() }, onHover: { hovering = $0 })
+                .contextMenu { if let project { menu(project) } }
+        }
         .frame(height: BoardLayout.projectBar)
         // Opaque: the project's cards scroll under it.
         .background {
@@ -975,7 +1113,7 @@ private struct ProjectBar: View, Equatable {
             ColumnLines(order: order, frames: frames)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(project?.displayName ?? "No Project"), \(cards.count) cards, \(folded ? "collapsed" : "expanded")")
+        .accessibilityLabel("\(project?.displayName ?? "No Project"), \(summary.count) cards, \(folded ? "collapsed" : "expanded")")
         .accessibilityAddTraits([.isButton, .isHeader])
         .accessibilityAction { toggle() }
     }
@@ -1055,15 +1193,18 @@ struct BoardSection: Equatable {
         case card(BoardCard)
         case gap(CGFloat)
 
+        static func id(for card: BoardCardID) -> String {
+            switch card {
+            case .session(let key): "s\u{1F}\(key.host.rawValue)\u{1F}\(key.id)"
+            case .planned(let id): "p\u{1F}\(id)"
+            case .tab(let id): "t\u{1F}\(id)"
+            }
+        }
+
         var id: String {
             switch self {
             case .gap: "gap"
-            case .card(let card):
-                switch card.id {
-                case .session(let key): "s\u{1F}\(key.host.rawValue)\u{1F}\(key.id)"
-                case .planned(let id): "p\u{1F}\(id)"
-                case .tab(let id): "t\u{1F}\(id)"
-                }
+            case .card(let card): Self.id(for: card.id)
             }
         }
     }
@@ -1177,11 +1318,12 @@ private struct BoardCardRow: View, Equatable {
     var body: some View {
         // A row's grey wash would sink a card into its column. A card comes
         // forward: it keeps its own white, with a line round it and a lift.
+        // Shadow lives directly on the opaque card background shape (when
+        // selected), avoiding an offscreen `.compositingGroup()` layer per card.
         CardFace(card: card, grouped: grouped, lastMessage: lastMessage, branch: branch, lit: over || selected,
+                 elevated: selected,
                  fill: selected ? CardFace.raised : over ? CardFace.raised.opacity(0.5) : .clear,
                  line: selected ? Palette.cardEdgeSelected : over ? Palette.cardEdgeHover : Palette.cardEdge)
-            .compositingGroup()
-            .shadow(color: .black.opacity(selected ? 0.14 : 0), radius: 5, y: 2)
             .overlay {
                 BoardMouse(geometry: board.geometry, part: .card(card.id),
                            onPress: { click in
@@ -1232,6 +1374,7 @@ struct CardFace: View {
     var lastMessage: String?
     var branch: String?
     var lit = false
+    var elevated = false
     var fill: Color
     var line = Palette.hairline
     var lineWidth: CGFloat = 1
@@ -1313,8 +1456,15 @@ struct CardFace: View {
         .overlay(alignment: .leading) {
             if let color = card.color { Capsule().fill(color.color).frame(width: 3).padding(.vertical, 10).padding(.leading, 4) }
         }
-        .background(RoundedRectangle(cornerRadius: Self.radius, style: .continuous).fill(fill))
-        .background(RoundedRectangle(cornerRadius: Self.radius, style: .continuous).fill(Self.surface))
+        .background {
+            let shape = RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
+            shape
+                .fill(Self.surface)
+                .shadow(color: .black.opacity(elevated ? 0.14 : 0), radius: elevated ? 5 : 0, y: elevated ? 2 : 0)
+            if fill != .clear {
+                shape.fill(fill)
+            }
+        }
         .overlay(RoundedRectangle(cornerRadius: Self.radius, style: .continuous).strokeBorder(line, lineWidth: lineWidth))
     }
 }

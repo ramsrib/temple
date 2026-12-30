@@ -21,7 +21,7 @@ enum AgentIcon {
 }
 
 /// Per-session agent badge (sidebar rows + tab chips), rendered at row size.
-struct AgentBadge: View {
+struct AgentBadge: View, Equatable {
     let agent: Agent
     var size: CGFloat = 13
 

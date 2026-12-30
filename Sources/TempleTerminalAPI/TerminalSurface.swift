@@ -118,6 +118,10 @@ public protocol TerminalSurface: AnyObject {
     /// ask something meanwhile, which Return would answer. The command
     /// line's `send`.
     func typeMessage(_ text: String, stillWanted: @escaping @MainActor (TypingStep) -> Bool) async -> TypedMessage
+    /// Hold PTY/surface resizes briefly while an app-driven split animation
+    /// (e.g. ⌘B sidebar toggle) is in flight, pushing the settled size once
+    /// it lands.
+    func holdResizeForAnimation()
 }
 
 /// Where `typeMessage` asks `stillWanted`.
@@ -160,6 +164,7 @@ public extension TerminalSurface {
     func endSearch() {}
     func visibleLines() -> [String] { [] }
     func typeMessage(_ text: String, stillWanted: @escaping @MainActor (TypingStep) -> Bool) async -> TypedMessage { .notTyped }
+    func holdResizeForAnimation() {}
 }
 
 @MainActor

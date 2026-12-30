@@ -77,7 +77,7 @@ final class GhosttyAnimatedResizeTests: XCTestCase {
         try assertZoomPushesOnlyTheFinalSize(hosted: true)
     }
 
-    /// Outside a live resize (a sidebar toggle, a window moved by code),
+    /// Outside a live resize (a window moved by code),
     /// every size still goes straight through.
     func testAnUnanimatedResizeGoesStraightThrough() {
         let view = GhosttySurfaceView(app: GhosttyApp.underTest, appearance: .default)
@@ -88,6 +88,43 @@ final class GhosttyAnimatedResizeTests: XCTestCase {
         window.setFrame(NSRect(x: 80, y: 80, width: 700, height: 420), display: true, animate: false)
         XCTAssertEqual(pushes.last, view.frame.size)
         XCTAssertEqual(pushes.count, 1)
+    }
+
+    /// An animated sidebar toggle (⌘B) slides the terminal across ~20–30 frames
+    /// outside NSWindow live-resize. Holding resizes across those frames hands
+    /// libghostty and the running agent ONE settled size instead of a SIGWINCH storm.
+    func testHoldResizeForAnimationCollapsesSplitAnimationIntoOnePush() {
+        let view = GhosttySurfaceView(app: GhosttyApp.underTest, appearance: .default)
+        let window = window(containing: view, hosted: false)
+        defer { window.close() }
+        var pushes: [CGSize] = []
+        view.onSizePushed = { pushes.append($0) }
+
+        view.holdResizeForAnimation(settleDelay: 0.05, maxDuration: 0.4)
+        for step in 1...20 {
+            view.setFrameSize(NSSize(width: 520 - CGFloat(step * 10), height: 320))
+        }
+        XCTAssertTrue(pushes.isEmpty, "no intermediate animation frame may push a resize")
+
+        RunLoop.main.run(until: Date().addingTimeInterval(0.12))
+        XCTAssertEqual(pushes, [CGSize(width: 320, height: 320)], "only the settled final size is pushed once")
+    }
+
+    /// Leaving a tab while an animated sidebar hold is still settling flushes
+    /// the final size so returning to that tab never sees a stale grid.
+    func testHoldResizeForAnimationFlushesFinalSizeWhenDetached() {
+        let view = GhosttySurfaceView(app: GhosttyApp.underTest, appearance: .default)
+        let window = window(containing: view, hosted: false)
+        defer { window.close() }
+        var pushes: [CGSize] = []
+        view.onSizePushed = { pushes.append($0) }
+
+        view.holdResizeForAnimation(settleDelay: 0.2, maxDuration: 0.5)
+        view.setFrameSize(NSSize(width: 400, height: 320))
+        XCTAssertTrue(pushes.isEmpty)
+
+        view.removeFromSuperview()
+        XCTAssertEqual(pushes, [CGSize(width: 400, height: 320)], "detaching mid-hold pushes the landed size")
     }
 
     private func mouse(_ type: NSEvent.EventType, clicks: Int) -> NSEvent {

@@ -8,13 +8,9 @@ struct SessionRow: View {
     @Environment(\.undoManager) private var undoManager
     @EnvironmentObject var model: AppModel
     let session: Session
+    let onRename: (Session) -> Void
+    let onConfirmStop: (Session) -> Void
 
-    @State private var renaming = false
-    @State private var draftName = ""
-    /// What the rename field opened with: only a draft that differs is saved.
-    @State private var draftSeed = ""
-    /// "Stop on <host>" for a working agent, waiting for its answer (S12).
-    @State private var confirmingStop = false
     @State private var rawHovering = false
     @Environment(\.overlayActive) private var overlayActive
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -35,6 +31,9 @@ struct SessionRow: View {
     }
 
     var body: some View {
+        let openTab = self.openTab
+        let isHighlighted = self.isHighlighted
+        let hovering = self.hovering
         Button(action: open) {
             HStack(spacing: 8) {
                 // The mark stays on every row, in colour: it is often the only
@@ -134,35 +133,6 @@ struct SessionRow: View {
         .help(transcriptMissing ? "Transcript missing: the session file is no longer on disk" : "")
         .frame(height: 32)
         .contextMenu { contextMenu }
-        .alert("Rename session", isPresented: $renaming) {
-            TextField("Name", text: $draftName)
-            // Saved only if it was changed: the field opens on what the row
-            // shows, and saving "Untitled Session" (or the agent's title)
-            // as typed would make it the session's name for good.
-            Button("Save") {
-                if draftName != draftSeed { model.renameSession(session.id, to: draftName) }
-            }
-            Button("Cancel", role: .cancel) {}
-        }
-        .alert(stopQuestion.title,
-               isPresented: $confirmingStop) {
-            // Cancel is the default; Stop ends the agent (keep .destructive so
-            // macOS guarantees Return never stops a working remote agent).
-            Button("Stop", role: .destructive) {
-                model.openSessions.remoteTabs.stopSession(sessionID: session.sessionID, host: session.host)
-            }
-            Button("Cancel", role: .cancel) {}
-                .keyboardShortcut(.defaultAction)
-        } message: {
-            Text(stopQuestion.message)
-        }
-    }
-
-    /// The Stop question for this row's working agent, naming it.
-    private var stopQuestion: (title: String, message: String) {
-        model.openSessions.remoteTabs.stopQuestion(host: session.host, agent: session.agent ?? .claude,
-                                                   title: model.displayTitle(session), sessionID: session.sessionID,
-                                                   resumable: model.resumability(session.id))
     }
 
     /// A session on a host whose agent still runs there: Stop on <host>,
@@ -175,7 +145,7 @@ struct SessionRow: View {
     /// or with no tab here, stops at once.
     private func stopOnHost() {
         if model.openSessions.remoteTabs.workingTab(host: session.host, sessionID: session.sessionID) != nil {
-            confirmingStop = true
+            onConfirmStop(session)
         } else {
             model.openSessions.remoteTabs.stopSession(sessionID: session.sessionID, host: session.host)
         }
@@ -197,9 +167,7 @@ struct SessionRow: View {
         Button("Open") { open() }
         Divider()
         Button("Rename") {
-            draftName = model.displayTitle(session)
-            draftSeed = draftName
-            renaming = true
+            onRename(session)
         }
         Button(isPinned ? "Unpin" : "Pin") { model.overlay.togglePin(session.id) }
         Divider()

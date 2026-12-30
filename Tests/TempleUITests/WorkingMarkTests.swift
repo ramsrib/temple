@@ -82,6 +82,17 @@ final class WorkingMarkTests: XCTestCase {
         XCTAssertFalse(WorkingMark.moves(working: false, reduceMotion: false))
     }
 
+    /// Resting marks mount zero AppKit NSViewRepresentable subviews so hundreds
+    /// of idle sidebar rows and board cards pay no WindowVisibilityReader cost.
+    func testRestingWorkingMarkMountsNoWindowVisibilityReader() {
+        let host = NSHostingView(rootView: WorkingMark(agent: .claude, size: 13, working: false))
+        host.frame = NSRect(x: 0, y: 0, width: 40, height: 40)
+        host.layoutSubtreeIfNeeded()
+        func allSubviews(_ view: NSView) -> [NSView] { view.subviews + view.subviews.flatMap(allSubviews) }
+        let readers = allSubviews(host).filter { String(describing: type(of: $0)).contains("ReaderView") }
+        XCTAssertTrue(readers.isEmpty, "resting WorkingMark must not mount WindowVisibilityReader: \(readers)")
+    }
+
     func testEachAgentMovesInItsOwnManner() {
         XCTAssertEqual(WorkingMotion.of(.claude), .glyphs)
         XCTAssertEqual(WorkingMotion.of(.codex), .wipe)

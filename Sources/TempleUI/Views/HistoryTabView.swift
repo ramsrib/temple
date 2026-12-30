@@ -24,6 +24,7 @@ struct HistoryTabView: View {
     @State private var searchFocused = false
     @State private var searchFocusToken = 0
     @State private var width: CGFloat? = PageWidthMemory.last
+    @State private var widthSettling: DispatchWorkItem?
 
     /// Explicit user overrides for rail/inspector visibility; nil follows
     /// responsive pane-width rules so narrow windows never crush titles.
@@ -113,8 +114,8 @@ struct HistoryTabView: View {
             }
             .frame(width: pane.size.width, height: pane.size.height, alignment: .top)
             .clipped()
-            .onAppear { recordWidth(pane.size.width) }
-            .onChange(of: pane.size.width) { _, new in recordWidth(new) }
+            .onAppear { recordWidth(pane.size.width, immediate: true) }
+            .onChange(of: pane.size.width) { _, new in recordWidth(new, immediate: false) }
         }
         // Keep `ignoresSafeAreaEdges: []` so the page background never covers
         // MainContentView's titlebar tab trough and hairline above it.
@@ -168,9 +169,22 @@ struct HistoryTabView: View {
         }
     }
 
-    private func recordWidth(_ measured: CGFloat) {
+    private func recordWidth(_ measured: CGFloat, immediate: Bool) {
         PageWidthMemory.last = measured
-        if width != measured { width = measured }
+        widthSettling?.cancel()
+        let pointerDragging = (NSEvent.pressedMouseButtons & 1) != 0
+        if immediate || width == nil || (NSApp.keyWindow?.inLiveResize ?? false) || pointerDragging {
+            if width != measured { width = measured }
+            return
+        }
+        guard width != measured else { return }
+        // Debounce rapid animated width ticks (e.g. ⌘B sidebar slide) so
+        // History does not rebuild all 3 panes on every frame of the slide.
+        let work = DispatchWorkItem {
+            if width != measured { width = measured }
+        }
+        widthSettling = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.09, execute: work)
     }
 
     private func prewarmVisiblePreviews() {

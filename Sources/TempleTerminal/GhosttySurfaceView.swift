@@ -180,6 +180,7 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
     /// callbacks, then spawning, is how a freed surface's queued title landed
     /// on the next surface allocated at the same address.
     func closeSurface() {
+        endAnimationHold(pushFinalSize: false)
         spawnToken = nil   // a creation still queued in the runtime is cancelled
         guard let surface else { return }
         self.surface = nil
@@ -223,7 +224,18 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
     public override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         contentSize = newSize
-        if !holdsSize { pushSize(newSize) }
+        if animationHoldActive {
+            // A manual divider or window-edge drag cancels the animated hold
+            // immediately so the terminal reflows live with the pointer.
+            if Self.pointerDrivesResize(NSApp.currentEvent) {
+                endAnimationHold(pushFinalSize: false)
+                if !holdsSize { pushSize(newSize) }
+            } else {
+                rescheduleAnimationHoldSettle()
+            }
+        } else if !holdsSize {
+            pushSize(newSize)
+        }
     }
 
     public override func viewDidChangeBackingProperties() {
@@ -259,11 +271,52 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
     /// without DEC Synchronized Output (`?2026h`/`l`) before replaying its
     /// buffer (measured 2026-12-09; see ADR-040). Not a surface bug.
     private var animatedResize: Bool?
+    private var animationHoldActive = false
+    private var animationHoldSettleDelay: TimeInterval = 0.08
+    private var animationHoldSettle: DispatchWorkItem?
+    private var animationHoldDeadline: DispatchWorkItem?
+
+    /// Hold PTY/grid reflow while an app-driven split animation (e.g. ⌘B
+    /// sidebar toggle) slides the terminal across ~20–35 frames. The settle
+    /// timer starts on the first `setFrameSize` (so initial layout work cannot
+    /// expire it early) and `maxDuration` caps the wait if no resize occurs.
+    public func holdResizeForAnimation(settleDelay: TimeInterval = 0.08, maxDuration: TimeInterval = 0.45) {
+        animationHoldActive = true
+        animationHoldSettleDelay = settleDelay
+        animationHoldSettle?.cancel()
+        animationHoldSettle = nil
+        animationHoldDeadline?.cancel()
+        let deadline = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.endAnimationHold(pushFinalSize: true) }
+        }
+        animationHoldDeadline = deadline
+        DispatchQueue.main.asyncAfter(deadline: .now() + maxDuration, execute: deadline)
+    }
+
+    private func rescheduleAnimationHoldSettle() {
+        animationHoldSettle?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.endAnimationHold(pushFinalSize: true) }
+        }
+        animationHoldSettle = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + animationHoldSettleDelay, execute: work)
+    }
+
+    private func endAnimationHold(pushFinalSize: Bool) {
+        animationHoldSettle?.cancel()
+        animationHoldSettle = nil
+        animationHoldDeadline?.cancel()
+        animationHoldDeadline = nil
+        guard animationHoldActive else { return }
+        animationHoldActive = false
+        if pushFinalSize, !holdsSize { pushSize(contentSize) }
+    }
 
     /// The window is animating its frame and this view is holding its grid.
     /// Gated on `inLiveResize`, the window's own truth, so a verdict left
     /// behind by a resize whose end this view never heard holds nothing.
     private var holdsSize: Bool {
+        if animationHoldActive { return true }
         guard inLiveResize else { return false }
         // A view that joined the window mid-resize never heard it start.
         if animatedResize == nil { beginLiveResize() }
@@ -272,6 +325,9 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
 
     public override func viewWillStartLiveResize() {
         super.viewWillStartLiveResize()
+        if animationHoldActive, Self.pointerDrivesResize(NSApp.currentEvent) {
+            endAnimationHold(pushFinalSize: true)
+        }
         beginLiveResize()
     }
 
@@ -432,6 +488,7 @@ public final class GhosttySurfaceView: NSView, @preconcurrency NSTextInputClient
             isResponder = false
             // A resize this view leaves mid-animation never tells it the end.
             endLiveResize()
+            endAnimationHold(pushFinalSize: true)
         }
         if let occlusionObserver {
             NotificationCenter.default.removeObserver(occlusionObserver)

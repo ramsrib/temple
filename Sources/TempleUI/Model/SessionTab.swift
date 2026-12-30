@@ -45,7 +45,10 @@ public final class SessionTab: ObservableObject, Identifiable {
     public let kind: TabKind
 
     /// The CLI session id. `nil` while a Codex session is provisional (U4).
-    @Published public var sessionID: String?
+    @Published public var sessionID: String? {
+        didSet { if sessionID != oldValue { onSessionIDChanged?() } }
+    }
+    var onSessionIDChanged: (() -> Void)?
     @Published public private(set) var agent: Agent
     @Published public private(set) var host: HostID
     /// The session this tab runs: its id on the tab's host (ADR-041). The

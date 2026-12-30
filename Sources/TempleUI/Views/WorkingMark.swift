@@ -52,28 +52,43 @@ extension SessionTab {
 /// shows the green dot then). While the window is fully covered or
 /// minimized the motion pauses on its current frame: nothing on screen
 /// would change, so it stops redrawing.
-struct WorkingMark: View {
+struct WorkingMark: View, Equatable {
     let agent: Agent
     var size: CGFloat = 13
     let working: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var windowVisible = true
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.agent == b.agent && a.size == b.size && a.working == b.working
+    }
 
     /// Whether the mark moves; the caller hides the activity dot then, as
     /// the motion says the same thing.
     static func moves(working: Bool, reduceMotion: Bool) -> Bool { working && !reduceMotion }
 
     var body: some View {
-        Group {
-            if Self.moves(working: working, reduceMotion: reduceMotion) {
-                TimelineView(.animation(minimumInterval: WorkingMotion.of(agent) == .glyphs ? WorkingMotion.glyphSeconds : 1.0 / 30,
-                                        paused: !windowVisible)) { context in
-                    WorkingFrame(agent: agent, size: size, time: context.date.timeIntervalSinceReferenceDate)
-                }
-            } else {
-                AgentBadge(agent: agent, size: size)
-            }
+        if Self.moves(working: working, reduceMotion: reduceMotion) {
+            MovingWorkingMark(agent: agent, size: size)
+        } else {
+            AgentBadge(agent: agent, size: size)
+                .frame(width: size, height: size)
+        }
+    }
+}
+
+/// Only mounted while an agent is actively working: mounts the TimelineView
+/// and window-occlusion reader so resting marks pay zero AppKit NSView or
+/// NotificationCenter cost.
+private struct MovingWorkingMark: View {
+    let agent: Agent
+    let size: CGFloat
+    @State private var windowVisible = true
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: WorkingMotion.of(agent) == .glyphs ? WorkingMotion.glyphSeconds : 1.0 / 30,
+                                paused: !windowVisible)) { context in
+            WorkingFrame(agent: agent, size: size, time: context.date.timeIntervalSinceReferenceDate)
         }
         .frame(width: size, height: size)
         .background(WindowVisibilityReader(visible: $windowVisible))

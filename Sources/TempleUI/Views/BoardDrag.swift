@@ -341,8 +341,40 @@ final class BoardDrag: ObservableObject {
         let middle = ghost.origin.y + cards.size.height / 2
         // Grouped by project, a card can only sit among its own project's.
         let candidates = Self.candidates(in: over, for: cards, grouped: board.snapshot.grouped)
-        let before = candidates.first { id in geometry.frame(.card(id)).map { middle < $0.midY } ?? false }
-        return Target(column: over.id, before: before)
+        var lastMountedIndex: Int?
+        for (index, id) in candidates.enumerated() {
+            guard let frame = geometry.frame(.card(id)) else { continue }
+            if middle < frame.midY { return Target(column: over.id, before: id) }
+            lastMountedIndex = index
+        }
+        if let lastMountedIndex {
+            // LazyVStack only mounts cards near the viewport: past the last
+            // mounted card, target the next unmounted card rather than jumping
+            // straight to the bottom of a long column.
+            let next = lastMountedIndex + 1
+            return Target(column: over.id, before: next < candidates.count ? candidates[next] : nil)
+        }
+        // Grouped mode when the project's cards have scrolled off-screen:
+        // compare the dragged project's order against mounted projects so
+        // scrolling above a project targets its start and below targets its end.
+        if board.snapshot.grouped, !candidates.isEmpty {
+            if let projectFrame = geometry.frame(.project(cards.lead.project)) {
+                return Target(column: over.id, before: middle < projectFrame.midY ? candidates.first : nil)
+            }
+            let projects: [ProjectKey?] = board.snapshot.projects.map(Optional.some) + [nil]
+            if let leadIndex = projects.firstIndex(of: cards.lead.project) {
+                let mountedIndices = projects.enumerated().compactMap { index, project in
+                    geometry.frame(.project(project)) != nil ? index : nil
+                }
+                if let lastMounted = mountedIndices.last, leadIndex > lastMounted {
+                    return Target(column: over.id, before: candidates.first)
+                }
+                if let firstMounted = mountedIndices.first, leadIndex < firstMounted {
+                    return Target(column: over.id, before: nil)
+                }
+            }
+        }
+        return Target(column: over.id, before: nil)
     }
 
     static func candidates(in column: BoardSnapshot.Column, for cards: Cards, grouped: Bool) -> [BoardCardID] {

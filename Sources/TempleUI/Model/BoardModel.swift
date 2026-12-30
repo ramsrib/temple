@@ -66,12 +66,32 @@ struct BoardSnapshot: Equatable {
         var canDelete: Bool { !BoardState.fixed.contains(id) }
     }
 
+    /// Precomputed card and status counts for one project bar, so scrolling
+    /// never rescans every card in the snapshot.
+    struct ProjectSummary: Equatable {
+        var count = 0
+        var needsYou = 0
+        var finished = 0
+        var working = 0
+
+        func count(for status: BoardCard.Status) -> Int {
+            switch status {
+            case .needsYou: needsYou
+            case .finished: finished
+            case .working: working
+            default: 0
+            }
+        }
+    }
+
     var columns: [Column] = []
     /// Every project with a card, for the filter.
     var projects: [ProjectKey] = []
     /// What is worth knowing about each, whatever the filter hides: an agent
     /// that needs the person, one that finished, one at work.
     var standouts: [ProjectKey: BoardCard.Status] = [:]
+    /// Card and standout-status counts per project (nil = No Project).
+    var projectSummaries: [ProjectKey?: ProjectSummary] = [:]
     var grouped = false
 
     /// A project's cards, whatever their column.
@@ -228,15 +248,29 @@ public final class BoardModel: ObservableObject {
         self.app = app
         geometry.onScroll = { [weak self] in if self?.peek != nil { self?.peek = nil } }
         load()
-        // The app's own changes too: where a transcript is comes from there.
-        app.overlay.objectWillChange.merge(with: app.objectWillChange).receive(on: RunLoop.main)
+        // Overlay changes (colors, pins, renames) and tab additions/removals/
+        // session-ID adoptions always refresh close bookkeeping even while
+        // hidden; noisy title/activity ticks only wake Board when shown or
+        // when launches/sends are settling.
+        app.overlay.objectWillChange.receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.scheduleRefresh() }.store(in: &cancellables)
+        app.objectWillChange.receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.scheduleRefreshIfNeeded() }.store(in: &cancellables)
         app.openSessions.$tabs
-            .map { Publishers.MergeMany($0.map { $0.objectWillChange.map { _ in () } }).prepend(()) }
+            .map { tabs in
+                Publishers.MergeMany(tabs.filter { $0.kind == .session }.map { $0.$sessionID.map { _ in () } })
+                    .prepend(())
+            }
             .switchToLatest()
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.scheduleRefresh() }.store(in: &cancellables)
+        app.openSessions.$tabs
+            .map { Publishers.MergeMany($0.map { $0.objectWillChange.map { _ in () } }) }
+            .switchToLatest()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.scheduleRefreshIfNeeded() }.store(in: &cancellables)
         app.openSessions.workStartedHandler = { [weak self] key in self?.workStarted(key) }
+        app.openSessions.willCloseTabHandler = { [weak self] key in self?.recordOpenColumn(key) }
     }
 
     /// The page is on screen: nothing is worked out while it is not.
@@ -291,6 +325,13 @@ public final class BoardModel: ObservableObject {
         }
         RunLoop.main.add(timer, forMode: .common)
         clock = timer
+    }
+
+    /// Avoid waking Board refresh on routine terminal title/activity ticks while
+    /// the Board page is not on screen and no launches/sends are in flight.
+    private func scheduleRefreshIfNeeded() {
+        guard shown || !starting.isEmpty || !state.sent.isEmpty || !tabColumns.isEmpty else { return }
+        scheduleRefresh()
     }
 
     /// Working agents retitle about once a second: many changes, one pass.
@@ -400,11 +441,12 @@ public final class BoardModel: ObservableObject {
 
     private func makeSnapshot() -> BoardSnapshot {
         let placed = placedCards(now: app.now())
-        let projects = projectOrder(Set(placed.values.flatMap { $0 }.compactMap(\.card.project)))
+        let allPlaced = placed.values.flatMap { $0 }
+        let projects = projectOrder(Set(allPlaced.compactMap(\.card.project)))
         // One project alone has nothing to be told apart from: its columns
         // scroll by themselves.
         let grouped = state.groupsByProject && filter.count != 1
-        return BoardSnapshot(columns: state.columns.map { column in
+        let builtColumns: [BoardSnapshot.Column] = state.columns.map { column in
             let cards = Dictionary((placed[column.id] ?? []).map { ($0.card.id, $0.card) }, uniquingKeysWith: { a, _ in a })
             let list = order(in: column.id, placed).compactMap { cards[$0] }.filter { filter.isEmpty || $0.project.map(filter.contains) == true }
             let groups: [BoardSnapshot.Group]
@@ -420,9 +462,27 @@ public final class BoardModel: ObservableObject {
             }
             return .init(id: column.id, name: column.name, collapsed: column.collapsed,
                          showsLastMessages: column.showsLastMessages, groups: groups)
-        }, projects: projects, standouts: Dictionary(grouping: placed.values.flatMap { $0 }.map(\.card).filter { $0.project != nil },
-                                                     by: { $0.project! }).compactMapValues(BoardCard.standout),
-            grouped: grouped)
+        }
+        var summaries: [ProjectKey?: BoardSnapshot.ProjectSummary] = [:]
+        for column in builtColumns {
+            for group in column.groups {
+                for card in group.cards {
+                    var summary = summaries[card.project] ?? BoardSnapshot.ProjectSummary()
+                    summary.count += 1
+                    switch card.status {
+                    case .needsYou: summary.needsYou += 1
+                    case .finished: summary.finished += 1
+                    case .working: summary.working += 1
+                    default: break
+                    }
+                    summaries[card.project] = summary
+                }
+            }
+        }
+        let standouts = Dictionary(grouping: allPlaced.map(\.card).filter { $0.project != nil },
+                                   by: { $0.project! }).compactMapValues(BoardCard.standout)
+        return BoardSnapshot(columns: builtColumns, projects: projects, standouts: standouts,
+                             projectSummaries: summaries, grouped: grouped)
     }
 
     static func status(_ tab: SessionTab) -> BoardCard.Status {
@@ -483,12 +543,17 @@ public final class BoardModel: ObservableObject {
         let next = lastMessages.merging(read) { $1 }
         guard next != lastMessages else { return }
         lastMessages = next
-        adjust { state in
-            for (id, said) in read {
-                guard let key = id.session else { continue }
-                if Self.asks(said.reply) { state.asking.insert(key) } else { state.asking.remove(key) }
-            }
-            state.asking.formIntersection(app.overlay.rows.keys)
+        // Only write BoardState and rebuild the snapshot when `asking` actually
+        // changes; otherwise updating `lastMessages` alone refreshes just the
+        // cards whose reply or branch changed.
+        var asking = state.asking
+        for (id, said) in read {
+            guard let key = id.session else { continue }
+            if Self.asks(said.reply) { asking.insert(key) } else { asking.remove(key) }
+        }
+        asking.formIntersection(app.overlay.rows.keys)
+        if asking != state.asking {
+            adjust { $0.asking = asking }
         }
     }
 
@@ -507,13 +572,25 @@ public final class BoardModel: ObservableObject {
     private func nextToRead() -> BoardCardID? { toRead.isEmpty ? nil : toRead.removeFirst() }
 
     /// The last thing the person said in a session and the agent's answer,
-    /// as plain text, and the branch it was on.
+    /// as plain text, and the branch it was on. Parsing runs off the main actor.
     func conversation(_ card: BoardCardID) async -> Said? {
         guard let key = card.session, let session = session(key), let agent = session.agent,
               let locator = session.transcript else { return nil }
+        let updatedAt = session.sortDate
+        let readConversation = app.history.readConversation
+        return await Self.loadSaid(locator: locator, agent: agent, updatedAt: updatedAt,
+                                   readConversation: readConversation)
+    }
+
+    private nonisolated static func loadSaid(
+        locator: TranscriptLocator,
+        agent: Agent,
+        updatedAt: Date,
+        readConversation: @escaping @Sendable (TranscriptLocator, Agent, Int) async -> ConversationRead?
+    ) async -> Said? {
         guard let preview = await HistoryTranscriptPreviewLoader.shared.load(
-            locator: locator, agent: agent, updatedAt: session.sortDate,
-            readConversation: app.history.readConversation) else { return nil }
+            locator: locator, agent: agent, updatedAt: updatedAt,
+            readConversation: readConversation) else { return nil }
         func last(_ role: HistoryConversationTurn.Role) -> String? {
             preview.recentTurns.last { $0.role == role }.map { Self.plain($0.text) }
         }
@@ -522,7 +599,7 @@ public final class BoardModel: ObservableObject {
     }
 
     /// Markdown's marks taken out: a card has no room to draw them.
-    static func plain(_ text: String) -> String {
+    nonisolated static func plain(_ text: String) -> String {
         var lines: [String] = []
         for raw in text.components(separatedBy: .newlines) {
             var line = raw.trimmingCharacters(in: .whitespaces)
@@ -589,8 +666,21 @@ public final class BoardModel: ObservableObject {
         case .down: row + 1 < ids.count ? ids[row + 1] : nil
         case .left, .right:
             columns.indices.contains(at + (direction == .left ? -1 : 1))
-                ? { let other = columns[at + (direction == .left ? -1 : 1)].shown.map(\.id)
-                    return nearest(cursor, other) ?? other[min(row, other.count - 1)] }() : nil
+                ? {
+                    let targetCol = columns[at + (direction == .left ? -1 : 1)]
+                    let other = targetCol.shown.map(\.id)
+                    if let hit = nearest(cursor, other) { return hit }
+                    if snapshot.grouped {
+                        let currentProject = columns[at].shown[row].project
+                        if let sameGroup = targetCol.groups.first(where: { !$0.folded && $0.project == currentProject })?.cards,
+                           !sameGroup.isEmpty {
+                            let groupRow = columns[at].groups.first(where: { !$0.folded && $0.project == currentProject })?
+                                .cards.firstIndex(where: { $0.id == cursor }) ?? 0
+                            return sameGroup[min(groupRow, sameGroup.count - 1)].id
+                        }
+                    }
+                    return other[min(row, other.count - 1)]
+                }() : nil
         }
         guard let next else { return }
         select(next)
@@ -753,6 +843,14 @@ public final class BoardModel: ObservableObject {
     /// was last used, and with that where it would go.
     private var openColumns: [SessionKey: String] = [:]
 
+    /// Snapshot an open tab's live column right before `closeTab` touches its
+    /// recency, so a tab that went quiet while the Board was hidden still
+    /// files to Later / Needs Reply instead of Done.
+    private func recordOpenColumn(_ key: SessionKey) {
+        guard !app.openSessions.isQuitting, let session = session(key) else { return }
+        openColumns[key] = state.column(of: key, facts(session, hasTab: true), now: app.now())
+    }
+
     /// Closing a session's tab, from anywhere, is being done with it, unless
     /// it was kept for later.
     private func settleClosed() {
@@ -761,13 +859,20 @@ public final class BoardModel: ObservableObject {
         let open = Set(tabs.compactMap(\.sessionKey))
         var next = state
         for (key, column) in openColumns where !open.contains(key) {
-            if app.overlay.rows[key] != nil { next.closed(key, from: column, now: app.now()) }
+            if let session = session(key) {
+                // While the Board was hidden, an idle open tab may have crossed
+                // the 3-day quiet threshold into Later / Needs Reply since
+                // `openColumns` was last recorded: re-evaluate before filing.
+                let fresh = next.column(of: key, facts(session, hasTab: true), now: app.now())
+                let from = (column == BoardState.inProgress && fresh != nil && fresh != BoardState.inProgress) ? fresh! : column
+                next.closed(key, from: from, now: app.now())
+            }
             openColumns[key] = nil
         }
         for key in open where next.placements[key] == BoardState.done && finishing[key] == nil {
             next.placements[key] = nil; next.doneAt[key] = nil
         }
-        for tab in tabs where !app.openSessions.closingTabIDs.contains(tab.id) {
+        for tab in tabs where !app.openSessions.closingTabIDs.contains(tab.id) && tab.remote?.phase != .stopping {
             guard let key = tab.sessionKey, let session = session(key) else { continue }
             openColumns[key] = next.column(of: key, facts(session, hasTab: true), now: app.now())
         }

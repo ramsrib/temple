@@ -12,6 +12,12 @@ struct SidebarView: View {
     /// The blocks' and hosts' folds are `model.sidebarFolds`, so the arrow
     /// keys walk only what is on screen.
     private var collapsedHosts: Set<HostID> { model.sidebarFolds.collapsedHosts }
+    /// Hoisted out of `SessionRow` so ~150 sidebar rows don't each attach two
+    /// `.alert(...)` modifiers to the view graph.
+    @State private var renamingSession: Session?
+    @State private var draftName = ""
+    @State private var draftSeed = ""
+    @State private var stoppingSession: Session?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -21,13 +27,16 @@ struct SidebarView: View {
             sessionList
                 // Over a notice, the list's last row fades out rather than
                 // ending sliced mid-letter on the notice's edge (UX audit,
-                // 2026-12). A mask, always present, so the scroll view keeps
-                // its identity (and its scroll position) as notices come and go.
-                .mask {
-                    VStack(spacing: 0) {
-                        Color.black
-                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                            .frame(height: model.autoArchiveNotice != nil || model.remoteNotice != nil ? 20 : 0)
+                // 2026-12). A bottom gradient overlay matches the opaque
+                // sidebar background without forcing an offscreen `.mask`
+                // compositing pass over the entire scroll view, and keeps
+                // `sessionList`'s identity and scroll position intact.
+                .overlay(alignment: .bottom) {
+                    if model.autoArchiveNotice != nil || model.remoteNotice != nil {
+                        LinearGradient(colors: [Palette.tabStripBackground.opacity(0), Palette.tabStripBackground],
+                                       startPoint: .top, endPoint: .bottom)
+                            .frame(height: 20)
+                            .allowsHitTesting(false)
                     }
                 }
             if let notice = model.autoArchiveNotice {
@@ -74,6 +83,52 @@ struct SidebarView: View {
         // already replaces the system menu item), so nothing is lost.
         .toolbar(removing: .sidebarToggle)
         .toolbar { toolbarItems }
+        .alert("Rename session", isPresented: Binding(
+            get: { renamingSession != nil },
+            set: { if !$0 { renamingSession = nil } })) {
+            TextField("Name", text: $draftName)
+            // Saved only if it was changed: the field opens on what the row
+            // shows, and saving "Untitled Session" (or the agent's title)
+            // as typed would make it the session's name for good.
+            Button("Save") {
+                if let session = renamingSession, draftName != draftSeed {
+                    model.renameSession(session.id, to: draftName)
+                }
+                renamingSession = nil
+            }
+            Button("Cancel", role: .cancel) { renamingSession = nil }
+        }
+        .alert(stopQuestion?.title ?? "", isPresented: Binding(
+            get: { stoppingSession != nil },
+            set: { if !$0 { stoppingSession = nil } })) {
+            // Cancel is the default; Stop ends the agent (keep .destructive so
+            // macOS guarantees Return never stops a working remote agent).
+            Button("Stop", role: .destructive) {
+                if let session = stoppingSession {
+                    model.openSessions.remoteTabs.stopSession(sessionID: session.sessionID, host: session.host)
+                }
+                stoppingSession = nil
+            }
+            Button("Cancel", role: .cancel) { stoppingSession = nil }
+                .keyboardShortcut(.defaultAction)
+        } message: {
+            if let message = stopQuestion?.message {
+                Text(message)
+            }
+        }
+    }
+
+    private func beginRename(_ session: Session) {
+        draftName = model.displayTitle(session)
+        draftSeed = draftName
+        renamingSession = session
+    }
+
+    private var stopQuestion: (title: String, message: String)? {
+        guard let session = stoppingSession else { return nil }
+        return model.openSessions.remoteTabs.stopQuestion(host: session.host, agent: session.agent ?? .claude,
+                                                          title: model.displayTitle(session), sessionID: session.sessionID,
+                                                          resumable: model.resumability(session.id))
     }
 
     /// The rail's three toolbar items, ours including the sidebar toggle,
@@ -164,7 +219,10 @@ struct SidebarView: View {
             // The magnifier survives in the band when the sidebar is
             // collapsed; a search you cannot see is not open. Bring the
             // rail back with the field.
-            if revealing { model.sidebarVisibility = .all }
+            if revealing {
+                model.openSessions.activeTab?.surface?.holdResizeForAnimation()
+                model.sidebarVisibility = .all
+            }
         }
         // Take focus from a live terminal the same way every other field
         // does (FieldFocus): a plain focus assignment leaves the terminal
@@ -240,7 +298,7 @@ struct SidebarView: View {
                     if !model.pinnedSessions.isEmpty {
                         groupLabel("Pinned")
                         ForEach(model.pinnedSessions) { session in
-                            SessionRow(session: session)
+                            SessionRow(session: session, onRename: beginRename, onConfirmStop: { stoppingSession = $0 })
                                 .padding(.leading, ProjectDisclosure.childInset)
                         }
                     }
@@ -289,7 +347,8 @@ struct SidebarView: View {
                             let projects = expanded ? block.shown + block.folded : block.shown
                             ForEach(Array(projects.enumerated()), id: \.element.id) { index, project in
                                 ProjectDisclosure(project: project, isFirst: blockIndex == 0 && index == 0,
-                                                  showsHost: block.host == nil, underHost: block.host != nil && index == 0)
+                                                  showsHost: block.host == nil, underHost: block.host != nil && index == 0,
+                                                  onRename: beginRename, onConfirmStop: { stoppingSession = $0 })
                                     .transition(.opacity)
                             }
                             if !block.folded.isEmpty {
@@ -1005,7 +1064,10 @@ private struct ProjectDisclosure: View {
     /// The first project under a host's heading: it hangs off the host
     /// (a small gap above) rather than standing a group apart.
     var underHost = false
+    let onRename: (Session) -> Void
+    let onConfirmStop: (Session) -> Void
     private var topGap: CGFloat { underHost ? 4 : Self.headerGap }
+    private var headerHeight: CGFloat { topGap + ProjectHeaderTitle.lineHeight }
     /// Folded or not, and the rows revealed by Show older, are the model's
     /// (`sidebarFolds`), so the arrow keys skip what a fold hides.
     private var expanded: Bool { !model.sidebarFolds.collapsedProjects.contains(project.key) }
@@ -1039,8 +1101,6 @@ private struct ProjectDisclosure: View {
     private var dropIndicator: Edge? {
         model.projectDropSlot?.key == project.key ? model.projectDropSlot?.edge : nil
     }
-    @State private var headerHeight: CGFloat = 22
-    @State private var headerWidth: CGFloat = 240
 
     private func hasFooterRow(hidden: Int) -> Bool { hidden > 0 || extra > 0 }
 
@@ -1128,7 +1188,7 @@ private struct ProjectDisclosure: View {
     @ViewBuilder
     private func row(_ session: Session, group: [Session], isLast: Bool, footer: Bool) -> some View {
         let inHandRow = reorder?.id == session.id
-        SessionRow(session: session)
+        SessionRow(session: session, onRename: onRename, onConfirmStop: onConfirmStop)
             .padding(.leading, Self.childInset)
             // The row in hand rides on the pointer, lifted by an opaque card
             // and a shadow (no scaling: it blurs the title); the others keep
@@ -1386,39 +1446,34 @@ private struct ProjectDisclosure: View {
         .contextMenu { headerContextMenu }
         .overlay(alignment: .topTrailing) {
             // Quiet until the pointer is on the row, like Finder's "Hide".
-            // Placed on the heading's line (the gap above it, then the line).
-            NewSessionMenu(project: project.key) { point, bounds in
-                guard let point else { rawHeaderHovering = false; return }
-                // Reconcile against the full project header rect (the button
-                // sits vertically centered at the header's trailing edge) so
-                // dismissing with Esc while hovering the project name keeps
-                // the `+` visible, while clicking away clears hover cleanly.
-                let headerRect = CGRect(
-                    x: bounds.maxX - headerWidth,
-                    y: bounds.midY - headerHeight / 2,
-                    width: headerWidth,
-                    height: headerHeight
-                )
-                rawHeaderHovering = headerRect.contains(point)
+            // Mounted only while hovering so every idle project header doesn't
+            // allocate an AppKit `NewSessionMenuButton` NSView up front.
+            if headerHovering {
+                NewSessionMenu(project: project.key) { point, bounds in
+                    guard let point else { rawHeaderHovering = false; return }
+                    // Reconcile against the full project header rect (the button
+                    // sits vertically centered at the header's trailing edge) so
+                    // dismissing with Esc while hovering the project name keeps
+                    // the `+` visible, while clicking away clears hover cleanly.
+                    // The list has 6pt horizontal padding per side.
+                    let headerWidth = max(200, model.paneLayout.sidebarWidth - 12)
+                    let headerRect = CGRect(
+                        x: bounds.maxX - headerWidth,
+                        y: bounds.midY - headerHeight / 2,
+                        width: headerWidth,
+                        height: headerHeight
+                    )
+                    rawHeaderHovering = headerRect.contains(point)
+                }
+                .frame(height: headerHeight, alignment: .trailing)
+                .transition(.opacity)
             }
-            .opacity(headerHovering ? 1 : 0)
-            .animation(.easeOut(duration: 0.12), value: headerHovering)
-            .frame(height: topGap + ProjectHeaderTitle.lineHeight, alignment: .trailing)
         }
+        .animation(.easeOut(duration: 0.12), value: headerHovering)
         .background(Color.clear.id(SidebarView.projectScrollID(project.key)))
         // The header is the drag handle. Dropping on a header lands the
         // dragged project above it; when this project is collapsed, the lower
         // half of the header means below it instead (it has no body to drop on).
-        .background(GeometryReader { geo in
-            Color.clear.onAppear {
-                headerWidth = geo.size.width
-                headerHeight = geo.size.height
-            }
-            .onChange(of: geo.size) { _, size in
-                headerWidth = size.width
-                headerHeight = size.height
-            }
-        })
         .onDrag {
             model.beginProjectDrag(project.key)
             let provider = NSItemProvider()

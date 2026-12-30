@@ -184,6 +184,10 @@ public final class GhosttyTerminalSurface: TerminalSurface {
         await ghosttyView.typeMessage(text, stillWanted: stillWanted)
     }
 
+    public func holdResizeForAnimation() {
+        ghosttyView.holdResizeForAnimation()
+    }
+
     public func visibleLines() -> [String] {
         guard let surface = ghosttyView.surface else { return [] }
         let selection = ghostty_selection_s(

@@ -48,7 +48,7 @@ final class HistoryTranscriptPreviewLoader: @unchecked Sendable {
     }
 
     private let cache = OSAllocatedUnfairLock(initialState: CacheState())
-    private let maxEntries = 64
+    private let maxEntries = 512
     static let defaultMaxBytes = 128 * 1024
 
     /// Fast synchronous lookup for frame-0 renders before any async read runs.
