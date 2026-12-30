@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import QuartzCore
 import TempleCore
 
 /// How an agent's mark moves while the agent says it is working (ADR-056),
@@ -77,21 +78,299 @@ struct WorkingMark: View, Equatable {
     }
 }
 
-/// Only mounted while an agent is actively working: mounts the TimelineView
-/// and window-occlusion reader so resting marks pay zero AppKit NSView or
-/// NotificationCenter cost.
+/// Only mounted while an agent is actively working. Drives both motions in
+/// AppKit/Core Animation so neither ticks SwiftUI's `ViewGraph` or forces
+/// `NSHostingView.layout()` across large sidebars and boards:
+/// - `.glyphs` (Claude): one shared 0.12s timer invalidates only the 16×16 leaf.
+/// - `.wipe` (Codex / Antigravity): a `CAGradientLayer` mask animated by
+///   `CABasicAnimation` on the GPU (~0% main-thread CPU).
 private struct MovingWorkingMark: View {
     let agent: Agent
     let size: CGFloat
-    @State private var windowVisible = true
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: WorkingMotion.of(agent) == .glyphs ? WorkingMotion.glyphSeconds : 1.0 / 30,
-                                paused: !windowVisible)) { context in
-            WorkingFrame(agent: agent, size: size, time: context.date.timeIntervalSinceReferenceDate)
+        WorkingMarkView(agent: agent, size: size)
+            .frame(width: size, height: size)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(agent.displayName)
+    }
+}
+
+/// Shared 0.12s clock for all visible `.glyphs` working marks. Starts when the
+/// first visible Claude working mark appears and stops when none remain.
+@MainActor
+private final class WorkingGlyphClock {
+    static let shared = WorkingGlyphClock()
+
+    private final class Entry {
+        weak var view: WorkingMarkView.MarkView?
+        init(_ view: WorkingMarkView.MarkView) { self.view = view }
+    }
+
+    private var entries: [Entry] = []
+    private var timer: Timer?
+
+    func register(_ view: WorkingMarkView.MarkView) {
+        entries.removeAll { $0.view == nil || $0.view === view }
+        entries.append(Entry(view))
+        view.setGlyph(WorkingMotion.glyph(at: Date.timeIntervalSinceReferenceDate))
+        startIfNeeded()
+    }
+
+    func unregister(_ view: WorkingMarkView.MarkView) {
+        entries.removeAll { $0.view == nil || $0.view === view }
+        if entries.isEmpty {
+            timer?.invalidate()
+            timer = nil
         }
-        .frame(width: size, height: size)
-        .background(WindowVisibilityReader(visible: $windowVisible))
+    }
+
+    private func startIfNeeded() {
+        guard timer == nil else { return }
+        let t = Timer(timeInterval: WorkingMotion.glyphSeconds, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    private func tick() {
+        entries.removeAll { $0.view == nil }
+        guard !entries.isEmpty else {
+            timer?.invalidate()
+            timer = nil
+            return
+        }
+        let glyph = WorkingMotion.glyph(at: Date.timeIntervalSinceReferenceDate)
+        for entry in entries {
+            entry.view?.setGlyph(glyph)
+        }
+    }
+}
+
+private struct WorkingMarkView: NSViewRepresentable {
+    let agent: Agent
+    let size: CGFloat
+
+    func makeNSView(context: Context) -> MarkView {
+        MarkView(agent: agent, size: size)
+    }
+
+    func updateNSView(_ nsView: MarkView, context: Context) {
+        nsView.configure(agent: agent, size: size)
+    }
+
+    static func dismantleNSView(_ nsView: MarkView, coordinator: ()) {
+        MainActor.assumeIsolated { nsView.stopMotion() }
+    }
+
+    final class MarkView: NSView {
+        private static let wipeKey = "temple.workingMark.wipe"
+        private static let claudeColor = NSColor(srgbRed: 0.851, green: 0.467, blue: 0.341, alpha: 1)
+
+        private var agent: Agent
+        private var markSize: CGFloat
+        private var currentGlyph = WorkingMotion.glyphFrames[0]
+        private var observer: NSObjectProtocol?
+
+        private var baseLayer: CALayer?
+        private var brightLayer: CALayer?
+        private var maskLayer: CAGradientLayer?
+
+        init(agent: Agent, size: CGFloat) {
+            self.agent = agent
+            self.markSize = size
+            super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
+            wantsLayer = true
+            configure(agent: agent, size: size)
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        func configure(agent: Agent, size: CGFloat) {
+            let changed = self.agent != agent || self.markSize != size
+            self.agent = agent
+            self.markSize = size
+            if WorkingMotion.of(agent) == .wipe {
+                WorkingGlyphClock.shared.unregister(self)
+                ensureWipeLayers()
+                if changed {
+                    maskLayer?.removeAnimation(forKey: Self.wipeKey)
+                    layoutWipeLayers()
+                    updateWipeContents()
+                }
+            } else {
+                teardownWipeLayers()
+                if changed { needsDisplay = true }
+            }
+            syncMotion()
+        }
+
+        func setGlyph(_ glyph: String) {
+            guard currentGlyph != glyph else { return }
+            currentGlyph = glyph
+            needsDisplay = true
+        }
+
+        func stopMotion() {
+            WorkingGlyphClock.shared.unregister(self)
+            maskLayer?.removeAnimation(forKey: Self.wipeKey)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            observer = nil
+            if let window {
+                observer = NotificationCenter.default.addObserver(
+                    forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
+                ) { [weak self] _ in MainActor.assumeIsolated { self?.syncMotion() } }
+            }
+            if WorkingMotion.of(agent) == .wipe { updateWipeContents() }
+            syncMotion()
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            if WorkingMotion.of(agent) == .wipe { updateWipeContents() }
+        }
+
+        override func layout() {
+            super.layout()
+            layoutWipeLayers()
+        }
+
+        private func syncMotion() {
+            let visible = window?.occlusionState.contains(.visible) ?? false
+            switch WorkingMotion.of(agent) {
+            case .glyphs:
+                if visible {
+                    WorkingGlyphClock.shared.register(self)
+                } else {
+                    WorkingGlyphClock.shared.unregister(self)
+                }
+            case .wipe:
+                ensureWipeLayers()
+                guard let maskLayer else { return }
+                if visible {
+                    guard maskLayer.animation(forKey: Self.wipeKey) == nil else { return }
+                    let s = markSize
+                    let anim = CABasicAnimation(keyPath: "position.x")
+                    anim.fromValue = -s / 2
+                    anim.toValue = s * 1.5
+                    anim.duration = WorkingMotion.wipeSeconds
+                    anim.repeatCount = .infinity
+                    anim.isRemovedOnCompletion = false
+                    maskLayer.add(anim, forKey: Self.wipeKey)
+                } else {
+                    maskLayer.removeAnimation(forKey: Self.wipeKey)
+                }
+            }
+        }
+
+        private func ensureWipeLayers() {
+            guard baseLayer == nil, let root = layer else { return }
+            let base = CALayer()
+            base.contentsGravity = .resizeAspect
+            let bright = CALayer()
+            bright.contentsGravity = .resizeAspect
+            let mask = CAGradientLayer()
+            mask.colors = [NSColor.clear.cgColor, NSColor.black.cgColor, NSColor.black.cgColor, NSColor.clear.cgColor]
+            mask.locations = [0, 0.25, 0.75, 1]
+            mask.startPoint = CGPoint(x: 0, y: 0.5)
+            mask.endPoint = CGPoint(x: 1, y: 0.5)
+            bright.mask = mask
+            root.addSublayer(base)
+            root.addSublayer(bright)
+            baseLayer = base
+            brightLayer = bright
+            maskLayer = mask
+            layoutWipeLayers()
+            updateWipeContents()
+        }
+
+        private func teardownWipeLayers() {
+            maskLayer?.removeAnimation(forKey: Self.wipeKey)
+            baseLayer?.removeFromSuperlayer()
+            brightLayer?.removeFromSuperlayer()
+            baseLayer = nil
+            brightLayer = nil
+            maskLayer = nil
+        }
+
+        private func layoutWipeLayers() {
+            guard let baseLayer, let brightLayer, let maskLayer else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let rect = CGRect(x: 0, y: 0, width: markSize, height: markSize)
+            baseLayer.frame = rect
+            brightLayer.frame = rect
+            maskLayer.bounds = rect
+            maskLayer.position = CGPoint(x: markSize / 2, y: markSize / 2)
+            CATransaction.commit()
+        }
+
+        private func updateWipeContents() {
+            guard let baseLayer, let brightLayer else { return }
+            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+            let cgImage = rasterizeBadge(scale: scale)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            baseLayer.contentsScale = scale
+            brightLayer.contentsScale = scale
+            baseLayer.contents = cgImage
+            brightLayer.contents = cgImage
+            baseLayer.opacity = isDark ? 0.45 : 0.3
+            CATransaction.commit()
+        }
+
+        private func rasterizeBadge(scale: CGFloat) -> CGImage? {
+            guard let source = AgentIcon.image(for: agent) else { return nil }
+            let side = max(1, markSize)
+            let pixels = max(1, Int((side * scale).rounded()))
+            guard let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+            ) else { return nil }
+            rep.size = NSSize(width: side, height: side)
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                NSGraphicsContext.saveGraphicsState()
+                if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+                    ctx.imageInterpolation = .high
+                    NSGraphicsContext.current = ctx
+                    let rect = NSRect(x: 0, y: 0, width: side, height: side)
+                    source.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
+                    if agent.markIsTemplate {
+                        NSColor.labelColor.setFill()
+                        rect.fill(using: .sourceAtop)
+                    }
+                }
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            return rep.cgImage
+        }
+
+        override func draw(_ dirtyRect: NSRect) {
+            guard WorkingMotion.of(agent) == .glyphs else { return }
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedSystemFont(ofSize: markSize * 1.3, weight: .semibold),
+                .foregroundColor: Self.claudeColor
+            ]
+            let s = currentGlyph as NSString
+            let textSize = s.size(withAttributes: attrs)
+            let origin = NSPoint(x: (bounds.width - textSize.width) / 2,
+                                 y: (bounds.height - textSize.height) / 2)
+            s.draw(at: origin, withAttributes: attrs)
+        }
+
+        deinit {
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+        }
     }
 }
 
@@ -146,52 +425,4 @@ struct ObservingTab<Content: View>: View {
     }
 
     var body: some View { content(tab) }
-}
-
-/// Whether the hosting window is on screen at all (not fully covered, not
-/// minimized), kept current from AppKit's occlusion notifications.
-private struct WindowVisibilityReader: NSViewRepresentable {
-    @Binding var visible: Bool
-
-    func makeNSView(context: Context) -> ReaderView {
-        let view = ReaderView()
-        view.onChange = { visible in if self.visible != visible { self.visible = visible } }
-        return view
-    }
-
-    func updateNSView(_ nsView: ReaderView, context: Context) {
-        nsView.onChange = { visible in if self.visible != visible { self.visible = visible } }
-    }
-
-    final class ReaderView: NSView {
-        var onChange: ((Bool) -> Void)?
-        private var observer: NSObjectProtocol?
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            if let observer { NotificationCenter.default.removeObserver(observer) }
-            observer = nil
-            if let window {
-                observer = NotificationCenter.default.addObserver(
-                    forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
-                ) { [weak self] _ in MainActor.assumeIsolated { self?.report() } }
-            }
-            // Out of a window counts as not visible, so a reader that is
-            // detached and kept doesn't carry "visible" with it.
-            report()
-        }
-
-        /// Reads the window when the hop lands, not before: a move between
-        /// windows in the meantime publishes where the view is now.
-        private func report() {
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.onChange?(self.window?.occlusionState.contains(.visible) ?? false)
-            }
-        }
-
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-        deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
-    }
 }

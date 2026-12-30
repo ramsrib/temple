@@ -1649,4 +1649,180 @@ final class BoardModelTests: XCTestCase {
             return scroll.convert(scroll.bounds, to: root).intersects(frame)
         }
     }
+
+    /// Horizontal scrolling pins each visible ProjectBar's label via a layer
+    /// translation (`m41`) while keeping the child `NSHostingView.frame.origin.x`
+    /// fixed at 0 so AppKit does not recompute window drag regions mid-scroll.
+    func testHorizontalScrollPinsProjectLabelViaLayerTransform() async throws {
+        await open([("a", 1), ("b", 2)], project: { _ in "/p/acme" })
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 500),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: BoardView(board: board))
+        window.setFrameOrigin(NSPoint(x: -9000, y: -9000)); window.orderBack(nil)
+        defer { window.close() }
+
+        await settle("columns scroll mounted") { board.geometry.scrollView(.columns) != nil }
+        let scroll = try XCTUnwrap(board.geometry.scrollView(.columns))
+        func allSubviews(_ view: NSView) -> [NSView] { view.subviews + view.subviews.flatMap(allSubviews) }
+        let labelHost = try XCTUnwrap(allSubviews(window.contentView!).first {
+            String(reflecting: type(of: $0)).contains("StickyProjectLabelHost")
+                && String(describing: type(of: $0)) == "ContainerView"
+        })
+        let child = try XCTUnwrap(labelHost.subviews.first)
+
+        scroll.contentView.scroll(to: CGPoint(x: 300, y: 0))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        await settle("label shifted horizontally via layer transform") {
+            (child.layer?.transform.m41 ?? 0) > 250
+        }
+        XCTAssertEqual(child.frame.origin.x, 0, accuracy: 0.5, "frame origin stays 0 to avoid window drag-region invalidation")
+
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        await settle("label returns to 0") {
+            abs(child.layer?.transform.m41 ?? 99) < 0.5
+        }
+    }
+
+    /// Live scrolling suppresses `BoardMouse` hover callbacks so cards sliding
+    /// beneath a stationary cursor do not mutate hover state mid-swipe.
+    func testLiveScrollSuppressesBoardMouseHover() async throws {
+        await open([("a", 1)], project: { _ in "/p/acme" })
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 500),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: BoardView(board: board))
+        window.setFrameOrigin(NSPoint(x: -9000, y: -9000)); window.orderBack(nil)
+        defer { window.close() }
+
+        await settle("columns scroll tracked") { board.geometry.scrollView(.columns) != nil }
+        let scroll = try XCTUnwrap(board.geometry.scrollView(.columns))
+        let mouseView = BoardMouse.MouseView()
+        var hoverEvents: [Bool] = []
+        mouseView.mouse = BoardMouse(geometry: board.geometry, onHover: { hoverEvents.append($0) })
+        let dummy = try XCTUnwrap(NSEvent.enterExitEvent(
+            with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+
+        mouseView.mouseEntered(with: dummy)
+        XCTAssertEqual(hoverEvents, [true])
+
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        XCTAssertTrue(board.geometry.isScrolling)
+        XCTAssertEqual(hoverEvents, [true, false], "active hover clears when live scroll starts")
+
+        mouseView.mouseEntered(with: dummy)
+        XCTAssertEqual(hoverEvents, [true, false], "hover enter suppressed during live scroll")
+
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+        XCTAssertFalse(board.geometry.isScrolling)
+        mouseView.mouseEntered(with: dummy)
+        XCTAssertEqual(hoverEvents, [true, false, true], "hover resumes after live scroll ends")
+    }
+
+    /// Unmounting the Board during live scroll momentum resets `isScrolling` so
+    /// hover never sticks off when returning to the Board.
+    func testLiveScrollResetsIfBoardUnmountsMidScroll() async throws {
+        await open([("a", 1)], project: { _ in "/p/acme" })
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 500),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: BoardView(board: board))
+        window.setFrameOrigin(NSPoint(x: -9000, y: -9000)); window.orderBack(nil)
+        defer { window.close() }
+
+        await settle("columns scroll tracked") { board.geometry.scrollView(.columns) != nil }
+        let scroll = try XCTUnwrap(board.geometry.scrollView(.columns))
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        XCTAssertTrue(board.geometry.isScrolling)
+
+        // Unmount without a matching didEndLiveScrollNotification.
+        window.contentView = NSView()
+        XCTAssertFalse(board.geometry.isScrolling, "unmounting scroll view clears isScrolling")
+
+        // Remount and confirm hover is enabled.
+        window.contentView = NSHostingView(rootView: BoardView(board: board))
+        await settle("columns scroll remounted") { board.geometry.scrollView(.columns) != nil }
+        XCTAssertFalse(board.geometry.isScrolling)
+    }
+
+    /// `BoardHoverArea` remembers pointer entry during a scroll and lights up
+    /// headings / New Session buttons once scrolling settles.
+    func testBoardHoverAreaRestoresHoverAfterScrollSettles() async throws {
+        await open([("a", 1)], project: { _ in "/p/acme" })
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 500),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: BoardView(board: board))
+        window.setFrameOrigin(NSPoint(x: -9000, y: -9000)); window.orderBack(nil)
+        defer { window.close() }
+
+        await settle("columns scroll tracked") { board.geometry.scrollView(.columns) != nil }
+        let scroll = try XCTUnwrap(board.geometry.scrollView(.columns))
+        let tracker = BoardHoverArea.TrackerView()
+        var events: [Bool] = []
+        tracker.geometry = board.geometry
+        tracker.onHover = { events.append($0) }
+        window.contentView?.addSubview(tracker)
+        let dummy = try XCTUnwrap(NSEvent.enterExitEvent(
+            with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        tracker.mouseEntered(with: dummy)
+        XCTAssertTrue(events.isEmpty, "hover stays quiet while scrolling")
+
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+        XCTAssertEqual(events, [true], "hover applies once scrolling settles")
+    }
+
+    /// Dragging a card out of a project's tallest column into a shorter column
+    /// keeps the project's panel height (and the position of projects below it)
+    /// steady until the card is dropped.
+    func testDraggingFromTallestColumnHoldsProjectPanelHeightUntilDrop() async throws {
+        await open([("a0", 1), ("a1", 1.1), ("a2", 1.2), ("b0", 1)], project: { $0.hasPrefix("a") ? "/p/one" : "/p/two" })
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 700),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: BoardView(board: board))
+        window.setFrameOrigin(NSPoint(x: -9000, y: -9000)); window.orderBack(nil)
+        defer { window.close() }
+
+        let one = Fixture.key("/p/one"), two = Fixture.key("/p/two")
+        await settle("panels mounted") {
+            board.geometry.frame(.project(one)) != nil
+                && board.geometry.frame(.project(two)) != nil
+                && board.geometry.frame(.card(card("a2"))) != nil
+        }
+        let beforeOne = try XCTUnwrap(board.geometry.frame(.project(one)))
+        let beforeTwo = try XCTUnwrap(board.geometry.frame(.project(two)))
+        let start = try XCTUnwrap(board.geometry.frame(.card(card("a2"))))
+        let blocked = try XCTUnwrap(board.geometry.frame(.column(BoardState.blocked)))
+
+        func send(_ type: NSEvent.EventType, _ point: CGPoint) {
+            NSApp.sendEvent(NSEvent.mouseEvent(with: type, location: board.geometry.root!.convert(point, to: nil), modifierFlags: [],
+                                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                               context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+        }
+
+        // Pick up the last card of the tallest column and drag it over an empty column.
+        send(.leftMouseDown, CGPoint(x: start.midX, y: start.midY))
+        send(.leftMouseDragged, CGPoint(x: start.midX + 20, y: start.midY))
+        followDrag(send, CGPoint(x: blocked.midX, y: start.midY), end: false)
+        await settle("target moved to Blocked") { board.drag.target?.column == BoardState.blocked }
+        try? await Task.sleep(for: .milliseconds(100))
+
+        let duringOne = try XCTUnwrap(board.geometry.frame(.project(one)))
+        let duringTwo = try XCTUnwrap(board.geometry.frame(.project(two)))
+        XCTAssertGreaterThanOrEqual(duringOne.height, beforeOne.height - 1, "source project panel must not shrink mid-drag")
+        XCTAssertEqual(duringTwo.minY, beforeTwo.minY, accuracy: 1, "projects below must not jump up before drop")
+
+        // Release and verify it settles to the shorter height after drop commits.
+        send(.leftMouseUp, CGPoint(x: blocked.midX, y: start.midY))
+        await settle("dropped and settled") { !board.drag.active && cards(BoardState.blocked) == [card("a2")] }
+        await settle("panel shrinks after drop") {
+            (board.geometry.frame(.project(one))?.height ?? beforeOne.height) < beforeOne.height - 20
+        }
+    }
 }

@@ -83,14 +83,38 @@ final class WorkingMarkTests: XCTestCase {
     }
 
     /// Resting marks mount zero AppKit NSViewRepresentable subviews so hundreds
-    /// of idle sidebar rows and board cards pay no WindowVisibilityReader cost.
-    func testRestingWorkingMarkMountsNoWindowVisibilityReader() {
-        let host = NSHostingView(rootView: WorkingMark(agent: .claude, size: 13, working: false))
-        host.frame = NSRect(x: 0, y: 0, width: 40, height: 40)
-        host.layoutSubtreeIfNeeded()
+    /// of idle sidebar rows and board cards pay no per-view AppKit cost, while
+    /// working marks mount the AppKit/CA leaf (`MarkView`) instead of ticking
+    /// SwiftUI's ViewGraph.
+    func testRestingWorkingMarkMountsNoAppKitLeaf() {
         func allSubviews(_ view: NSView) -> [NSView] { view.subviews + view.subviews.flatMap(allSubviews) }
-        let readers = allSubviews(host).filter { String(describing: type(of: $0)).contains("ReaderView") }
-        XCTAssertTrue(readers.isEmpty, "resting WorkingMark must not mount WindowVisibilityReader: \(readers)")
+        let resting = NSHostingView(rootView: WorkingMark(agent: .claude, size: 13, working: false))
+        resting.frame = NSRect(x: 0, y: 0, width: 40, height: 40)
+        resting.layoutSubtreeIfNeeded()
+        XCTAssertTrue(allSubviews(resting).filter { String(describing: type(of: $0)) == "MarkView" }.isEmpty,
+                      "resting WorkingMark must not mount MarkView")
+
+        let moving = NSHostingView(rootView: WorkingMark(agent: .claude, size: 13, working: true))
+        moving.frame = NSRect(x: 0, y: 0, width: 40, height: 40)
+        moving.layoutSubtreeIfNeeded()
+        XCTAssertEqual(allSubviews(moving).filter { String(describing: type(of: $0)) == "MarkView" }.count, 1,
+                       "working WorkingMark mounts MarkView leaf")
+    }
+
+    /// Only `.needsAttention` ActivityDot mounts the GPU-pulsing `DotView`;
+    /// resting states stay pure SwiftUI shapes with zero NSView overhead.
+    func testActivityDotMountsPulsingDotOnlyForNeedsAttention() {
+        func dotViews(for state: ActivityState) -> [NSView] {
+            func allSubviews(_ view: NSView) -> [NSView] { view.subviews + view.subviews.flatMap(allSubviews) }
+            let host = NSHostingView(rootView: ActivityDot(state: state))
+            host.frame = NSRect(x: 0, y: 0, width: 20, height: 20)
+            host.layoutSubtreeIfNeeded()
+            return allSubviews(host).filter { String(describing: type(of: $0)) == "DotView" }
+        }
+        XCTAssertEqual(dotViews(for: .needsAttention).count, 1)
+        for state in [ActivityState.running, .idle, .exited(status: 0)] {
+            XCTAssertTrue(dotViews(for: state).isEmpty, "\(state) must not mount DotView")
+        }
     }
 
     func testEachAgentMovesInItsOwnManner() {

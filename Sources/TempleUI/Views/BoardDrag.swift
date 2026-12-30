@@ -37,6 +37,133 @@ final class BoardGeometry {
     /// How far each list is scrolled, kept while the page is away.
     private var offsets: [Part: CGPoint] = [:]
     private var observers: [Part: NSObjectProtocol] = [:]
+    private var liveScrollObservers: [Part: [NSObjectProtocol]] = [:]
+    private var activeLiveScrolls = NSHashTable<NSScrollView>.weakObjects()
+    private var hoverTrackers = NSHashTable<BoardHoverArea.TrackerView>.weakObjects()
+    private var wheelScrollSettle: DispatchWorkItem?
+    /// True while a Board scroll view is actively scrolling. `BoardMouse`
+    /// and `BoardHoverArea` suppress hover enter/exit updates while scrolling
+    /// so cards sliding beneath a stationary pointer don't re-render mid-swipe.
+    private(set) var isScrolling = false
+    private weak var hoveredView: BoardMouse.MouseView?
+
+    deinit {
+        for observer in observers.values { NotificationCenter.default.removeObserver(observer) }
+        for list in liveScrollObservers.values {
+            for observer in list { NotificationCenter.default.removeObserver(observer) }
+        }
+    }
+
+    private final class StickyEntry {
+        weak var owner: AnyObject?
+        let update: () -> Void
+        init(_ owner: AnyObject, _ update: @escaping () -> Void) { self.owner = owner; self.update = update }
+    }
+    private var stickyY: [StickyEntry] = []
+    private var stickyX: [StickyEntry] = []
+
+    func registerStickyY(_ owner: AnyObject, update: @escaping () -> Void) {
+        stickyY.removeAll { $0.owner == nil || $0.owner === owner }
+        stickyY.append(StickyEntry(owner, update))
+    }
+
+    func unregisterStickyY(_ owner: AnyObject) {
+        stickyY.removeAll { $0.owner == nil || $0.owner === owner }
+    }
+
+    func registerStickyX(_ owner: AnyObject, update: @escaping () -> Void) {
+        stickyX.removeAll { $0.owner == nil || $0.owner === owner }
+        stickyX.append(StickyEntry(owner, update))
+    }
+
+    func unregisterStickyX(_ owner: AnyObject) {
+        stickyX.removeAll { $0.owner == nil || $0.owner === owner }
+    }
+
+    private func updateStickyY() {
+        stickyY.removeAll { $0.owner == nil }
+        for entry in stickyY { entry.update() }
+    }
+
+    private func updateStickyX() {
+        stickyX.removeAll { $0.owner == nil }
+        for entry in stickyX { entry.update() }
+    }
+
+    func registerHoverTracker(_ tracker: BoardHoverArea.TrackerView) {
+        hoverTrackers.add(tracker)
+    }
+
+    func unregisterHoverTracker(_ tracker: BoardHoverArea.TrackerView) {
+        hoverTrackers.remove(tracker)
+    }
+
+    func setHovered(_ view: BoardMouse.MouseView) {
+        if hoveredView !== view { hoveredView?.clearHoverForScroll() }
+        hoveredView = view
+    }
+
+    func clearHovered(_ view: BoardMouse.MouseView) {
+        if hoveredView === view { hoveredView = nil }
+    }
+
+    private func pruneDetachedLiveScrolls() {
+        for scroll in activeLiveScrolls.allObjects where scroll.window == nil {
+            activeLiveScrolls.remove(scroll)
+        }
+    }
+
+    func scrollAnchorLeftWindow(_ scroll: NSScrollView?) {
+        if let scroll { activeLiveScrolls.remove(scroll) }
+        pruneDetachedLiveScrolls()
+        if activeLiveScrolls.allObjects.isEmpty {
+            wheelScrollSettle?.cancel()
+            wheelScrollSettle = nil
+            isScrolling = false
+        }
+    }
+
+    private func beginScrolling() {
+        if !isScrolling {
+            isScrolling = true
+            hoveredView?.clearHoverForScroll()
+            hoveredView = nil
+            for tracker in hoverTrackers.allObjects {
+                tracker.clearHoverForScroll()
+            }
+        }
+    }
+
+    private func noteWheelScroll() {
+        beginScrolling()
+        wheelScrollSettle?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.wheelScrollSettle = nil
+                self.finishScrollingIfSettled()
+            }
+        }
+        wheelScrollSettle = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+    }
+
+    private func finishScrollingIfSettled() {
+        pruneDetachedLiveScrolls()
+        guard activeLiveScrolls.allObjects.isEmpty else { return }
+        isScrolling = false
+        for tracker in hoverTrackers.allObjects {
+            tracker.syncHoverAfterScroll()
+        }
+        // Re-highlight whichever BoardMouse view now sits under the pointer.
+        guard let window = root?.window, window.isKeyWindow, let content = window.contentView else { return }
+        let inWindow = window.mouseLocationOutsideOfEventStream
+        let inContent = content.convert(inWindow, from: nil)
+        guard content.bounds.contains(inContent) else { return }
+        let inSuperview = content.superview?.convert(inWindow, from: nil) ?? inWindow
+        guard let hit = content.hitTest(inSuperview) as? BoardMouse.MouseView else { return }
+        hit.refreshHoverAfterScroll()
+    }
 
     func register(_ part: Part, _ view: NSView) {
         var entries = (views[part] ?? []).filter { $0.view != nil }
@@ -109,6 +236,8 @@ final class BoardGeometry {
             scroll.contentView.scroll(to: saved)
             scroll.reflectScrolledClipView(scroll.contentView)
         }
+        if part == .projects { updateStickyY() }
+        if part == .columns { updateStickyX() }
         scroll.contentView.postsBoundsChangedNotifications = true
         if let old = observers[part] { NotificationCenter.default.removeObserver(old) }
         observers[part] = NotificationCenter.default.addObserver(
@@ -116,11 +245,42 @@ final class BoardGeometry {
                 MainActor.assumeIsolated {
                     guard let self, let scroll, scroll.window != nil else { return }
                     self.offsets[part] = scroll.contentView.bounds.origin
+                    if part == .projects { self.updateStickyY() }
+                    if part == .columns { self.updateStickyX() }
                     // The person's own scrolling, not the page following
                     // the arrow keys.
-                    if NSApp.currentEvent?.type == .scrollWheel { self.onScroll?() }
+                    if NSApp.currentEvent?.type == .scrollWheel {
+                        self.noteWheelScroll()
+                        self.onScroll?()
+                    }
                 }
             }
+        pruneDetachedLiveScrolls()
+        if activeLiveScrolls.allObjects.isEmpty, wheelScrollSettle == nil {
+            isScrolling = false
+        }
+        if let oldList = liveScrollObservers[part] {
+            for old in oldList { NotificationCenter.default.removeObserver(old) }
+        }
+        let start = NotificationCenter.default.addObserver(
+            forName: NSScrollView.willStartLiveScrollNotification, object: scroll, queue: .main) { [weak self, weak scroll] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let scroll, scroll.window != nil else { return }
+                    self.activeLiveScrolls.add(scroll)
+                    self.wheelScrollSettle?.cancel()
+                    self.wheelScrollSettle = nil
+                    self.beginScrolling()
+                }
+            }
+        let end = NotificationCenter.default.addObserver(
+            forName: NSScrollView.didEndLiveScrollNotification, object: scroll, queue: .main) { [weak self, weak scroll] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if let scroll { self.activeLiveScrolls.remove(scroll) }
+                    self.finishScrollingIfSettled()
+                }
+            }
+        liveScrollObservers[part] = [start, end]
     }
 }
 
@@ -132,11 +292,19 @@ struct BoardAnchor: NSViewRepresentable {
 
     final class Anchor: NSView {
         var onWindow: (() -> Void)?
+        var onLeaveWindow: ((NSScrollView?) -> Void)?
+        private weak var trackedScrollView: NSScrollView?
         override var isFlipped: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if window != nil { onWindow?() }
+            if window != nil {
+                trackedScrollView = enclosingScrollView
+                onWindow?()
+            } else {
+                onLeaveWindow?(trackedScrollView ?? enclosingScrollView)
+                trackedScrollView = nil
+            }
         }
     }
 
@@ -156,6 +324,7 @@ struct BoardAnchor: NSViewRepresentable {
             // Once the content has its size: before that there is nowhere to
             // scroll to.
             view.onWindow = { [geometry] in DispatchQueue.main.async { geometry.track(part) } }
+            view.onLeaveWindow = { [geometry] scroll in geometry.scrollAnchorLeftWindow(scroll) }
         default: break
         }
     }
@@ -174,12 +343,13 @@ struct BoardMouse: NSViewRepresentable {
     var onRelease: (NSEvent.ModifierFlags) -> Void = { _ in }
     var onDoubleClick: () -> Void = {}
     var onDrag: ((_ from: CGPoint, _ event: NSEvent) -> Void)?
-    var onHover: (Bool) -> Void = { _ in }
+    var onHover: ((Bool) -> Void)?
 
     final class MouseView: NSView {
         var mouse: BoardMouse?
         private var pressed: CGPoint?
         private var tracking: NSTrackingArea?
+        private var isHovering = false
 
         override var isFlipped: Bool { true }
         override var mouseDownCanMoveWindow: Bool { false }
@@ -188,13 +358,39 @@ struct BoardMouse: NSViewRepresentable {
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
             if let tracking { removeTrackingArea(tracking) }
+            tracking = nil
+            guard mouse?.onHover != nil else { return }
             let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self)
             addTrackingArea(area)
             tracking = area
         }
 
-        override func mouseEntered(with event: NSEvent) { mouse?.onHover(true) }
-        override func mouseExited(with event: NSEvent) { mouse?.onHover(false) }
+        override func mouseEntered(with event: NSEvent) {
+            guard let mouse, let onHover = mouse.onHover, !mouse.geometry.isScrolling else { return }
+            isHovering = true
+            mouse.geometry.setHovered(self)
+            onHover(true)
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            mouse?.geometry.clearHovered(self)
+            guard isHovering else { return }
+            isHovering = false
+            mouse?.onHover?(false)
+        }
+
+        func clearHoverForScroll() {
+            guard isHovering else { return }
+            isHovering = false
+            mouse?.onHover?(false)
+        }
+
+        func refreshHoverAfterScroll() {
+            guard !isHovering, let mouse, let onHover = mouse.onHover else { return }
+            isHovering = true
+            mouse.geometry.setHovered(self)
+            onHover(true)
+        }
 
         override func mouseDown(with event: NSEvent) {
             pressed = nil
@@ -233,13 +429,128 @@ struct BoardMouse: NSViewRepresentable {
     }
 
     func updateNSView(_ view: MouseView, context: Context) {
+        let hadHover = view.mouse?.onHover != nil
         view.mouse = self
+        if hadHover != (onHover != nil) { view.updateTrackingAreas() }
         if let part { geometry.register(part, view) }
     }
 
     static func dismantleNSView(_ view: MouseView, coordinator: ()) {
         guard let mouse = view.mouse, let part = mouse.part else { return }
         MainActor.assumeIsolated { mouse.geometry.unregister(part, view) }
+    }
+}
+
+/// Lightweight AppKit hover tracker (`NSTrackingArea`) that never registers a
+/// SwiftUI `HoverResponder`, avoiding full-tree `DocumentView.hitTest` walks
+/// on every scroll frame. When `geometry` is provided, suppresses hover churn
+/// while the Board is actively scrolling.
+struct BoardHoverArea: NSViewRepresentable {
+    let geometry: BoardGeometry?
+    let onHover: (Bool) -> Void
+
+    final class TrackerView: NSView {
+        var geometry: BoardGeometry?
+        var onHover: (Bool) -> Void = { _ in }
+        private var tracking: NSTrackingArea?
+        /// Tracks whether the pointer is geometrically inside even while
+        /// scrolling suppresses visible hover updates.
+        private var pointerInside = false
+        private var reportedHover = false
+
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let tracking { removeTrackingArea(tracking) }
+            let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self)
+            addTrackingArea(area)
+            tracking = area
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil {
+                geometry?.registerHoverTracker(self)
+                // If the Board opens under a still pointer (e.g. ⌘⇧B),
+                // NSTrackingArea won't synthesize an initial enter event.
+                DispatchQueue.main.async { [weak self] in self?.seedInitialPointerState() }
+            } else {
+                geometry?.unregisterHoverTracker(self)
+                pointerInside = false
+                if reportedHover {
+                    reportedHover = false
+                    onHover(false)
+                }
+            }
+        }
+
+        private func seedInitialPointerState() {
+            guard let window, window.isKeyWindow else { return }
+            let local = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            guard visibleRect.contains(local) else { return }
+            pointerInside = true
+            if geometry?.isScrolling != true, !reportedHover {
+                reportedHover = true
+                onHover(true)
+            }
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            pointerInside = true
+            if geometry?.isScrolling == true { return }
+            guard !reportedHover else { return }
+            reportedHover = true
+            onHover(true)
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            pointerInside = false
+            guard reportedHover else { return }
+            reportedHover = false
+            onHover(false)
+        }
+
+        func clearHoverForScroll() {
+            guard reportedHover else { return }
+            reportedHover = false
+            onHover(false)
+        }
+
+        func syncHoverAfterScroll() {
+            let shouldHover: Bool
+            if let window, window.isKeyWindow {
+                let local = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+                shouldHover = visibleRect.contains(local)
+                pointerInside = shouldHover
+            } else {
+                shouldHover = pointerInside && (window != nil)
+            }
+            guard shouldHover != reportedHover else { return }
+            reportedHover = shouldHover
+            onHover(shouldHover)
+        }
+    }
+
+    func makeNSView(context: Context) -> TrackerView {
+        let view = TrackerView()
+        view.geometry = geometry
+        view.onHover = onHover
+        return view
+    }
+
+    func updateNSView(_ view: TrackerView, context: Context) {
+        if view.geometry !== geometry {
+            view.geometry?.unregisterHoverTracker(view)
+            view.geometry = geometry
+            if view.window != nil { geometry?.registerHoverTracker(view) }
+        }
+        view.onHover = onHover
+    }
+
+    static func dismantleNSView(_ view: TrackerView, coordinator: ()) {
+        MainActor.assumeIsolated { view.geometry?.unregisterHoverTracker(view) }
     }
 }
 
@@ -276,6 +587,10 @@ final class BoardDrag: ObservableObject {
         var lastMessage: String?
         var branch: String?
         var size: CGSize
+        /// In grouped mode, the source project panel's height when the drag
+        /// began, so moving a card out of its tallest column doesn't shrink
+        /// the panel and shift projects below before drop.
+        var projectFloorHeight: CGFloat? = nil
     }
 
     struct ColumnInHand: Equatable {
@@ -317,7 +632,9 @@ final class BoardDrag: ObservableObject {
         ghost.origin = frame.origin
         self.undoManager = undoManager
         let said = board.lastMessages[id], shows = board.snapshot.column(of: id)?.showsLastMessages ?? false
-        cards = Cards(ids: board.targets(of: id), lead: lead, lastMessage: shows ? said?.reply : nil, branch: said?.branch, size: frame.size)
+        let projectFloorHeight = board.snapshot.grouped ? geometry.frame(.project(lead.project))?.height : nil
+        cards = Cards(ids: board.targets(of: id), lead: lead, lastMessage: shows ? said?.reply : nil, branch: said?.branch,
+                      size: frame.size, projectFloorHeight: projectFloorHeight)
         follow()
         moved(geometry.point(event))
     }

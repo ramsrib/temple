@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 import TempleCore
 
@@ -51,7 +52,7 @@ struct BoardView: View {
         .onChange(of: overlayActive) { _, active in if active { board.peek = nil } }
         .onChange(of: board.reveal) { reveal() }
         .onAppear { reveal() }
-        .onHover { board.pointerInside = $0 }
+        .background(BoardHoverArea(geometry: nil) { board.pointerInside = $0 })
         .onDisappear { board.pointerInside = false }
         .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in board.peek = nil }
         .alert(board.question?.title ?? "", isPresented: Binding(
@@ -272,7 +273,6 @@ private struct BoardPage: View, Equatable {
                         .background(BoardAnchor(geometry: board.geometry, part: .projects))
                     }
                     .scrollIndicators(.never)
-                    .coordinateSpace(name: ProjectPanel.space)
                     .onChange(of: board.reveal, initial: true) { _, reveal in
                         guard let reveal, reveal.serial != board.revealed,
                               let card = board.snapshot.card(reveal.card) else { return }
@@ -301,7 +301,6 @@ private struct BoardPage: View, Equatable {
             .frame(maxHeight: .infinity, alignment: .top)
             .background(BoardAnchor(geometry: board.geometry, part: .columns))
         }
-        .coordinateSpace(name: ProjectPanel.page)
         .scrollIndicators(.never)
     }
 
@@ -886,7 +885,7 @@ private struct ColumnHeading: View {
         }
         .frame(maxHeight: .infinity)
         .contentShape(Rectangle())
-        .onHover { hovering = $0 }
+        .background(BoardHoverArea(geometry: board.geometry) { hovering = $0 })
     }
 }
 
@@ -974,11 +973,17 @@ private struct ProjectPanel: View {
     let frames: [String: CGRect]
     let columns: [String: BoardSnapshot.Column]
     let items: [String: [BoardSection.Item]]
-    static let space = "board-projects", page = "board-page"
+    @Environment(\.overlayActive) private var overlayActive
 
     private var folded: Bool { project.map(board.state.foldedProjects.contains) ?? false }
     /// A card stays in its project: while one is in hand, the others step back.
     private var aside: Bool { drag.cards.map { $0.lead.project != project } ?? false }
+    /// Holds the source project's height while dragging out of its tallest
+    /// column so projects below don't jump upward before drop.
+    private var dragContentFloorHeight: CGFloat? {
+        guard let hand = drag.cards, hand.lead.project == project, let floor = hand.projectFloorHeight else { return nil }
+        return max(0, floor - BoardLayout.projectBar)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -999,47 +1004,263 @@ private struct ProjectPanel: View {
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: dragContentFloorHeight, alignment: .topLeading)
                 .background { ColumnLines(order: order, frames: frames) }
             }
         }
         .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Palette.laneFill))
-        // The cards only. Over the bar as well, this clip cut a hole in the
-        // window at the bar's corner, white whatever the page's colour.
-        .clipShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+        // Rectangular clip (no continuous-corner mask): hides cards fading out
+        // while a project folds/unfolds without forcing a rounded-mask layer.
+        .clipped()
         .background(BoardAnchor(geometry: board.geometry, part: .project(project)))
         .overlay(alignment: .top) {
-            GeometryReader { panel in
-                let down = min(max(0, -panel.frame(in: .named(Self.space)).minY), max(0, panel.size.height - BoardLayout.projectBar))
-                ProjectBar(board: board, project: project, summary: summary, viewportWidth: viewportWidth,
-                           folded: folded, held: down > 0, order: order, frames: frames).equatable()
-                    .offset(y: down)
-            }
+            StickyProjectBarHost(
+                geometry: board.geometry,
+                bar: ProjectBar(board: board, project: project, summary: summary, viewportWidth: viewportWidth,
+                                folded: folded, overlayActive: overlayActive, order: order, frames: frames)
+            )
         }
         .opacity(aside ? 0.4 : 1)
     }
 }
 
+/// Pins a `ProjectBar` vertically inside its `ProjectPanel` via AppKit frame
+/// updates on `.projects` scroll notifications — avoiding SwiftUI `GeometryReader`
+/// and `ViewGraph` re-layout on every horizontal/vertical scroll frame.
+private struct StickyProjectBarHost: NSViewRepresentable {
+    let geometry: BoardGeometry
+    let bar: ProjectBar
+
+    func makeNSView(context: Context) -> ContainerView {
+        ContainerView(geometry: geometry, bar: bar)
+    }
+
+    func updateNSView(_ nsView: ContainerView, context: Context) {
+        nsView.update(geometry: geometry, bar: bar)
+    }
+
+    static func dismantleNSView(_ nsView: ContainerView, coordinator: ()) {
+        MainActor.assumeIsolated { nsView.tearDown() }
+    }
+
+    final class ContainerView: NSView {
+        private var geometry: BoardGeometry
+        private var lastBar: ProjectBar
+        private let cornerCover = CornerCoverView()
+        private let hostingView: NSHostingView<ProjectBar>
+
+        init(geometry: BoardGeometry, bar: ProjectBar) {
+            self.geometry = geometry
+            self.lastBar = bar
+            self.hostingView = NSHostingView(rootView: bar)
+            super.init(frame: .zero)
+            addSubview(cornerCover)
+            addSubview(hostingView)
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        override var isFlipped: Bool { true }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            let local = convert(point, from: superview)
+            guard hostingView.frame.contains(local) else { return nil }
+            return hostingView.hitTest(local)
+        }
+
+        func update(geometry: BoardGeometry, bar: ProjectBar) {
+            if self.geometry !== geometry {
+                self.geometry.unregisterStickyY(self)
+                self.geometry = geometry
+                if window != nil { register() }
+            }
+            if lastBar != bar {
+                lastBar = bar
+                hostingView.rootView = bar
+            }
+            reposition()
+        }
+
+        func tearDown() {
+            geometry.unregisterStickyY(self)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil {
+                register()
+                reposition()
+                DispatchQueue.main.async { [weak self] in self?.reposition() }
+            } else {
+                geometry.unregisterStickyY(self)
+            }
+        }
+
+        override func layout() {
+            super.layout()
+            reposition()
+        }
+
+        private func register() {
+            geometry.registerStickyY(self) { [weak self] in self?.reposition() }
+        }
+
+        private func reposition() {
+            let width = bounds.width
+            let height = bounds.height
+            guard width > 0, height > 0 else { return }
+            let down: CGFloat
+            if let scroll = geometry.scrollView(.projects), let document = scroll.documentView, window != nil {
+                let topInDoc = convert(bounds, to: document).minY
+                let clipY = scroll.contentView.bounds.minY
+                down = min(max(0, clipY - topInDoc), max(0, height - BoardLayout.projectBar))
+            } else {
+                down = 0
+            }
+            let barFrame = NSRect(x: 0, y: down, width: width, height: BoardLayout.projectBar)
+            if hostingView.frame != barFrame {
+                hostingView.frame = barFrame
+            }
+            let coverFrame = NSRect(x: 0, y: down, width: width, height: max(0, BoardLayout.projectBar - Radius.card))
+            if cornerCover.frame != coverFrame {
+                cornerCover.frame = coverFrame
+            }
+            cornerCover.isHidden = down <= 0
+        }
+
+        private final class CornerCoverView: NSView {
+            override init(frame frameRect: NSRect) {
+                super.init(frame: frameRect)
+                wantsLayer = true
+                layerContentsRedrawPolicy = .onSetNeedsDisplay
+            }
+            required init?(coder: NSCoder) { fatalError() }
+            override var wantsUpdateLayer: Bool { true }
+            override func hitTest(_ point: NSPoint) -> NSView? { nil }
+            override func updateLayer() {
+                effectiveAppearance.performAsCurrentDrawingAppearance {
+                    layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+                }
+            }
+        }
+    }
+}
+
+/// Pins a `ProjectBar`'s label horizontally via a `CATransform3DMakeTranslation`
+/// layer transform on `.columns` scroll notifications — avoiding SwiftUI
+/// `.visualEffect`, `CATransaction.flush` churn, and `NSWindow._resetDragMargins`
+/// invalidation on every horizontal scroll frame.
+private struct StickyProjectLabelHost<Content: View>: NSViewRepresentable {
+    let geometry: BoardGeometry
+    let maxWidth: CGFloat
+    let content: Content
+
+    func makeNSView(context: Context) -> ContainerView {
+        ContainerView(geometry: geometry, maxWidth: maxWidth, content: content)
+    }
+
+    func updateNSView(_ nsView: ContainerView, context: Context) {
+        nsView.update(geometry: geometry, maxWidth: maxWidth, content: content)
+    }
+
+    static func dismantleNSView(_ nsView: ContainerView, coordinator: ()) {
+        MainActor.assumeIsolated { nsView.tearDown() }
+    }
+
+    final class ContainerView: NSView {
+        private var geometry: BoardGeometry
+        private var maxWidth: CGFloat
+        private let hostingView: NSHostingView<Content>
+
+        init(geometry: BoardGeometry, maxWidth: CGFloat, content: Content) {
+            self.geometry = geometry
+            self.maxWidth = maxWidth
+            self.hostingView = NSHostingView(rootView: content)
+            super.init(frame: .zero)
+            wantsLayer = true
+            clipsToBounds = true
+            hostingView.wantsLayer = true
+            addSubview(hostingView)
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        func update(geometry: BoardGeometry, maxWidth: CGFloat, content: Content) {
+            if self.geometry !== geometry {
+                self.geometry.unregisterStickyX(self)
+                self.geometry = geometry
+                if window != nil { register() }
+            }
+            self.maxWidth = maxWidth
+            hostingView.rootView = content
+            reposition()
+        }
+
+        func tearDown() {
+            geometry.unregisterStickyX(self)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil {
+                register()
+                reposition()
+                DispatchQueue.main.async { [weak self] in self?.reposition() }
+            } else {
+                geometry.unregisterStickyX(self)
+            }
+        }
+
+        override func layout() {
+            super.layout()
+            reposition()
+        }
+
+        private func register() {
+            geometry.registerStickyX(self) { [weak self] in self?.reposition() }
+        }
+
+        private func reposition() {
+            let width = bounds.width
+            let height = bounds.height
+            guard width > 0, height > 0 else { return }
+            let labelWidth = min(width, maxWidth)
+            let baseFrame = NSRect(x: 0, y: 0, width: labelWidth, height: height)
+            if hostingView.frame != baseFrame {
+                hostingView.frame = baseFrame
+            }
+            let scrollX = max(0, geometry.scrollView(.columns)?.contentView.bounds.origin.x ?? 0)
+            let aside = min(scrollX, max(0, width - labelWidth))
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            hostingView.layer?.transform = CATransform3DMakeTranslation(aside, 0, 0)
+            CATransaction.commit()
+        }
+    }
+}
+
 /// The project's bar. Anywhere on it folds the project.
-/// Horizontal sticking uses `.visualEffect` so scrolling left/right never
-/// invalidates SwiftUI layout or re-evaluates `body`.
+/// Vertical and horizontal sticking are handled in AppKit (`StickyProjectBarHost`
+/// and `StickyProjectLabelHost`) so scrolling never triggers SwiftUI layout or
+/// `DisplayList` rebuilds.
 private struct ProjectBar: View, Equatable {
     let board: BoardModel
     let project: ProjectKey?
     let summary: BoardSnapshot.ProjectSummary
     let viewportWidth: CGFloat
     let folded: Bool
-    /// Held at the top of the page while its cards scroll under it.
-    let held: Bool
+    let overlayActive: Bool
     let order: [String]
     let frames: [String: CGRect]
     @State private var hovering = false
-    @Environment(\.overlayActive) private var overlayActive
 
     /// The page asks at every step of a scroll or a slide.
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.project == b.project && a.summary == b.summary && a.viewportWidth == b.viewportWidth
-            && a.folded == b.folded && a.held == b.held && a.order == b.order && a.frames == b.frames
+            && a.folded == b.folded && a.overlayActive == b.overlayActive && a.order == b.order && a.frames == b.frames
     }
 
     /// The bar's colour, opaque.
@@ -1059,11 +1280,12 @@ private struct ProjectBar: View, Equatable {
         }
     }
 
-    var body: some View {
+    private var labelContent: some View {
         HStack(spacing: 8) {
             Image(systemName: "chevron.right")
                 .font(.system(size: 9, weight: .semibold))
                 .rotationEffect(.degrees(folded ? 0 : 90))
+                .animation(.easeOut(duration: 0.2), value: folded)
                 .foregroundStyle(.secondary)
                 .frame(width: 12)
             Image(systemName: "folder").font(.system(size: 13)).foregroundStyle(.secondary)
@@ -1088,13 +1310,14 @@ private struct ProjectBar: View, Equatable {
         .background(fill.padding(.vertical, -4).padding(.horizontal, -4))
         .padding(.leading, 12)
         .padding(.trailing, 8)
-        .frame(maxWidth: max(200, viewportWidth - 2 * BoardLayout.inset), alignment: .leading)
-        .visualEffect { content, proxy in
-            let aside = max(0, BoardLayout.inset - proxy.frame(in: .named(ProjectPanel.page)).minX)
-            return content.offset(x: aside)
-        }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .clipped()
+    }
+
+    var body: some View {
+        StickyProjectLabelHost(geometry: board.geometry,
+                               maxWidth: max(200, viewportWidth - 2 * BoardLayout.inset),
+                               content: labelContent.accessibilityHidden(true))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .overlay {
             BoardMouse(geometry: board.geometry, onRelease: toggle, onDoubleClick: { toggle() }, onHover: { hovering = $0 })
                 .contextMenu { if let project { menu(project) } }
@@ -1104,9 +1327,6 @@ private struct ProjectBar: View, Equatable {
         .background {
             // Folded, it is the whole block: round at the bottom too.
             let bottom = folded ? Radius.card : 0
-            // Cards under it: the page's colour, so that none shows in the
-            // top corners.
-            if held { Palette.panelBackground.padding(.bottom, Radius.card) }
             fill.clipShape(UnevenRoundedRectangle(topLeadingRadius: Radius.card, bottomLeadingRadius: bottom, bottomTrailingRadius: bottom,
                                                   topTrailingRadius: Radius.card, style: .continuous))
             // The columns' lines go on through it.
@@ -1152,7 +1372,7 @@ private struct ProjectCell: View {
     }
 
     private var add: some View {
-        NewSessionButton { board.compose(in: column.id, project: project) }
+        NewSessionButton(geometry: board.geometry) { board.compose(in: column.id, project: project) }
             .accessibilityLabel("New Session in \(column.name)")
     }
 }
@@ -1160,6 +1380,7 @@ private struct ProjectCell: View {
 /// As wide as a card, right after the last one: where the next will be. The
 /// same words always, faint until the pointer is on the button itself.
 private struct NewSessionButton: View {
+    let geometry: BoardGeometry
     let action: () -> Void
     @State private var hovering = false
     @Environment(\.overlayActive) private var overlayActive
@@ -1178,7 +1399,7 @@ private struct NewSessionButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hovering = $0 }
+        .background(BoardHoverArea(geometry: geometry) { hovering = $0 })
     }
 }
 
