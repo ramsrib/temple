@@ -21,7 +21,7 @@ struct NewSessionPickerView: View {
     /// Held as `@State` (not `@StateObject`) so flipping `hoverGate.enabled`
     /// only redraws child rows and never re-sorts picker projects.
     @State private var hoverGate = PointerHoverGate()
-    @FocusState private var fieldFocused: Bool
+    @State private var fieldFocusToken = 0
 
     private var projects: [SessionRowProject] {
         let agent = model.newSessionPickerAgent
@@ -74,7 +74,7 @@ struct NewSessionPickerView: View {
                 // (UX audit, 2026-12). A click, or ⇥, changes it.
                 Button {
                     model.cycleNewSessionPickerAgent()
-                    fieldFocused = true
+                    fieldFocusToken += 1
                 } label: {
                     AgentBadge(agent: model.newSessionPickerAgent, size: 20)
                         .frame(width: 22, height: 22)
@@ -84,25 +84,24 @@ struct NewSessionPickerView: View {
                 .help("Change agent (⇥)")
                 .accessibilityLabel("Agent: \(model.newSessionPickerAgent.displayName)")
                 .accessibilityHint("Changes the agent for the new session")
-                TextField("New \(model.newSessionPickerAgent.displayName) session in project…",
-                          text: $query)
-                    .plainCommandField()
-                    .font(.system(size: 20))
-                    .focused($fieldFocused)
-                    .onChange(of: fieldFocused) { _, isFocused in
-                        if isFocused { OverlayFocus.suppressActiveFieldEditor(in: NSApp.keyWindow) }
-                    }
-                    .onSubmit { open(target: selection, in: targets) }
-                    .onChange(of: query) {
-                        hoverGate.suppress()
-                        let nextProjects = self.projects
-                        let nextHosts = model.remoteLaunchHosts.filter { model.canStartSession(on: $0) }
-                        selection = Self.targets(projects: nextProjects, hosts: nextHosts).first
-                    }
+                NoAutoFillSearchInput(
+                    placeholder: "New \(model.newSessionPickerAgent.displayName) session in project…",
+                    text: $query,
+                    fontSize: 20,
+                    accessibilityLabel: "New session project",
+                    focusToken: fieldFocusToken,
+                    onSubmit: { open(target: selection, in: targets) }
+                )
+                .onChange(of: query) {
+                    hoverGate.suppress()
+                    let nextProjects = self.projects
+                    let nextHosts = model.remoteLaunchHosts.filter { model.canStartSession(on: $0) }
+                    selection = Self.targets(projects: nextProjects, hosts: nextHosts).first
+                }
                 if !query.isEmpty {
                     Button {
                         query = ""
-                        fieldFocused = true
+                        fieldFocusToken += 1
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 15))

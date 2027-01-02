@@ -35,7 +35,7 @@ struct TerminalFindOverlay: View {
 
 private struct TerminalFindBar: View {
     @ObservedObject var find: TerminalFindModel
-    @FocusState private var fieldFocused: Bool
+    @State private var focusToken = 0
 
     var body: some View {
         // Ghostty's proportions: a 180pt field with the count riding inside its
@@ -46,28 +46,28 @@ private struct TerminalFindBar: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
-                TextField("Find", text: $find.needle)
-                    .plainCommandField()
-                    .font(.system(size: 12))
-                    .frame(width: 160)
-                    .focused($fieldFocused)
-                    .onChange(of: fieldFocused) { _, isFocused in
-                        if isFocused { OverlayFocus.suppressActiveFieldEditor(in: NSApp.keyWindow) }
-                    }
+                NoAutoFillSearchInput(
+                    placeholder: "Find",
+                    text: $find.needle,
+                    fontSize: 12,
+                    accessibilityLabel: "Find in terminal",
+                    focusToken: focusToken,
+                    onSubmit: {
+                        // The field reports only the submit; the modifier is on the event.
+                        if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
+                            find.previous()
+                        } else {
+                            find.next()
+                        }
+                    },
+                    onExitCommand: { find.close() }
+                )
+                .frame(width: 160)
             }
                 .padding(.leading, 8)
                 .padding(.trailing, 54)   // room for the count
                 .padding(.vertical, 5)
                 .background(Palette.controlFill, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
-                .onSubmit {
-                    // The field reports only the submit; the modifier is on the event.
-                    if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
-                        find.previous()
-                    } else {
-                        find.next()
-                    }
-                }
-                .onExitCommand { find.close() }
                 // An overlay, so the bar's size never depends on the count.
                 .overlay(alignment: .trailing) {
                     if let count {
@@ -119,6 +119,6 @@ private struct TerminalFindBar: View {
         guard find.consumeFocusRequest() else { return }
         // The terminal holds the responder; SwiftUI focus won't take it away
         // on its own (see FieldFocus).
-        FieldFocus.claim { fieldFocused = true }
+        FieldFocus.claim { focusToken += 1 }
     }
 }

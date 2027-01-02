@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import TempleTerminalAPI
 
 /// The one owner of the keyboard while a floating panel is up (⌘K, the ⌘N
@@ -283,4 +284,313 @@ class OverlayInertResponder: NSView {
     override func keyUp(with event: NSEvent) {}
     override func doCommand(by selector: Selector) {}
     override func insertText(_ insertString: Any) {}
+}
+
+/// Borderless AppKit `NSTextField` that disables macOS AutoFill, QuickType
+/// completions, and Writing Tools *before* `super.becomeFirstResponder()`
+/// runs — preventing the out-of-process `AutoFillViewService` dropdown flash
+/// that SwiftUI `TextField` triggers on macOS 15/26/27.
+///
+/// Enforced for search/find/filter fields by
+/// `DesignRulesTests.testSearchAndFindFieldsUseNoAutoFillTextField`.
+final class NoAutoFillTextField: NSTextField {
+    var onFocusChange: ((Bool) -> Void)?
+    var pendingFocus = false
+    /// When true, refuses automatic initial-first-responder selection (e.g.
+    /// inside a popover with its own keyboard navigation) and accepts focus
+    /// only on mouse click or an explicit focus token request.
+    var focusOnClickOnly = false
+    private var allowingExplicitFocus = false
+
+    override var acceptsFirstResponder: Bool {
+        guard focusOnClickOnly else { return super.acceptsFirstResponder }
+        return allowingExplicitFocus || NSApp.currentEvent?.type == .leftMouseDown
+    }
+
+    func focusExplicitly(in window: NSWindow) {
+        allowingExplicitFocus = true
+        defer { allowingExplicitFocus = false }
+        window.makeFirstResponder(self)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if pendingFocus, let window, window.firstResponder !== currentEditor() {
+            pendingFocus = false
+            focusExplicitly(in: window)
+        }
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        isAutomaticTextCompletionEnabled = false
+        contentType = nil
+        if let editor = window?.fieldEditor(true, for: self) as? NSTextView {
+            OverlayFocus.suppressFieldEditorPopups(editor)
+        }
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            // Another field (e.g. Board composer `followsControl`) may have
+            // hidden the shared window field editor's caret before unmounting.
+            (currentEditor() as? NSTextView)?.insertionPointColor = .textColor
+            OverlayFocus.suppressFieldEditorPopups(for: self)
+            onFocusChange?(true)
+        }
+        return accepted
+    }
+
+    override func textDidEndEditing(_ notification: Notification) {
+        super.textDidEndEditing(notification)
+        onFocusChange?(false)
+    }
+}
+
+/// Reusable `NSViewRepresentable` over `NoAutoFillTextField` for search, find,
+/// and filter inputs. Keeps `placeholderString == nil` so `AutoFillViewService`
+/// has no placeholder text to match heuristics against.
+struct NoAutoFillField: NSViewRepresentable {
+    @Binding var text: String
+    var fontSize: CGFloat = 13
+    var accessibilityLabel: String? = nil
+    var focusToken: Int = 0
+    var focusOnClickOnly: Bool = false
+    var onFocusChange: ((Bool, NSControl?) -> Void)? = nil
+    var onSubmit: (() -> Void)? = nil
+    var onExitCommand: (() -> Void)? = nil
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NoAutoFillTextField {
+        let field = NoAutoFillTextField()
+        field.focusOnClickOnly = focusOnClickOnly
+        field.isBordered = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = .systemFont(ofSize: fontSize)
+        field.textColor = .labelColor
+        field.lineBreakMode = .byClipping
+        field.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        field.cell?.wraps = false
+        field.placeholderString = nil
+        field.contentType = nil
+        field.isAutomaticTextCompletionEnabled = false
+        field.allowsEditingTextAttributes = false
+        field.delegate = context.coordinator
+        field.stringValue = text
+        if let accessibilityLabel { field.setAccessibilityLabel(accessibilityLabel) }
+        field.onFocusChange = { [weak field, weak coordinator = context.coordinator] focused in
+            DispatchQueue.main.async {
+                coordinator?.parent.onFocusChange?(focused, focused ? field : nil)
+            }
+        }
+        return field
+    }
+
+    func updateNSView(_ field: NoAutoFillTextField, context: Context) {
+        context.coordinator.parent = self
+        field.isAutomaticTextCompletionEnabled = false
+        field.contentType = nil
+        if field.stringValue != text { field.stringValue = text }
+        if let accessibilityLabel { field.setAccessibilityLabel(accessibilityLabel) }
+        if context.coordinator.lastFocusToken != focusToken {
+            context.coordinator.lastFocusToken = focusToken
+            if let window = field.window {
+                if window.firstResponder !== field.currentEditor() {
+                    field.focusExplicitly(in: window)
+                }
+            } else {
+                field.pendingFocus = true
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: NoAutoFillField
+        var lastFocusToken: Int
+
+        init(_ parent: NoAutoFillField) {
+            self.parent = parent
+            self.lastFocusToken = parent.focusToken
+        }
+
+        func controlTextDidBeginEditing(_ obj: Notification) {
+            if let field = obj.object as? NSTextField {
+                OverlayFocus.suppressFieldEditorPopups(for: field)
+                parent.onFocusChange?(true, field)
+            }
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            let value = field.stringValue
+            if parent.text != value { parent.text = value }
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            parent.onFocusChange?(false, nil)
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)), let onExit = parent.onExitCommand {
+                onExit()
+                return true
+            }
+            if commandSelector == #selector(NSResponder.insertNewline(_:)), let onSubmit = parent.onSubmit {
+                onSubmit()
+                return true
+            }
+            return false
+        }
+    }
+}
+
+/// Single-line search/find/filter input backed by `NoAutoFillTextField`, with
+/// placeholder text drawn in SwiftUI underneath so macOS AutoFill never flashes
+/// a suggestion dropdown on focus.
+struct NoAutoFillSearchInput: View {
+    let placeholder: String
+    @Binding var text: String
+    var fontSize: CGFloat = 13
+    var accessibilityLabel: String? = nil
+    var focusToken: Int = 0
+    var onFocusChange: ((Bool, NSControl?) -> Void)? = nil
+    var onSubmit: (() -> Void)? = nil
+    var onExitCommand: (() -> Void)? = nil
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            if text.isEmpty {
+                Text(placeholder)
+                    .font(.system(size: fontSize))
+                    .foregroundStyle(Palette.quietText)
+                    .lineLimit(1)
+                    .padding(.leading, 2)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            NoAutoFillField(
+                text: $text,
+                fontSize: fontSize,
+                accessibilityLabel: accessibilityLabel ?? placeholder,
+                focusToken: focusToken,
+                onFocusChange: onFocusChange,
+                onSubmit: onSubmit,
+                onExitCommand: onExitCommand
+            )
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: ceil(fontSize + 6))
+    }
+}
+
+/// Multi-line wrapping `NSTextField` backed by `NoAutoFillTextField`, sized
+/// between `minLines` and `maxLines` lines so prompt composers stay 3 lines
+/// tall until a fourth line is typed and never flash macOS AutoFill popups.
+struct NoAutoFillMultilineField: NSViewRepresentable {
+    @Binding var text: String
+    var fontSize: CGFloat = 14
+    var minLines: Int = 3
+    var maxLines: Int = 8
+    var accessibilityLabel: String? = nil
+    var focusToken: Int = 0
+    var onFocusChange: ((Bool, NSControl?) -> Void)? = nil
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NoAutoFillTextField {
+        let field = NoAutoFillTextField()
+        field.isBordered = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = .systemFont(ofSize: fontSize)
+        field.textColor = .labelColor
+        field.lineBreakMode = .byWordWrapping
+        field.usesSingleLineMode = false
+        field.cell?.wraps = true
+        field.cell?.isScrollable = false
+        field.placeholderString = nil
+        field.contentType = nil
+        field.isAutomaticTextCompletionEnabled = false
+        field.allowsEditingTextAttributes = false
+        field.delegate = context.coordinator
+        field.stringValue = text
+        if let accessibilityLabel { field.setAccessibilityLabel(accessibilityLabel) }
+        field.onFocusChange = { [weak field, weak coordinator = context.coordinator] focused in
+            DispatchQueue.main.async {
+                coordinator?.parent.onFocusChange?(focused, focused ? field : nil)
+            }
+        }
+        return field
+    }
+
+    func updateNSView(_ field: NoAutoFillTextField, context: Context) {
+        context.coordinator.parent = self
+        field.isAutomaticTextCompletionEnabled = false
+        field.contentType = nil
+        if field.stringValue != text {
+            field.stringValue = text
+            field.invalidateIntrinsicContentSize()
+        }
+        if let accessibilityLabel { field.setAccessibilityLabel(accessibilityLabel) }
+        if context.coordinator.lastFocusToken != focusToken {
+            context.coordinator.lastFocusToken = focusToken
+            if let window = field.window {
+                if window.firstResponder !== field.currentEditor() {
+                    field.focusExplicitly(in: window)
+                }
+            } else {
+                field.pendingFocus = true
+            }
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NoAutoFillTextField, context: Context) -> CGSize? {
+        let width = proposal.width ?? 260
+        let font = nsView.font ?? NSFont.systemFont(ofSize: fontSize)
+        let lineHeight = ceil(font.ascender - font.descender + font.leading)
+        let minHeight = CGFloat(minLines) * lineHeight
+        let maxHeight = CGFloat(maxLines) * lineHeight
+        let measured = nsView.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: max(1, width), height: .greatestFiniteMagnitude)).height ?? minHeight
+        return CGSize(width: width, height: min(maxHeight, max(minHeight, ceil(measured))))
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: NoAutoFillMultilineField
+        var lastFocusToken: Int
+
+        init(_ parent: NoAutoFillMultilineField) {
+            self.parent = parent
+            self.lastFocusToken = parent.focusToken
+        }
+
+        func controlTextDidBeginEditing(_ obj: Notification) {
+            if let field = obj.object as? NSTextField {
+                OverlayFocus.suppressFieldEditorPopups(for: field)
+                parent.onFocusChange?(true, field)
+            }
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            let value = field.stringValue
+            if parent.text != value {
+                parent.text = value
+                field.invalidateIntrinsicContentSize()
+            }
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            parent.onFocusChange?(false, nil)
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                textView.insertNewlineIgnoringFieldEditor(nil)
+                return true
+            }
+            return false
+        }
+    }
 }

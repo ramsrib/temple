@@ -53,8 +53,9 @@ What the owner has asked for, across the app.
 - A line between columns goes the whole way down, through a project's bar too.
 - A box for a message has room for three lines before a word is typed, and keeps its size
   until a fourth: nobody writes a prompt in one line.
-- An action is where its result will appear (New Session after the last card), never
-  inside a menu named for something else.
+- An action is attached cleanly to what it acts on (**+** beside the project name in
+  grouped view, or in the column heading in Combined view), never jumping with card drags
+  or buried inside a menu named for something else.
 - A control the owner has to find by accident is missing: keep it faintly in sight, not
   only under the pointer.
 - A card holds content, so it has room: 14 pt text, up to four lines (a draft six), 13 to

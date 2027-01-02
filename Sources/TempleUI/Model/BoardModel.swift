@@ -154,6 +154,9 @@ public final class BoardModel: ObservableObject {
     var searchFocused = false {
         didSet { if searchFocused { keepUnfinished() } }
     }
+    /// True while the Schedule popover's custom time field has focus, so
+    /// calendar arrow keys edit the typed time instead of moving days.
+    var editingScheduleTime = false
     /// Grouped cells expanded past `BoardLayout.groupedCellCap`.
     struct CellKey: Hashable { var project: ProjectKey?; var column: String }
     @Published var expandedCells: Set<CellKey> = []
@@ -1669,12 +1672,79 @@ public final class BoardModel: ObservableObject {
         show(.planned(cards[0].id))
     }
 
+    /// Parses a user-typed clock time (e.g. "2:28 AM", "14:28", "2:28", "2pm")
+    /// onto `day`'s calendar date. Returns nil when unparseable or at/before `now`.
+    static func parseScheduleTime(_ raw: String, on day: Date, now: Date, calendar: Calendar = .current) -> Date? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return nil }
+        var body = trimmed
+        var meridiem: String?
+        if body.hasSuffix("am") || body.hasSuffix("pm") {
+            meridiem = String(body.suffix(2))
+            body = String(body.dropLast(2)).trimmingCharacters(in: .whitespaces)
+        } else if body.hasSuffix("a") || body.hasSuffix("p") {
+            meridiem = body.hasSuffix("a") ? "am" : "pm"
+            body = String(body.dropLast()).trimmingCharacters(in: .whitespaces)
+        }
+        let hour: Int
+        let minute: Int
+        var hasLeadingZero = false
+        let normalized = body.replacingOccurrences(of: ".", with: ":")
+        if normalized.contains(":") {
+            let parts = normalized.split(separator: ":", omittingEmptySubsequences: false)
+            guard parts.count == 2, let h = Int(parts[0]), let m = Int(parts[1]) else { return nil }
+            hasLeadingZero = parts[0].count == 2 && parts[0].hasPrefix("0")
+            hour = h; minute = m
+        } else if normalized.allSatisfy(\.isNumber) {
+            if normalized.count <= 2, let h = Int(normalized) {
+                hasLeadingZero = normalized.count == 2 && normalized.hasPrefix("0")
+                hour = h; minute = 0
+            } else if normalized.count == 3 || normalized.count == 4,
+                      let h = Int(normalized.dropLast(2)), let m = Int(normalized.suffix(2)) {
+                hasLeadingZero = normalized.count == 4 && normalized.hasPrefix("0")
+                hour = h; minute = m
+            } else {
+                return nil
+            }
+        } else {
+            return nil
+        }
+        guard (0...59).contains(minute) else { return nil }
+        let hour24: Int
+        if let meridiem {
+            guard (1...12).contains(hour) else { return nil }
+            hour24 = meridiem == "am" ? (hour == 12 ? 0 : hour) : (hour == 12 ? 12 : hour + 12)
+        } else {
+            guard (0...23).contains(hour) else { return nil }
+            if hour == 0 || hour > 12 || hasLeadingZero {
+                hour24 = hour
+            } else {
+                // Ambiguous 1-12 without AM/PM: preserve the current day's AM/PM first,
+                // or choose the next upcoming half of the day if the current one is past.
+                let basePM = calendar.component(.hour, from: day) >= 12
+                let sameHalf = basePM ? (hour == 12 ? 12 : hour + 12) : (hour == 12 ? 0 : hour)
+                let otherHalf = basePM ? (hour == 12 ? 0 : hour) : (hour == 12 ? 12 : hour + 12)
+                if let candidate = calendar.date(bySettingHour: sameHalf, minute: minute, second: 0, of: day), candidate > now {
+                    return candidate
+                }
+                hour24 = otherHalf
+            }
+        }
+        guard let candidate = calendar.date(bySettingHour: hour24, minute: minute, second: 0, of: day),
+              candidate > now else { return nil }
+        return candidate
+    }
+
+    /// "Today", "Tomorrow", or "Mon, Jan 5".
+    static func dayLabel(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
+        if calendar.isDate(date, inSameDayAs: now) { return "Today" }
+        if let next = calendar.date(byAdding: .day, value: 1, to: now), calendar.isDate(date, inSameDayAs: next) { return "Tomorrow" }
+        return date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
+    }
+
     /// "Today, 3:00 PM", "Tomorrow, 9:00 AM", "Mon, Jan 5, 9:00 AM".
     static func when(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
-        let time = date.formatted(date: .omitted, time: .shortened)
-        if calendar.isDate(date, inSameDayAs: now) { return "Today, \(time)" }
-        if let next = calendar.date(byAdding: .day, value: 1, to: now), calendar.isDate(date, inSameDayAs: next) { return "Tomorrow, \(time)" }
-        return "\(date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())), \(time)"
+        "\(dayLabel(date, now: now, calendar: calendar)), \(date.formatted(date: .omitted, time: .shortened))"
     }
 
     /// `when` for a narrow place: Today and Tomorrow as they are, and a day

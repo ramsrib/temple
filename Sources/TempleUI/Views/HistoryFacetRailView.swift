@@ -32,7 +32,6 @@ struct HistoryFacetRailView: View, Equatable {
 
     @State private var showAllProjects = false
     @State private var projectFilterText = ""
-    @FocusState private var projectFilterFocused: Bool
 
     private var facets: HistoryFacetCounts { inputs.facets }
 
@@ -130,13 +129,12 @@ struct HistoryFacetRailView: View, Equatable {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 10))
                         .foregroundStyle(Palette.quietText)
-                    TextField("Filter projects…", text: $projectFilterText)
-                        .plainCommandField()
-                        .font(.system(size: 11.5))
-                        .focused($projectFilterFocused)
-                        .onChange(of: projectFilterFocused) { _, focused in
-                            if focused { OverlayFocus.suppressActiveFieldEditor(in: NSApp.keyWindow) }
-                        }
+                    NoAutoFillSearchInput(
+                        placeholder: "Filter projects…",
+                        text: $projectFilterText,
+                        fontSize: 11.5,
+                        accessibilityLabel: "Filter projects"
+                    )
                     if !projectFilterText.isEmpty {
                         Button { projectFilterText = "" } label: {
                             Image(systemName: "xmark.circle.fill")

@@ -191,7 +191,9 @@ struct SidebarView: View {
     // MARK: Header
 
     @State private var searchOpen = false
-    @FocusState private var searchFocused: Bool
+    @State private var searchFocused = false
+    @State private var searchFocusToken = 0
+    @State private var searchControl: NSControl?
 
     /// The search field, shown under the title-bar band while search is open.
     /// It folds away when the field is empty and loses focus — nothing typed
@@ -234,16 +236,20 @@ struct SidebarView: View {
         if revealing {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 guard searchOpen else { return }
-                FieldFocus.claim { searchFocused = true }
+                FieldFocus.claim { searchFocusToken += 1 }
             }
         } else {
-            FieldFocus.claim { searchFocused = true }
+            FieldFocus.claim { searchFocusToken += 1 }
         }
     }
 
     private func closeSearch() {
         model.searchText = ""
         searchFocused = false
+        if let control = searchControl, let window = control.window,
+           window.firstResponder === control.currentEditor() {
+            window.makeFirstResponder(nil)
+        }
         withAnimation(.easeInOut(duration: 0.15)) { searchOpen = false }
     }
 
@@ -252,14 +258,18 @@ struct SidebarView: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.secondary)
-            TextField("Search", text: $model.searchText)
-                .plainCommandField()
-                .font(.system(size: 13))
-                .focused($searchFocused)
-                .onChange(of: searchFocused) { _, isFocused in
-                    if isFocused { OverlayFocus.suppressActiveFieldEditor(in: NSApp.keyWindow) }
-                }
-                .onExitCommand { closeSearch() }
+            NoAutoFillSearchInput(
+                placeholder: "Search",
+                text: $model.searchText,
+                fontSize: 13,
+                accessibilityLabel: "Search sessions",
+                focusToken: searchFocusToken,
+                onFocusChange: { isFocused, control in
+                    searchFocused = isFocused
+                    if let control { searchControl = control }
+                },
+                onExitCommand: { closeSearch() }
+            )
             Button(action: closeSearch) {
                 Image(systemName: "xmark.circle.fill")
                     .font(.system(size: 12))

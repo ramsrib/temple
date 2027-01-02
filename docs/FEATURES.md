@@ -1109,9 +1109,9 @@ Home is unchanged.
 - **Done.** Moving a card to Done (`⌘⌫`) closes its tab; it asks first if the agent
   is working. It archives nothing. Opening it again takes it out. Done shows the
   last week: what you moved there, closed or archived.
-- **Starting agents from here.** **+** after a column's last card opens a text box
-  in its place, and the card stays there: what the agent should do, over one row of
-  icons. The agents are at the left, one click to choose. The button at the right
+- **Starting agents from here.** **+** beside a project's name (or in a column's heading
+  in Combined view, or right-clicking any column) opens a text box for what the agent
+  should do, over one row of icons. The agents are at the left, one click to choose. The button at the right
   says what will become of the message, **Draft**, **Send** or **Schedule**; its
   arrow chooses, before or after you write, and nothing happens until you press the
   button or `⌘↩`. Return is a new line. `⇥` goes from the text to the agents, the time
@@ -1133,8 +1133,8 @@ Home is unchanged.
   login that ran out, say), it is a draft again. Temple looks in the session's
   transcript for it; if it can't tell, it says the message may not have been sent.
 - **Scheduled messages.** The clock beside the button is dim until Schedule is chosen; it
-  then opens a month and the day's hours, and has the day and time beside it, with In 1
-  hour, This evening and Tomorrow morning above. The card shows a clock and when.
+  then opens a month and 5-minute time slots alongside an editable exact-minute time field
+  (e.g. `2:28 AM` or `14:28`), with In 1 hour, This evening and Tomorrow morning above. The card shows a clock and when.
   Temple must be running to send it, on any page. If its time went by more than ten
   minutes ago (Temple closed, the Mac asleep, its host away) it is not sent: it is a
   draft again, and a bar over the page says **Scheduled message not sent** until you

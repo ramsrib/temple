@@ -972,6 +972,7 @@ struct KeyCatcher: NSViewRepresentable {
             // unless a text field has the keyboard (BoardKeys).
             if model.boardActive, !model.panelPresented {
                 if model.board.composer?.picksTime == true,
+                   !model.board.editingScheduleTime,
                    let command = BoardKeys.calendar(keyCode: event.keyCode, modifiers: event.modifierFlags) {
                     BoardKeys.perform(command, on: model.board, undoManager: nil)
                     return true

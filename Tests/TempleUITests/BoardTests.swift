@@ -1794,11 +1794,13 @@ final class BoardModelTests: XCTestCase {
         await settle("panels mounted") {
             board.geometry.frame(.project(one)) != nil
                 && board.geometry.frame(.project(two)) != nil
+                && board.geometry.frame(.card(card("a1"))) != nil
                 && board.geometry.frame(.card(card("a2"))) != nil
         }
         let beforeOne = try XCTUnwrap(board.geometry.frame(.project(one)))
         let beforeTwo = try XCTUnwrap(board.geometry.frame(.project(two)))
-        let start = try XCTUnwrap(board.geometry.frame(.card(card("a2"))))
+        let beforeA2 = try XCTUnwrap(board.geometry.frame(.card(card("a2"))))
+        let start = try XCTUnwrap(board.geometry.frame(.card(card("a1"))))
         let blocked = try XCTUnwrap(board.geometry.frame(.column(BoardState.blocked)))
 
         func send(_ type: NSEvent.EventType, _ point: CGPoint) {
@@ -1807,7 +1809,8 @@ final class BoardModelTests: XCTestCase {
                                                context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
         }
 
-        // Pick up the last card of the tallest column and drag it over an empty column.
+        // Pick up middle card a1 of the tallest column and drag it over Blocked:
+        // source column holds a1's slot so a2 and projects below do not move before drop.
         send(.leftMouseDown, CGPoint(x: start.midX, y: start.midY))
         send(.leftMouseDragged, CGPoint(x: start.midX + 20, y: start.midY))
         followDrag(send, CGPoint(x: blocked.midX, y: start.midY), end: false)
@@ -1816,12 +1819,14 @@ final class BoardModelTests: XCTestCase {
 
         let duringOne = try XCTUnwrap(board.geometry.frame(.project(one)))
         let duringTwo = try XCTUnwrap(board.geometry.frame(.project(two)))
+        let duringA2 = try XCTUnwrap(board.geometry.frame(.card(card("a2"))))
+        XCTAssertEqual(duringA2.minY, beforeA2.minY, accuracy: 1, "cards below in the source column must not shift before drop")
         XCTAssertGreaterThanOrEqual(duringOne.height, beforeOne.height - 1, "source project panel must not shrink mid-drag")
         XCTAssertEqual(duringTwo.minY, beforeTwo.minY, accuracy: 1, "projects below must not jump up before drop")
 
         // Release and verify it settles to the shorter height after drop commits.
         send(.leftMouseUp, CGPoint(x: blocked.midX, y: start.midY))
-        await settle("dropped and settled") { !board.drag.active && cards(BoardState.blocked) == [card("a2")] }
+        await settle("dropped and settled") { !board.drag.active && cards(BoardState.blocked) == [card("a1")] }
         await settle("panel shrinks after drop") {
             (board.geometry.frame(.project(one))?.height ?? beforeOne.height) < beforeOne.height - 20
         }
@@ -1862,9 +1867,9 @@ final class BoardModelTests: XCTestCase {
     /// filters cards across collapsed projects without mutating fold state,
     /// and clears cleanly on close.
     func testBoardSearchFiltersCardsAndClosesCleanly() async throws {
-        await open([("auth", 1), ("billing", 1)], project: { $0 == "auth" ? "/p/acme-api" : "/p/storefront" })
+        await open([("auth", 0.1), ("billing", 0.2)], project: { $0 == "auth" ? "/p/acme-api" : "/p/storefront" })
         // Open a composer with draft text first, then trigger ⌘F through KeyCatcher.
-        board.compose(in: BoardState.inProgress)
+        board.compose(in: BoardState.inProgress, project: Fixture.key("/p/acme-api"))
         board.composer?.text = "unfinished note"
 
         let catcher = KeyCatcher.Coordinator()
@@ -2027,5 +2032,58 @@ final class BoardModelTests: XCTestCase {
         XCTAssertFalse(board.expandedCells.contains(key))
         board.ensureCellExpanded(for: lastID)
         XCTAssertTrue(board.expandedCells.contains(key), "revealing a card auto-expands its capped cell")
+    }
+
+    /// Exact-minute schedule time parsing accepts flexible clock formats and
+    /// refuses any time at or before `now`.
+    func testParseScheduleTimeAcceptsExactMinutesAndRejectsPast() {
+        let calendar = Calendar.current
+        let now = calendar.date(from: DateComponents(year: 2027, month: 1, day: 2, hour: 14, minute: 20))!
+        let today = now
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: today)!
+
+        func at(_ day: Date, _ h: Int, _ m: Int) -> Date {
+            calendar.date(bySettingHour: h, minute: m, second: 0, of: day)!
+        }
+
+        XCTAssertEqual(BoardModel.parseScheduleTime("2:28 PM", on: today, now: now, calendar: calendar), at(today, 14, 28))
+        XCTAssertEqual(BoardModel.parseScheduleTime("2.28 pm", on: today, now: now, calendar: calendar), at(today, 14, 28))
+        XCTAssertEqual(BoardModel.parseScheduleTime("14:28", on: today, now: now, calendar: calendar), at(today, 14, 28))
+        XCTAssertEqual(BoardModel.parseScheduleTime("2:28", on: today, now: now, calendar: calendar), at(today, 14, 28))
+        XCTAssertEqual(BoardModel.parseScheduleTime("2:28 AM", on: tomorrow, now: now, calendar: calendar), at(tomorrow, 2, 28))
+        XCTAssertEqual(BoardModel.parseScheduleTime("09:05", on: tomorrow, now: now, calendar: calendar), at(tomorrow, 9, 5))
+        XCTAssertNil(BoardModel.parseScheduleTime("09:05", on: today, now: now, calendar: calendar), "09:05 is 24h morning (past at 14:20)")
+        XCTAssertNil(BoardModel.parseScheduleTime("12:15 AM", on: today, now: now, calendar: calendar), "past time today must be rejected")
+        XCTAssertNil(BoardModel.parseScheduleTime("2:20 PM", on: today, now: now, calendar: calendar), "equal to now must be rejected")
+        XCTAssertNil(BoardModel.parseScheduleTime("25:99", on: today, now: now, calendar: calendar))
+    }
+
+    /// Calendar arrows and Tab route through KeyCatcher when SchedulePanel opens,
+    /// and yield to the custom time field only while `editingScheduleTime` is true.
+    func testScheduleCalendarKeyCatcherRoutesWhenNotEditingTime() async throws {
+        await open([("a", 0.1)])
+        board.compose(in: BoardState.inProgress, project: Fixture.key("/p"))
+        board.chooseSchedule()
+        board.composer?.picksTime = true
+
+        let catcher = KeyCatcher.Coordinator()
+        let down = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+            context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 125))
+        let tab = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+            context: nil, characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48))
+
+        let start: Date = if case .schedule(let d)? = board.composer?.outcome { d } else { Date() }
+        XCTAssertTrue(catcher.handle(down, app), "↓ moves calendar by a week when time field is not focused")
+        let moved: Date = if case .schedule(let d)? = board.composer?.outcome { d } else { Date() }
+        XCTAssertEqual(moved, Calendar.current.date(byAdding: .day, value: 7, to: start))
+
+        XCTAssertTrue(catcher.handle(tab, app), "⇥ switches between days and hours")
+        XCTAssertEqual(board.composer?.picksHour, true)
+
+        board.editingScheduleTime = true
+        XCTAssertFalse(catcher.handle(down, app), "arrows pass through while editing the custom time field")
+        board.editingScheduleTime = false
     }
 }

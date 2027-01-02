@@ -63,6 +63,7 @@ final class BoardGeometry {
     }
     private var stickyY: [StickyEntry] = []
     private var stickyX: [StickyEntry] = []
+    private var scrollSettle: [StickyEntry] = []
 
     func registerStickyY(_ owner: AnyObject, update: @escaping () -> Void) {
         stickyY.removeAll { $0.owner == nil || $0.owner === owner }
@@ -82,6 +83,15 @@ final class BoardGeometry {
         stickyX.removeAll { $0.owner == nil || $0.owner === owner }
     }
 
+    func registerScrollSettle(_ owner: AnyObject, update: @escaping () -> Void) {
+        scrollSettle.removeAll { $0.owner == nil || $0.owner === owner }
+        scrollSettle.append(StickyEntry(owner, update))
+    }
+
+    func unregisterScrollSettle(_ owner: AnyObject) {
+        scrollSettle.removeAll { $0.owner == nil || $0.owner === owner }
+    }
+
     private func updateStickyY() {
         stickyY.removeAll { $0.owner == nil }
         for entry in stickyY { entry.update() }
@@ -90,6 +100,11 @@ final class BoardGeometry {
     private func updateStickyX() {
         stickyX.removeAll { $0.owner == nil }
         for entry in stickyX { entry.update() }
+    }
+
+    private func notifyScrollSettled() {
+        scrollSettle.removeAll { $0.owner == nil }
+        for entry in scrollSettle { entry.update() }
     }
 
     func registerHoverTracker(_ tracker: BoardHoverArea.TrackerView) {
@@ -166,6 +181,7 @@ final class BoardGeometry {
         pruneDetachedLiveScrolls()
         guard activeLiveScrolls.allObjects.isEmpty, wheelScrollSettle == nil else { return }
         isScrolling = false
+        notifyScrollSettled()
         for tracker in hoverTrackers.allObjects {
             tracker.syncHoverAfterScroll()
         }

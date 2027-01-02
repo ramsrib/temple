@@ -357,8 +357,10 @@ struct HistoryTabView: View {
                         .foregroundStyle(Palette.quietText)
                         .lineLimit(1)
                 }
-                HistorySearchField(
+                NoAutoFillField(
                     text: $history.draft,
+                    fontSize: 13,
+                    accessibilityLabel: "Search History",
                     focusToken: searchFocusToken,
                     onFocusChange: { focused, control in
                         searchFocused = focused
@@ -1318,118 +1320,6 @@ private struct HistoryListRow: View, Equatable {
         }
         if let project = session.project {
             Button("Show only \(project.displayName)") { history.showOnly(project: project) }
-        }
-    }
-}
-
-/// Native borderless `NSTextField` for History's search bar.
-///
-/// Prevents macOS 15/26/27's AutoFill/QuickType suggestion dropdown flash by:
-/// 1. Setting `isAutomaticTextCompletionEnabled = false` on the `NSTextField`
-///    itself (SwiftUI `TextField` leaves it `true`, so AppKit copies `true`
-///    into the shared field editor on every `becomeFirstResponder`).
-/// 2. Leaving `placeholderString = nil` (placeholder is drawn by SwiftUI
-///    underneath, giving `AutoFillViewService` no text to match heuristics on).
-/// 3. Pre-suppressing the window's field editor *before* `super.becomeFirstResponder()`
-///    so completions and Writing Tools are disabled before focus lands.
-private struct HistorySearchField: NSViewRepresentable {
-    @Binding var text: String
-    let focusToken: Int
-    let onFocusChange: (Bool, NSControl?) -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(self)
-    }
-
-    func makeNSView(context: Context) -> NoAutoFillTextField {
-        let field = NoAutoFillTextField()
-        field.isBordered = false
-        field.isBezeled = false
-        field.drawsBackground = false
-        field.focusRingType = .none
-        field.font = .systemFont(ofSize: 13)
-        field.textColor = .labelColor
-        field.lineBreakMode = .byClipping
-        field.usesSingleLineMode = true
-        field.cell?.isScrollable = true
-        field.cell?.wraps = false
-        field.placeholderString = nil
-        field.contentType = nil
-        field.isAutomaticTextCompletionEnabled = false
-        field.allowsEditingTextAttributes = false
-        field.delegate = context.coordinator
-        field.stringValue = text
-        field.onFocusChange = { [weak field, weak coordinator = context.coordinator] focused in
-            DispatchQueue.main.async {
-                coordinator?.parent.onFocusChange(focused, focused ? field : nil)
-            }
-        }
-        return field
-    }
-
-    func updateNSView(_ field: NoAutoFillTextField, context: Context) {
-        context.coordinator.parent = self
-        field.isAutomaticTextCompletionEnabled = false
-        if field.stringValue != text {
-            field.stringValue = text
-        }
-        if context.coordinator.lastFocusToken != focusToken {
-            context.coordinator.lastFocusToken = focusToken
-            if let window = field.window, window.firstResponder !== field.currentEditor() {
-                window.makeFirstResponder(field)
-            }
-        }
-    }
-
-    final class Coordinator: NSObject, NSTextFieldDelegate {
-        var parent: HistorySearchField
-        var lastFocusToken: Int = 0
-
-        init(_ parent: HistorySearchField) {
-            self.parent = parent
-            self.lastFocusToken = parent.focusToken
-        }
-
-        func controlTextDidBeginEditing(_ obj: Notification) {
-            if let field = obj.object as? NSTextField {
-                OverlayFocus.suppressFieldEditorPopups(for: field)
-                parent.onFocusChange(true, field)
-            }
-        }
-
-        func controlTextDidChange(_ obj: Notification) {
-            guard let field = obj.object as? NSTextField else { return }
-            let value = field.stringValue
-            if parent.text != value {
-                parent.text = value
-            }
-        }
-
-        func controlTextDidEndEditing(_ obj: Notification) {
-            parent.onFocusChange(false, nil)
-        }
-    }
-
-    final class NoAutoFillTextField: NSTextField {
-        var onFocusChange: ((Bool) -> Void)?
-
-        override func becomeFirstResponder() -> Bool {
-            isAutomaticTextCompletionEnabled = false
-            contentType = nil
-            if let editor = window?.fieldEditor(true, for: self) as? NSTextView {
-                OverlayFocus.suppressFieldEditorPopups(editor)
-            }
-            let accepted = super.becomeFirstResponder()
-            if accepted {
-                OverlayFocus.suppressFieldEditorPopups(for: self)
-                onFocusChange?(true)
-            }
-            return accepted
-        }
-
-        override func textDidEndEditing(_ notification: Notification) {
-            super.textDidEndEditing(notification)
-            onFocusChange?(false)
         }
     }
 }

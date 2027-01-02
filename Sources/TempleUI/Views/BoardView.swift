@@ -569,28 +569,30 @@ private struct BoardHeader: View {
     }
 }
 
-/// Compact inline filter field for the Board (`⌘F`).
+/// Compact inline search field for the Board (`⌘F`), backed by
+/// `NoAutoFillTextField` so macOS AutoFill never flashes on focus.
 private struct BoardSearchField: View {
     @ObservedObject var board: BoardModel
-    @FocusState private var focused: Bool
+    @State private var focused = false
+    @State private var focusToken = 0
 
     var body: some View {
         HStack(spacing: 5) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
-            TextField("", text: $board.searchQuery)
-                .plainCommandField()
-                .font(.system(size: 12.5))
-                .focused($focused)
-                .accessibilityLabel("Find in Board")
-                .background(alignment: .leading) {
-                    if board.searchQuery.isEmpty {
-                        Text("Search cards").font(.system(size: 12.5)).foregroundStyle(.tertiary)
-                            .padding(.leading, 2).accessibilityHidden(true)
-                    }
-                }
-                .onExitCommand { board.closeSearch() }
+            NoAutoFillSearchInput(
+                placeholder: "Search cards",
+                text: $board.searchQuery,
+                fontSize: 12.5,
+                accessibilityLabel: "Find in Board",
+                focusToken: focusToken,
+                onFocusChange: { isFocused, _ in
+                    focused = isFocused
+                    board.searchFocused = isFocused
+                },
+                onExitCommand: { board.closeSearch() }
+            )
             Button { board.closeSearch() } label: {
                 Image(systemName: "xmark.circle.fill")
                     .font(.system(size: 11.5))
@@ -608,16 +610,12 @@ private struct BoardSearchField: View {
         .onAppear { claimFocusIfRequested() }
         .onDisappear { board.searchFocused = false }
         .onChange(of: board.searchFocusSerial) { _, _ in claimFocusIfRequested() }
-        .onChange(of: focused) { _, isFocused in
-            board.searchFocused = isFocused
-            if isFocused { OverlayFocus.suppressActiveFieldEditor(in: NSApp.keyWindow) }
-        }
     }
 
     private func claimFocusIfRequested() {
         guard board.searchFocusSerial > board.lastClaimedSearchFocusSerial else { return }
         board.lastClaimedSearchFocusSerial = board.searchFocusSerial
-        FieldFocus.claim { focused = true }
+        FieldFocus.claim { focusToken += 1 }
     }
 }
 
@@ -972,7 +970,7 @@ private struct BoardColumnView: View {
                             ComposerView(board: board).id("composer-top")
                         }
                         LazyVStack(spacing: 8) {
-                            BoardCards(board: board, column: column, grouped: board.filter.count == 1, items: items)
+                            BoardCards(board: board, drag: drag, column: column, grouped: board.filter.count == 1, items: items)
                         }
                         if writing, board.composer?.atTop == false {
                             ComposerView(board: board).id("composer-bottom")
@@ -1133,16 +1131,20 @@ private struct ColumnMenu: View {
 /// the page already says which project they are from, so they don't.
 private struct BoardCards: View {
     @ObservedObject var board: BoardModel
+    @ObservedObject var drag: BoardDrag
     let column: BoardSnapshot.Column
     let grouped: Bool
     let items: [BoardSection.Item]
     @Environment(\.undoManager) private var undoManager
 
     var body: some View {
+        let moving = Set(drag.cards?.ids ?? [])
         ForEach(items) { item in
             switch item {
-            case .card(let card): row(card)
-            case .gap(let height): gap(height)
+            case .card(let card):
+                row(card).opacity(moving.contains(card.id) ? 0.25 : 1)
+            case .gap(let height):
+                gap(height)
             }
         }
     }
@@ -1206,7 +1208,7 @@ private struct ProjectPanel: View {
                     ForEach(order, id: \.self) { id in
                         Group {
                             if let column = columns[id] {
-                                ProjectCell(board: board, project: project, column: column, items: items[id] ?? [])
+                                ProjectCell(board: board, drag: drag, project: project, column: column, items: items[id] ?? [])
                                     .modifier(InHand(ghost: drag.ghost, active: drag.column?.id == id))
                             } else {
                                 Color.clear.frame(height: 1)
@@ -1263,8 +1265,7 @@ private struct StickyProjectBarHost: NSViewRepresentable {
         private let hostingView: NSHostingView<ProjectBar>
         private let bottomLine = HairlineView()
         private let addButton = AddButton()
-        private var barHovering = false
-        private var addButtonHovering = false
+        private weak var addSlotView: NSView?
 
         init(geometry: BoardGeometry, bar: ProjectBar) {
             self.geometry = geometry
@@ -1276,7 +1277,7 @@ private struct StickyProjectBarHost: NSViewRepresentable {
             addSubview(hostingView)
             addSubview(bottomLine)
             addSubview(addButton)
-            configureBarHover()
+            configureBar()
         }
 
         required init?(coder: NSCoder) { fatalError() }
@@ -1292,38 +1293,42 @@ private struct StickyProjectBarHost: NSViewRepresentable {
             return hostingView.hitTest(local)
         }
 
-        private func configureBarHover() {
+        private func configureBar() {
             var wired = lastBar
-            wired.onHoverChange = { [weak self] hovering in
-                self?.barHovering = hovering
-                self?.updateAddButton()
+            wired.onAddSlotMount = { [weak self] view in
+                self?.addSlotView = view
+                self?.updateAddButton(commitFrame: !(self?.geometry.isScrolling ?? false))
             }
             hostingView.rootView = wired
             addButton.onClick = { [weak self] in
                 guard let self, let project = self.lastBar.project else { return }
                 self.lastBar.board.compose(for: project)
             }
-            addButton.onHoverChange = { [weak self] hovering in
-                self?.addButtonHovering = hovering
-                self?.updateAddButton()
+            addButton.isScrolling = { [weak self] in self?.geometry.isScrolling ?? false }
+            if let project = lastBar.project { addButton.toolTip = "New Session in \(project.name)" }
+            // Label width can change (e.g. count 9 -> 10) after SwiftUI lays
+            // out the new rootView; re-sync once on the next turn.
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.updateAddButton(commitFrame: !self.geometry.isScrolling)
             }
         }
 
         func update(geometry: BoardGeometry, bar: ProjectBar) {
             if self.geometry !== geometry {
-                self.geometry.unregisterStickyY(self)
+                unregister()
                 self.geometry = geometry
                 if window != nil { register() }
             }
             if lastBar != bar {
                 lastBar = bar
-                configureBarHover()
+                configureBar()
             }
             reposition()
         }
 
         func tearDown() {
-            geometry.unregisterStickyY(self)
+            unregister()
         }
 
         override func viewDidMoveToWindow() {
@@ -1333,7 +1338,7 @@ private struct StickyProjectBarHost: NSViewRepresentable {
                 reposition()
                 DispatchQueue.main.async { [weak self] in self?.reposition() }
             } else {
-                geometry.unregisterStickyY(self)
+                unregister()
             }
         }
 
@@ -1349,6 +1354,17 @@ private struct StickyProjectBarHost: NSViewRepresentable {
 
         private func register() {
             geometry.registerStickyY(self) { [weak self] in self?.reposition() }
+            geometry.registerStickyX(self) { [weak self] in
+                guard let self else { return }
+                self.updateAddButton(commitFrame: !self.geometry.isScrolling)
+            }
+            geometry.registerScrollSettle(self) { [weak self] in self?.updateAddButton(commitFrame: true) }
+        }
+
+        private func unregister() {
+            geometry.unregisterStickyY(self)
+            geometry.unregisterStickyX(self)
+            geometry.unregisterScrollSettle(self)
         }
 
         private func reposition() {
@@ -1387,24 +1403,44 @@ private struct StickyProjectBarHost: NSViewRepresentable {
                 layer.shadowPath = pinned ? CGPath(rect: hostingView.bounds, transform: nil) : nil
                 layer.shadowOpacity = pinned ? (isDark ? 0.28 : 0.08) : 0
             }
-            updateAddButton()
+            updateAddButton(commitFrame: !geometry.isScrolling)
         }
 
-        private func updateAddButton() {
-            let show = (barHovering || addButtonHovering) && !geometry.isScrolling && !lastBar.overlayActive && lastBar.project != nil
-            if !show {
-                addButtonHovering = false
-                addButton.resetHover()
+        private func updateAddButton(commitFrame: Bool) {
+            guard lastBar.project != nil, let slot = addSlotView, slot.window != nil else {
+                addButton.isHidden = true
+                return
             }
-            addButton.isHidden = !show
-            guard show else { return }
-            if let project = lastBar.project { addButton.toolTip = "New Session in \(project.name)" }
+            let slotX = slot.convert(slot.bounds, to: hostingView).minX
+            guard slotX > 0 else {
+                addButton.isHidden = true
+                return
+            }
+            addButton.isHidden = false
+            addButton.isEnabled = !lastBar.overlayActive
+            if lastBar.overlayActive || geometry.isScrolling { addButton.resetHover() }
+            let buttonSize: CGFloat = 22
             let width = bounds.width
+            let labelWidth = min(width, max(200, lastBar.viewportWidth - 2 * BoardLayout.inset))
             let scrollX = max(0, geometry.scrollView(.columns)?.contentView.bounds.origin.x ?? 0)
-            let visibleRight = min(width, scrollX + max(200, lastBar.viewportWidth - 2 * BoardLayout.inset))
-            let y = hostingView.frame.minY + (BoardLayout.projectBar - 24) / 2
-            let frame = NSRect(x: max(12, visibleRight - 34), y: y, width: 24, height: 24)
-            if addButton.frame != frame { addButton.frame = frame }
+            let aside = min(scrollX, max(0, width - labelWidth))
+            let targetX = slotX + aside
+            let y = hostingView.frame.minY + (BoardLayout.projectBar - buttonSize) / 2
+            if commitFrame || addButton.frame.width == 0 {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                addButton.layer?.transform = CATransform3DIdentity
+                CATransaction.commit()
+                let frame = NSRect(x: targetX, y: y, width: buttonSize, height: buttonSize)
+                if addButton.frame != frame { addButton.frame = frame }
+            } else {
+                // Pure GPU transform during horizontal scroll: moves in exact
+                // lockstep with `StickyProjectLabelHost` with zero layout churn.
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                addButton.layer?.transform = CATransform3DMakeTranslation(targetX - addButton.frame.minX, y - addButton.frame.minY, 0)
+                CATransaction.commit()
+            }
         }
 
         private final class CornerCoverView: NSView {
@@ -1440,8 +1476,9 @@ private struct StickyProjectBarHost: NSViewRepresentable {
 
         private final class AddButton: NSButton {
             var onClick: (() -> Void)?
-            var onHoverChange: ((Bool) -> Void)?
+            var isScrolling: (() -> Bool)?
             private var hoverTrackingArea: NSTrackingArea?
+            private var hovering = false
 
             override init(frame frameRect: NSRect) {
                 super.init(frame: frameRect)
@@ -1450,13 +1487,13 @@ private struct StickyProjectBarHost: NSViewRepresentable {
                 title = ""
                 let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
                 image = NSImage(systemSymbolName: "plus", accessibilityDescription: "New Session")?.withSymbolConfiguration(config)
-                contentTintColor = .secondaryLabelColor
                 toolTip = "New Session"
                 wantsLayer = true
                 layer?.cornerRadius = Radius.control
                 layer?.cornerCurve = .continuous
                 target = self
                 action = #selector(pressed)
+                applyStyle()
             }
 
             required init?(coder: NSCoder) { fatalError() }
@@ -1464,8 +1501,26 @@ private struct StickyProjectBarHost: NSViewRepresentable {
             @objc private func pressed() { onClick?() }
 
             func resetHover() {
-                contentTintColor = .secondaryLabelColor
-                layer?.backgroundColor = nil
+                guard hovering else { return }
+                hovering = false
+                applyStyle()
+            }
+
+            override func viewDidChangeEffectiveAppearance() {
+                super.viewDidChangeEffectiveAppearance()
+                applyStyle()
+            }
+
+            private func applyStyle() {
+                effectiveAppearance.performAsCurrentDrawingAppearance {
+                    contentTintColor = hovering ? .labelColor : .secondaryLabelColor
+                    if hovering {
+                        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                        layer?.backgroundColor = NSColor(white: isDark ? 1 : 0, alpha: isDark ? 0.12 : 0.07).cgColor
+                    } else {
+                        layer?.backgroundColor = nil
+                    }
+                }
             }
 
             override func updateTrackingAreas() {
@@ -1477,15 +1532,13 @@ private struct StickyProjectBarHost: NSViewRepresentable {
             }
 
             override func mouseEntered(with event: NSEvent) {
-                contentTintColor = .labelColor
-                let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                layer?.backgroundColor = NSColor(white: isDark ? 1 : 0, alpha: isDark ? 0.10 : 0.06).cgColor
-                onHoverChange?(true)
+                guard isEnabled, isScrolling?() != true else { return }
+                hovering = true
+                applyStyle()
             }
 
             override func mouseExited(with event: NSEvent) {
                 resetHover()
-                onHoverChange?(false)
             }
         }
     }
@@ -1606,7 +1659,7 @@ private struct ProjectBar: View, Equatable {
     let overlayActive: Bool
     let order: [String]
     let frames: [String: CGRect]
-    var onHoverChange: ((Bool) -> Void)?
+    var onAddSlotMount: ((NSView) -> Void)?
     @State private var hovering = false
 
     /// The page asks at every step of a scroll or a slide.
@@ -1646,7 +1699,14 @@ private struct ProjectBar: View, Equatable {
             } else {
                 Text("No Project").font(.system(size: 13.5, weight: .semibold))
             }
-            Text("\(summary.count)").font(.system(size: 12).monospacedDigit()).foregroundStyle(.secondary).padding(.trailing, 4)
+            Text("\(summary.count)").font(.system(size: 12).monospacedDigit()).foregroundStyle(.secondary)
+            if project != nil {
+                Color.clear.frame(width: 22, height: 22)
+                    .background(ProjectBarAddSlotAnchor { view in onAddSlotMount?(view) })
+                    .padding(.trailing, 4)
+            } else {
+                Spacer().frame(width: 4)
+            }
             ForEach([BoardCard.Status.needsYou, .finished, .working], id: \.self) { status in
                 let count = summary.count(for: status)
                 if count > 0 {
@@ -1671,10 +1731,7 @@ private struct ProjectBar: View, Equatable {
                                content: labelContent.accessibilityHidden(true))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .overlay {
-            BoardMouse(geometry: board.geometry, onRelease: toggle, onDoubleClick: { toggle() }, onHover: {
-                hovering = $0
-                onHoverChange?($0)
-            })
+            BoardMouse(geometry: board.geometry, onRelease: toggle, onDoubleClick: { toggle() }, onHover: { hovering = $0 })
                 .contextMenu { if let project { menu(project) } }
         }
         .frame(height: BoardLayout.projectBar)
@@ -1707,9 +1764,51 @@ private struct ProjectBar: View, Equatable {
     }
 }
 
+/// Reports the exact layout position of the `+` slot next to the project name
+/// so `StickyProjectBarHost` can keep its interactive AppKit `+` button locked
+/// pixel-for-pixel beside the name as the Board scrolls horizontally.
+private struct ProjectBarAddSlotAnchor: NSViewRepresentable {
+    let onMount: (NSView) -> Void
+
+    func makeNSView(context: Context) -> AnchorView {
+        let view = AnchorView()
+        view.onLayout = onMount
+        return view
+    }
+
+    func updateNSView(_ view: AnchorView, context: Context) {
+        view.onLayout = onMount
+        onMount(view)
+    }
+
+    final class AnchorView: NSView {
+        var onLayout: ((NSView) -> Void)?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil { DispatchQueue.main.async { [weak self] in guard let self else { return }; self.onLayout?(self) } }
+        }
+        override func setFrameOrigin(_ newOrigin: NSPoint) {
+            let changed = frame.origin != newOrigin
+            super.setFrameOrigin(newOrigin)
+            if changed { onLayout?(self) }
+        }
+        override func setFrameSize(_ newSize: NSSize) {
+            let changed = frame.size != newSize
+            super.setFrameSize(newSize)
+            if changed { onLayout?(self) }
+        }
+        override func layout() {
+            super.layout()
+            onLayout?(self)
+        }
+    }
+}
+
 /// Where a project and a column cross.
 struct ProjectCell: View {
     @ObservedObject var board: BoardModel
+    @ObservedObject var drag: BoardDrag
     let project: ProjectKey?
     let column: BoardSnapshot.Column
     let items: [BoardSection.Item]
@@ -1755,23 +1854,23 @@ struct ProjectCell: View {
                 || board.selection.contains(card.id) || card.id == editingID
         }
         VStack(spacing: 8) {
-            BoardCards(board: board, column: column, grouped: true, items: slice.shown)
+            BoardCards(board: board, drag: drag, column: column, grouped: true, items: slice.shown)
             if slice.hidden > 0 {
                 let total = items.count { if case .card = $0 { true } else { false } }
                 ShowMoreCardsButton(geometry: board.geometry, total: total) {
                     board.expandCell(project: project, column: column.id)
                 }
             }
-            // Where the + was.
-            if writing { ComposerView(board: board) } else if writes { add }
+            if writing { ComposerView(board: board) }
         }
         .padding(8)
         .frame(maxWidth: .infinity, minHeight: 48, maxHeight: .infinity, alignment: .top)
-    }
-
-    private var add: some View {
-        NewSessionButton(geometry: board.geometry) { board.compose(in: column.id, project: project) }
-            .accessibilityLabel("New Session in \(column.name)")
+        .contentShape(Rectangle())
+        .contextMenu {
+            if writes {
+                Button("New Session in \(column.name)") { board.compose(in: column.id, project: project) }
+            }
+        }
     }
 }
 
@@ -1791,33 +1890,6 @@ private struct ShowMoreCardsButton: View {
                 .frame(maxWidth: .infinity).frame(height: 26)
                 .background(lit ? Palette.hoverFill : .clear, in: RoundedRectangle(cornerRadius: CardFace.radius, style: .continuous))
                 .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .background(BoardHoverArea(geometry: geometry) { hovering = $0 })
-    }
-}
-
-/// As wide as a card, right after the last one: where the next will be. Kept
-/// quiet at rest (no card box) so empty columns stay calm; surfaces softly on
-/// deliberate hover.
-private struct NewSessionButton: View {
-    let geometry: BoardGeometry
-    let action: () -> Void
-    @State private var hovering = false
-    @Environment(\.overlayActive) private var overlayActive
-
-    var body: some View {
-        let lit = hovering && !overlayActive
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: "plus").font(.system(size: 10, weight: .semibold))
-                Text("New Session").font(.system(size: 11.5, weight: .medium))
-            }
-            .foregroundStyle(lit ? AnyShapeStyle(.primary) : AnyShapeStyle(Palette.quietText.opacity(0.6)))
-            .frame(maxWidth: .infinity).frame(height: 28)
-            .background(lit ? Palette.hoverFill : .clear, in: RoundedRectangle(cornerRadius: CardFace.radius, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: CardFace.radius, style: .continuous).strokeBorder(Palette.hairline).opacity(lit ? 1 : 0))
-            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .background(BoardHoverArea(geometry: geometry) { hovering = $0 })
@@ -1857,11 +1929,15 @@ struct BoardSection: Equatable {
     static func sections(of column: BoardSnapshot.Column, grouped: Bool, projects: [ProjectKey],
                          hand: BoardDrag.Cards?, target: BoardDrag.Target?) -> [BoardSection] {
         let moving = Set(hand?.ids ?? [])
+        let isTargetColumn = target?.column == column.id
+        // Hold dragged cards in their original slots while hovering another
+        // column so the source column never shifts or rearranges before drop;
+        // only pull them out when actively reordering inside the same column.
         var sections = column.groups.map { group in
             BoardSection(project: group.project,
-                         items: group.folded ? [] : group.cards.filter { !moving.contains($0.id) }.map(Item.card))
+                         items: group.folded ? [] : group.cards.filter { !isTargetColumn || !moving.contains($0.id) }.map(Item.card))
         }
-        guard let hand, let target, target.column == column.id else { return sections }
+        guard let hand, let target, isTargetColumn else { return sections }
         var at = grouped ? sections.firstIndex { $0.project == hand.lead.project } : sections.indices.first
         if at == nil {
             // Its project has no cards in this column yet.
@@ -2163,30 +2239,41 @@ private struct BoardCardMenu: View {
 /// A card being written: what the agent will be told, over one row of icons.
 private struct ComposerView: View {
     @ObservedObject var board: BoardModel
-    @FocusState private var focused: Bool
+    @State private var focused = false
+    @State private var focusToken = 0
     @Environment(\.undoManager) private var undoManager
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            TextField("Message", text: board.composerText, axis: .vertical)
-                .plainCommandField()
-                .font(.system(size: 14))
-                // A text area from the start, not a line that grows at once.
-                .lineLimit(3...8)
-                .focused($focused)
-                // Return is a new line and ⌘Return submits (BoardKeys).
-                .onChange(of: board.composer?.text) { _, _ in
-                    // The box grows with the text; its end stays in sight.
-                    DispatchQueue.main.async { board.geometry.reveal(.composer) }
+            ZStack(alignment: .topLeading) {
+                if board.composer?.text.isEmpty != false {
+                    Text("Message")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.tertiary)
+                        .padding(.leading, 2)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
-                // So does the line a time adds.
-                .onChange(of: board.composer?.outcome) { _, _ in
-                    DispatchQueue.main.async { board.geometry.reveal(.composer) }
-                }
-                .onChange(of: focused) { _, isFocused in
-                    if isFocused { OverlayFocus.suppressActiveFieldEditor(in: NSApp.keyWindow) }
-                }
-                .padding(.trailing, 44)
+                NoAutoFillMultilineField(
+                    text: board.composerText,
+                    fontSize: 14,
+                    minLines: 3,
+                    maxLines: 8,
+                    accessibilityLabel: "Message",
+                    focusToken: focusToken,
+                    onFocusChange: { isFocused, _ in focused = isFocused }
+                )
+            }
+            // Return is a new line and ⌘Return submits (BoardKeys).
+            .onChange(of: board.composer?.text) { _, _ in
+                // The box grows with the text; its end stays in sight.
+                DispatchQueue.main.async { board.geometry.reveal(.composer) }
+            }
+            // So does the line a time adds.
+            .onChange(of: board.composer?.outcome) { _, _ in
+                DispatchQueue.main.async { board.geometry.reveal(.composer) }
+            }
+            .padding(.trailing, 44)
             ComposerBar(board: board, large: false)
         }
         .padding(.horizontal, 12)
@@ -2225,9 +2312,9 @@ private struct ComposerView: View {
     /// would then replace the whole prompt. The caret goes to its end.
     private func takeKeyboard() {
         FieldFocus.claim {
-            focused = true
+            focusToken += 1
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                guard focused, let editor = board.geometry.view(.composer)?.window?.firstResponder as? NSTextView, editor.isFieldEditor else { return }
+                guard let editor = board.geometry.view(.composer)?.window?.firstResponder as? NSTextView, editor.isFieldEditor else { return }
                 editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
             }
         }
@@ -2367,10 +2454,14 @@ private struct ComposerTime: View {
         }
         .keyboardRing(board.composer?.control == .time)
         .popover(isPresented: Binding(get: { board.composer?.picksTime == true && board.composer?.expanded == large },
-                                      set: { if !$0 { board.composer?.picksTime = false } }), arrowEdge: .bottom) {
+                                      set: { if !$0 { board.editingScheduleTime = false; board.composer?.picksTime = false } }), arrowEdge: .bottom) {
             SchedulePanel(date: Binding(get: { if case .schedule(let date)? = board.composer?.outcome { date } else { Date() } },
                                         set: { board.composer?.outcome = .schedule($0) }),
-                          inHours: board.composer?.picksHour == true) { board.composer?.picksTime = false }
+                          inHours: board.composer?.picksHour == true,
+                          onEditingTimeChange: { board.editingScheduleTime = $0 }) {
+                board.editingScheduleTime = false
+                board.composer?.picksTime = false
+            }
                 .popoverTheme()
         }
     }
@@ -2445,22 +2536,32 @@ private struct SendButton: View {
 private struct SchedulePanel: View {
     @Binding var date: Date
     let inHours: Bool
+    let onEditingTimeChange: (Bool) -> Void
     let done: () -> Void
     @State private var month: Date
+    @State private var timeText: String
+    @State private var timeFocused = false
+    @State private var timeControl: NSControl?
     private let calendar = Calendar.current
 
-    init(date: Binding<Date>, inHours: Bool, done: @escaping () -> Void) {
+    init(date: Binding<Date>, inHours: Bool, onEditingTimeChange: @escaping (Bool) -> Void = { _ in }, done: @escaping () -> Void) {
         _date = date
         self.inHours = inHours
+        self.onEditingTimeChange = onEditingTimeChange
         self.done = done
         _month = State(initialValue: date.wrappedValue)
+        _timeText = State(initialValue: date.wrappedValue.formatted(date: .omitted, time: .shortened))
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 6) {
                 ForEach(BoardModel.suggestedTimes(now: Date()), id: \.name) { time in
-                    Button { date = time.date; month = time.date } label: {
+                    Button {
+                        resignTimeField()
+                        date = time.date
+                        month = time.date
+                    } label: {
                         Text(time.name).font(.system(size: 12)).padding(.horizontal, 9).frame(height: 24)
                             .background(Palette.controlFill, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
                     }
@@ -2470,22 +2571,79 @@ private struct SchedulePanel: View {
             .fixedSize()
             Divider()
             HStack(alignment: .top, spacing: 14) {
-                days.overlay(outline(!inHours))
+                days.overlay(outline(!inHours && !timeFocused))
                 Divider()
-                hours.overlay(outline(inHours))
+                hours.overlay(outline(inHours && !timeFocused))
             }
             .frame(height: 218)
             Divider()
-            HStack {
+            HStack(spacing: 8) {
                 Image(systemName: "clock").font(.system(size: 11)).foregroundStyle(.secondary)
-                Text(BoardModel.when(date, now: Date())).font(.system(size: 13, weight: .medium))
+                Text(BoardModel.dayLabel(date, now: Date())).font(.system(size: 13, weight: .medium))
+                // Temple-styled exact-minute input (no system stepperField):
+                // stays unfocused until clicked so calendar arrows and ⇥ work
+                // immediately on open.
+                NoAutoFillField(
+                    text: $timeText,
+                    fontSize: 12.5,
+                    accessibilityLabel: "Schedule time",
+                    focusOnClickOnly: true,
+                    onFocusChange: { focused, control in
+                        if let control { timeControl = control }
+                        timeFocused = focused
+                        onEditingTimeChange(focused)
+                        if !focused { commitTypedTime() }
+                    },
+                    onSubmit: {
+                        commitTypedTime()
+                        resignTimeField()
+                    },
+                    onExitCommand: {
+                        timeText = date.formatted(date: .omitted, time: .shortened)
+                        resignTimeField()
+                    }
+                )
+                .frame(width: 72, height: 18)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Palette.controlFill, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+                    .strokeBorder(timeFocused ? Palette.quietText.opacity(0.6) : Palette.hairline, lineWidth: 0.75))
+                .help("Type any time (e.g. 2:28 AM or 14:28)")
                 Spacer()
-                Button("Done", action: done).buttonStyle(TemplePrimaryButtonStyle()).keyboardShortcut(.defaultAction)
+                Button("Done") {
+                    commitTypedTime()
+                    done()
+                }
+                .buttonStyle(TemplePrimaryButtonStyle())
+                .keyboardShortcut(.defaultAction)
             }
         }
         .padding(14)
         .frame(width: 343)
-        .onChange(of: date) { _, date in month = date }
+        .onChange(of: date) { _, next in
+            month = next
+            if !timeFocused { timeText = next.formatted(date: .omitted, time: .shortened) }
+        }
+        .onDisappear { onEditingTimeChange(false) }
+    }
+
+    private func commitTypedTime() {
+        if let parsed = BoardModel.parseScheduleTime(timeText, on: date, now: Date(), calendar: calendar) {
+            date = parsed
+            timeText = parsed.formatted(date: .omitted, time: .shortened)
+        } else {
+            timeText = date.formatted(date: .omitted, time: .shortened)
+        }
+    }
+
+    private func resignTimeField() {
+        if let control = timeControl, let window = control.window,
+           window.firstResponder === control.currentEditor() {
+            window.makeFirstResponder(nil)
+        }
+        timeFocused = false
+        onEditingTimeChange(false)
     }
 
     /// What the arrows move (BoardKeys); ⇥ goes to the other.
@@ -2516,8 +2674,16 @@ private struct SchedulePanel: View {
                     if index >= blanks, let day = calendar.date(byAdding: .day, value: index - blanks, to: first) {
                         choice(day.formatted(.dateTime.day()), on: calendar.isDate(day, inSameDayAs: date),
                                strong: calendar.isDateInToday(day), width: 28) {
+                            resignTimeField()
                             let time = calendar.dateComponents([.hour, .minute], from: date)
-                            date = calendar.date(bySettingHour: time.hour ?? 9, minute: time.minute ?? 0, second: 0, of: day) ?? day
+                            let candidate = calendar.date(bySettingHour: time.hour ?? 9, minute: time.minute ?? 0, second: 0, of: day) ?? day
+                            let now = Date()
+                            if candidate > now {
+                                date = candidate
+                            } else {
+                                let step = 300.0
+                                date = Date(timeIntervalSince1970: (now.timeIntervalSince1970 / step).rounded(.down) * step + step)
+                            }
                         }
                         .disabled(day < today)
                         .accessibilityLabel(day.formatted(date: .complete, time: .omitted))
@@ -2530,17 +2696,20 @@ private struct SchedulePanel: View {
         .frame(width: 208, alignment: .top)
     }
 
-    /// Every half hour, and the chosen time if it is between two.
+    /// Every 5 minutes, plus the chosen minute if it falls between slots.
     private var hours: some View {
         let start = calendar.startOfDay(for: date)
-        var times = (0..<48).compactMap { calendar.date(bySettingHour: $0 / 2, minute: $0 % 2 * 30, second: 0, of: start) }
+        var times = (0..<288).compactMap { calendar.date(bySettingHour: $0 / 12, minute: ($0 % 12) * 5, second: 0, of: start) }
         let chosen = times.first { calendar.isDate($0, equalTo: date, toGranularity: .minute) } ?? date
         if !times.contains(chosen) { times.append(chosen); times.sort() }
         return ScrollViewReader { reader in
             ScrollView {
-                VStack(spacing: 2) {
+                LazyVStack(spacing: 2) {
                     ForEach(times, id: \.self) { time in
-                        choice(time.formatted(date: .omitted, time: .shortened), on: time == chosen, width: 78) { date = time }
+                        choice(time.formatted(date: .omitted, time: .shortened), on: time == chosen, width: 78) {
+                            resignTimeField()
+                            date = time
+                        }
                             .disabled(time <= Date())
                             .id(time)
                     }
@@ -2548,7 +2717,7 @@ private struct SchedulePanel: View {
             }
             .scrollIndicators(.never)
             .onAppear { reader.scrollTo(chosen, anchor: .center) }
-            .onChange(of: date) { _, _ in withAnimation(.easeOut(duration: 0.15)) { reader.scrollTo(chosen) } }
+            .onChange(of: date) { _, _ in withAnimation(.easeOut(duration: 0.15)) { reader.scrollTo(chosen, anchor: .center) } }
         }
         .frame(width: 78)
     }

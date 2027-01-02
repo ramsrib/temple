@@ -38,7 +38,7 @@ struct CommandPaletteView: View {
     @State private var hoverGate = PointerHoverGate()
     /// Bumped whenever the active tab's derived `canRestart` eligibility flips.
     @State private var activeTabTick = 0
-    @FocusState private var fieldFocused: Bool
+    @State private var fieldFocusToken = 0
 
     private var results: [Session] { Self.results(query, model: model) }
     private var commands: [PaletteCommand] {
@@ -228,24 +228,24 @@ struct CommandPaletteView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 18))
                     .foregroundStyle(.secondary)
-                TextField("Jump to a session or type > for commands…", text: $query)
-                    .plainCommandField()
-                    .font(.system(size: 20))
-                    .focused($fieldFocused)
-                    .onChange(of: fieldFocused) { _, isFocused in
-                        if isFocused { OverlayFocus.suppressActiveFieldEditor(in: NSApp.keyWindow) }
-                    }
-                    .onSubmit(openSelected)
-                    .onChange(of: query) {
-                        hoverGate.suppress()
-                        cursor = PaletteCursor()
-                        cursor.anchor(in: self.results, commands: self.commands, commandMode: Self.isCommandMode(query))
-                        watchRecency()
-                    }
+                NoAutoFillSearchInput(
+                    placeholder: "Jump to a session or type > for commands…",
+                    text: $query,
+                    fontSize: 20,
+                    accessibilityLabel: "Command palette",
+                    focusToken: fieldFocusToken,
+                    onSubmit: openSelected
+                )
+                .onChange(of: query) {
+                    hoverGate.suppress()
+                    cursor = PaletteCursor()
+                    cursor.anchor(in: self.results, commands: self.commands, commandMode: Self.isCommandMode(query))
+                    watchRecency()
+                }
                 if !query.isEmpty {
                     Button {
                         query = ""
-                        fieldFocused = true
+                        fieldFocusToken += 1
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 15))

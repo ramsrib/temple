@@ -182,33 +182,30 @@ it noise. `TEMPLE_DEBUG_TITLEBAR=1` logs every band double-click (category
 
 ## macOS TextField popups — prevent the native AutoFill/suggestion dropdown flash
 
-Focusing a SwiftUI `TextField` on macOS 15/26/27 can briefly flash a native
-system suggestion/AutoFill dropdown over the field (seen live on Add Host and
-`⌘K`). This has regressed repeatedly and **cannot be caught by
+Focusing a SwiftUI `TextField` on macOS 15/26/27 flashes a native system
+suggestion/AutoFill dropdown over the field (seen live on Add Host, `⌘K`,
+History search, and Board `⌘F`). This **cannot be caught by
 `TEMPLE_SNAPSHOT_DIR`**: macOS AutoFill renders in an out-of-process window
 (`AutoFillViewService`), so in-process window captures never show it.
 
-- **Suspected AutoFill placeholder heuristics.** When a field has no explicit
-  `textContentType`, macOS AutoFill is suspected of scanning placeholder text
-  for personal-data words (`address`, `email`, `username`, `password`, `phone`)
-  and popping a suggestion list on focus (Add Host's `"user@address"` →
-  `"user@host"` in commit `53ea47b`; not directly reproducible in snapshots).
-  Avoid those personal-data words in non-AutoFill placeholders.
-- **Field-editor completions and Writing Tools.** Apply `.plainCommandField()`
-  (`Theme.swift` — `.textFieldStyle(.plain)`, `.autocorrectionDisabled(true)`,
-  and `.disableWritingToolsIfAvailable()`, i.e. `writingToolsBehavior(.disabled)`
-  on macOS 15+) on every command, picker, search, find, and settings field.
-- **Re-disable completions on the `NSTextView` field editor on every focus.**
-  Measured on macOS 27.2.1: AppKit resets `isAutomaticTextCompletionEnabled`
-  when a field loses and regains focus, so a one-shot pass per presentation is
-  not enough. `OverlayFocus.suppressFieldEditorPopups(_:)` /
-  `suppressActiveFieldEditor(in:)` runs on programmatic focus, responder
-  recovery (`reseat`), `FieldFocus.claim`, and `.onChange(of: focused)` for
-  command/search/find fields (note: this configures the window's shared field
-  editor for the active edit session).
-- **Check live in `make demo`.** Whenever you add a `TextField` or rewrite its
-  placeholder, open it live in `make demo` and press the shortcut (`⌘K`, `⌘N`,
-  sheet open) to verify no system dropdown flashes.
+- **Use `NoAutoFillSearchInput` / `NoAutoFillField` / `NoAutoFillMultilineField`
+  (`OverlayFocus.swift`) for search, find, filter, palette, picker, and composer
+  boxes — never SwiftUI `TextField`.** SwiftUI `TextField` uses its own private
+  field editor and leaves `isAutomaticTextCompletionEnabled == true` until
+  *after* `becomeFirstResponder()`, so `.plainCommandField()` + `.onChange(of: focused)`
+  runs a runloop turn too late, after `AutoFillViewService` has already flashed.
+  `NoAutoFillTextField` disables `isAutomaticTextCompletionEnabled`, clears
+  `contentType`, leaves `placeholderString == nil` (placeholder drawn in SwiftUI
+  underneath), and pre-suppresses the window's field editor *before*
+  `super.becomeFirstResponder()`. Enforced by
+  `DesignRulesTests.testSearchAndFindFieldsUseNoAutoFillTextField`.
+- **Non-search SwiftUI `TextField`s** (forms, inline renames, sheets): avoid
+  personal-data words (`address`, `email`, `username`, `password`, `phone`) in
+  placeholders, apply `.plainCommandField()`, and suppress via
+  `OverlayFocus.suppressActiveFieldEditor(in:)` on focus.
+- **Check live in `make demo`.** Whenever you add a text input or rewrite its
+  placeholder, open it live in `make demo` and press its shortcut (`⌘F`, `⌘K`,
+  `⌘N`, sheet open) to verify no system dropdown flashes.
 
 ## The keyboard is shared with the agents — global shortcuts are ⌘ chords and ⌃⇥
 
