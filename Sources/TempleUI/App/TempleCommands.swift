@@ -73,13 +73,13 @@ public struct TempleCommands: Commands {
         // terminal. Like every item here they mirror KeyCatcher, which does
         // the actual key handling.
         CommandGroup(replacing: .textEditing) {
-            // On the History tab there is no terminal to find in, so ⌘F is
-            // the page's search, retitled the way Undo retitles.
-            Button(model.historyActive ? "Find in History…" : "Find in Terminal…") {
+            // On the History or Board tabs there is no terminal to find in,
+            // so ⌘F is the page's search, retitled the way Undo retitles.
+            Button(model.historyActive ? "Find in History…" : model.boardActive ? "Find in Board…" : "Find in Terminal…") {
                 model.findInActiveTerminal()
             }
             .keyboardShortcut("f")
-            .disabled(model.activeTerminalFind == nil && !model.historyActive)
+            .disabled(model.activeTerminalFind == nil && !model.historyActive && !model.boardActive)
             // Enabled state can only track the terminal (the bar's open/closed
             // state is not observed here); the action itself refuses when the
             // bar is closed, matching KeyCatcher.

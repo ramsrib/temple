@@ -93,6 +93,7 @@ struct BoardSnapshot: Equatable {
     /// Card and standout-status counts per project (nil = No Project).
     var projectSummaries: [ProjectKey?: ProjectSummary] = [:]
     var grouped = false
+    var hidesEmptyColumns = false
 
     /// A project's cards, whatever their column.
     func cards(of project: ProjectKey?) -> [BoardCard] { columns.flatMap(\.cards).filter { $0.project == project } }
@@ -141,6 +142,43 @@ public final class BoardModel: ObservableObject {
     @Published private(set) var notice: Notice?
     @Published var question: DoneQuestion?
     @Published var lastMessages: [BoardCardID: Said] = [:]
+    /// Live search filter (`⌘F` or magnifier in the Board header).
+    @Published var searchPresented = false
+    @Published var searchQuery = "" { didSet { if oldValue != searchQuery { refresh() } } }
+    @Published private(set) var searchFocusSerial = 0
+    /// Last `searchFocusSerial` claimed by `BoardSearchField`, so remounting
+    /// the field on a tab switch never steals focus from an open composer.
+    var lastClaimedSearchFocusSerial = 0
+    /// True while the Board's search field owns keyboard focus, so composer
+    /// key routing ignores Return/Tab/Esc typed in search.
+    var searchFocused = false {
+        didSet { if searchFocused { keepUnfinished() } }
+    }
+    /// Grouped cells expanded past `BoardLayout.groupedCellCap`.
+    struct CellKey: Hashable { var project: ProjectKey?; var column: String }
+    @Published var expandedCells: Set<CellKey> = []
+
+    var isSearching: Bool { !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    func openSearch() {
+        keepUnfinished()
+        peek = nil
+        searchPresented = true
+        searchFocusSerial += 1
+    }
+
+    func closeSearch() {
+        searchFocused = false
+        searchQuery = ""
+        searchPresented = false
+        if let window = geometry.root?.window, window.firstResponder is NSTextView {
+            window.makeFirstResponder(nil)
+        }
+    }
+
+    func expandCell(project: ProjectKey?, column: String) {
+        expandedCells.insert(CellKey(project: project, column: column))
+    }
 
     /// What a transcript's end says about a session.
     struct Said: Equatable {
@@ -446,15 +484,24 @@ public final class BoardModel: ObservableObject {
         // One project alone has nothing to be told apart from: its columns
         // scroll by themselves.
         let grouped = state.groupsByProject && filter.count != 1
+        let terms = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+        let searching = !terms.isEmpty
         let builtColumns: [BoardSnapshot.Column] = state.columns.map { column in
             let cards = Dictionary((placed[column.id] ?? []).map { ($0.card.id, $0.card) }, uniquingKeysWith: { a, _ in a })
-            let list = order(in: column.id, placed).compactMap { cards[$0] }.filter { filter.isEmpty || $0.project.map(filter.contains) == true }
+            let list = order(in: column.id, placed).compactMap { cards[$0] }.filter { card in
+                guard filter.isEmpty || card.project.map(filter.contains) == true else { return false }
+                guard !terms.isEmpty else { return true }
+                return matchesSearch(card, terms: terms)
+            }
             let groups: [BoardSnapshot.Group]
             if grouped {
                 let byProject = Dictionary(grouping: list, by: \.project)
                 groups = (projects.map(Optional.some) + [nil]).compactMap { project in
                     byProject[project].map { cards in
-                        .init(project: project, folded: project.map(state.foldedProjects.contains) ?? false, cards: cards)
+                        .init(project: project,
+                              folded: searching ? false : (project.map(state.foldedProjects.contains) ?? false),
+                              cards: cards)
                     }
                 }
             } else {
@@ -482,7 +529,21 @@ public final class BoardModel: ObservableObject {
         let standouts = Dictionary(grouping: allPlaced.map(\.card).filter { $0.project != nil },
                                    by: { $0.project! }).compactMapValues(BoardCard.standout)
         return BoardSnapshot(columns: builtColumns, projects: projects, standouts: standouts,
-                             projectSummaries: summaries, grouped: grouped)
+                             projectSummaries: summaries, grouped: grouped,
+                             hidesEmptyColumns: state.hidesEmptyColumns)
+    }
+
+    private func matchesSearch(_ card: BoardCard, terms: [String]) -> Bool {
+        let said = lastMessages[card.id]
+        let haystacks: [String] = [
+            card.title,
+            card.question,
+            said?.reply,
+            said?.branch,
+            card.project?.displayName,
+            card.agent?.displayName
+        ].compactMap { $0?.lowercased() }
+        return terms.allSatisfy { term in haystacks.contains { $0.contains(term) } }
     }
 
     static func status(_ tab: SessionTab) -> BoardCard.Status {
@@ -689,8 +750,21 @@ public final class BoardModel: ObservableObject {
     }
 
     private func show(_ id: BoardCardID) {
+        ensureCellExpanded(for: id)
         serial += 1
         reveal = Reveal(card: id, serial: serial)
+    }
+
+    func ensureCellExpanded(for id: BoardCardID) {
+        guard snapshot.grouped else { return }
+        for column in snapshot.columns {
+            for group in column.groups where !group.folded {
+                if let idx = group.cards.firstIndex(where: { $0.id == id }), idx >= BoardLayout.groupedCellCap {
+                    expandedCells.insert(CellKey(project: group.project, column: column.id))
+                    return
+                }
+            }
+        }
     }
 
     /// The Board was opened from a session's tab: its card is the selected
@@ -708,7 +782,10 @@ public final class BoardModel: ObservableObject {
     /// a place to stay, and ⌃⇥ is the way back.
     /// A field left open without the keyboard goes first.
     func escape() {
-        if renaming != nil || composer != nil { stopWriting() } else if peek != nil { peek = nil } else { clearSelection() }
+        if renaming != nil || composer != nil { stopWriting() }
+        else if peek != nil { peek = nil }
+        else if !selection.isEmpty { clearSelection() }
+        else if searchPresented || !searchQuery.isEmpty { closeSearch() }
     }
 
     func togglePeek() {
@@ -1247,6 +1324,30 @@ public final class BoardModel: ObservableObject {
 
     func toggleGrouping() { adjust { $0.groupsByProject.toggle() } }
 
+    func toggleHidesEmptyColumns() {
+        withAnimation(.easeInOut(duration: 0.2)) { adjust { $0.hidesEmptyColumns.toggle() } }
+    }
+
+    var allProjectsFolded: Bool {
+        !snapshot.projects.isEmpty && snapshot.projects.allSatisfy(state.foldedProjects.contains)
+    }
+
+    var anyProjectFolded: Bool {
+        snapshot.projects.contains(where: state.foldedProjects.contains)
+    }
+
+    func collapseAllProjects() {
+        withAnimation(.easeOut(duration: 0.2)) { fold(Set(snapshot.projects)) }
+    }
+
+    func expandAllProjects() {
+        withAnimation(.easeOut(duration: 0.2)) { fold([]) }
+    }
+
+    func scrollToColumn(_ id: String) {
+        geometry.reveal(.column(id))
+    }
+
     func toggleProject(_ project: ProjectKey) {
         fold(state.foldedProjects.symmetricDifference([project]))
     }
@@ -1604,7 +1705,9 @@ public final class BoardModel: ObservableObject {
     /// The large box goes back to the small one, with what was written.
     func stopWriting() {
         if renaming == nil, composer?.expanded == true { composer?.expanded = false; return }
-        if renaming != nil { renaming = nil } else { keepUnfinished() }
+        if renaming != nil { renaming = nil }
+        else if composer != nil { keepUnfinished() }
+        else if searchPresented || isSearching { closeSearch() }
     }
 
     func deleteCards(_ ids: [String], undoManager: UndoManager?) {

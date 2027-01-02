@@ -149,7 +149,7 @@ final class BoardStateTests: XCTestCase {
             (value as? [Any])?.forEach(walk)
         }
         walk(try JSONSerialization.jsonObject(with: Data(text.utf8)))
-        XCTAssertEqual(keys, ["columns", "placements", "planned", "sends_new_messages", "groups_by_project", "folded_projects", "id", "name", "collapsed",
+        XCTAssertEqual(keys, ["columns", "placements", "planned", "sends_new_messages", "groups_by_project", "hides_empty_columns", "folded_projects", "id", "name", "collapsed",
                               "shows_last_messages", "order", "session_id", "host", "planned_id", "column", "text", "directory",
                               "agent", "created_at", "sends_at", "missed_at", "sent", "message", "done_at", "asking"])
         XCTAssertTrue(text.contains("\"created_at\":\"2027-01-15T08:00:00Z\""), "an ISO-8601 time with its offset")
@@ -1497,11 +1497,12 @@ final class BoardModelTests: XCTestCase {
                                                context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
         }
         let one = Fixture.key("/p/one")
-        await settle("panels are placed") { board.geometry.frame(.project(one)) != nil && board.geometry.frame(.card(card("a0"))) != nil }
+        let first = try XCTUnwrap(cards(BoardState.inProgress).first)
+        await settle("panels are placed") { board.geometry.frame(.project(one)) != nil && board.geometry.frame(.card(first)) != nil }
         let scroll = try XCTUnwrap(board.geometry.scrollView(.projects))
         let top = scroll.convert(scroll.bounds, to: board.geometry.root!).minY
 
-        let first = try XCTUnwrap(cards(BoardState.inProgress).first), start = try XCTUnwrap(board.geometry.frame(.card(first)))
+        let start = try XCTUnwrap(board.geometry.frame(.card(first)))
         let waiting = try XCTUnwrap(board.geometry.frame(.column(BoardState.blocked)))
         send(.leftMouseDown, CGPoint(x: start.midX, y: start.midY))
         send(.leftMouseDragged, CGPoint(x: start.midX + 20, y: start.midY))
@@ -1824,5 +1825,207 @@ final class BoardModelTests: XCTestCase {
         await settle("panel shrinks after drop") {
             (board.geometry.frame(.project(one))?.height ?? beforeOne.height) < beforeOne.height - 20
         }
+    }
+
+    /// `BoardHoverArea` enforces mutual exclusion per `BoardGeometry` so two
+    /// column headings or New Session buttons cannot stay lit at once.
+    func testBoardHoverAreaIsMutuallyExclusive() async throws {
+        await open([("a", 1)], project: { _ in "/p/acme" })
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 500),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: BoardView(board: board))
+        window.setFrameOrigin(NSPoint(x: -9000, y: -9000)); window.orderBack(nil)
+        defer { window.close() }
+
+        let a = BoardHoverArea.TrackerView()
+        let b = BoardHoverArea.TrackerView()
+        var aLit = false, bLit = false
+        a.geometry = board.geometry; a.onHover = { aLit = $0 }
+        b.geometry = board.geometry; b.onHover = { bLit = $0 }
+        window.contentView?.addSubview(a)
+        window.contentView?.addSubview(b)
+        let dummy = try XCTUnwrap(NSEvent.enterExitEvent(
+            with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+
+        a.mouseEntered(with: dummy)
+        XCTAssertTrue(aLit)
+        XCTAssertFalse(bLit)
+
+        b.mouseEntered(with: dummy)
+        XCTAssertFalse(aLit, "entering a second hover tracker must clear the previous one")
+        XCTAssertTrue(bLit)
+    }
+
+    /// ⌘F routes through KeyCatcher on the Board, closes any open composer,
+    /// filters cards across collapsed projects without mutating fold state,
+    /// and clears cleanly on close.
+    func testBoardSearchFiltersCardsAndClosesCleanly() async throws {
+        await open([("auth", 1), ("billing", 1)], project: { $0 == "auth" ? "/p/acme-api" : "/p/storefront" })
+        // Open a composer with draft text first, then trigger ⌘F through KeyCatcher.
+        board.compose(in: BoardState.inProgress)
+        board.composer?.text = "unfinished note"
+
+        let catcher = KeyCatcher.Coordinator()
+        let cmdF = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: 0, windowNumber: 0,
+            context: nil, characters: "f", charactersIgnoringModifiers: "f", isARepeat: false, keyCode: 3))
+        XCTAssertTrue(catcher.handle(cmdF, app), "⌘F must be handled on the Board")
+        XCTAssertTrue(board.searchPresented)
+        XCTAssertNil(board.composer, "opening search must close an open composer so search keys don't act on it")
+        XCTAssertEqual(board.state.planned.map(\.text), ["unfinished note"], "non-empty composer text is kept as a draft")
+
+        // Collapse both projects, then search: matches must be shown without mutating foldedProjects.
+        board.collapseAllProjects()
+        XCTAssertTrue(board.allProjectsFolded)
+        board.searchQuery = "acme auth"
+        XCTAssertEqual(cards(BoardState.inProgress), [card("auth")])
+        let shown = board.snapshot.columns.first { $0.id == BoardState.inProgress }?.shown.map(\.id) ?? []
+        XCTAssertEqual(shown, [card("auth")], "search matches inside collapsed projects must be visible")
+        XCTAssertTrue(board.allProjectsFolded, "searching must not mutate saved foldedProjects")
+
+        board.searchQuery = "storefront"
+        XCTAssertEqual(cards(BoardState.inProgress), [card("billing")])
+
+        board.closeSearch()
+        XCTAssertFalse(board.searchPresented)
+        XCTAssertEqual(board.searchQuery, "")
+        let restored = Set(cards(BoardState.inProgress))
+        XCTAssertTrue(restored.contains(card("auth")))
+        XCTAssertTrue(restored.contains(card("billing")))
+    }
+
+    /// Overflow `N More` standout picks the highest-priority status among hidden projects.
+    func testProjectScopeOverflowStandoutPriority() {
+        let p1 = Fixture.key("/p/one"), p2 = Fixture.key("/p/two"), p3 = Fixture.key("/p/three")
+        XCTAssertNil(ProjectScope.standout(in: [p1, p2], standouts: [:]))
+        XCTAssertEqual(ProjectScope.standout(in: [p1, p2], standouts: [p1: .working]), .working)
+        XCTAssertEqual(ProjectScope.standout(in: [p1, p2], standouts: [p1: .working, p2: .finished]), .finished)
+        XCTAssertEqual(ProjectScope.standout(in: [p1, p2, p3], standouts: [p1: .working, p2: .finished, p3: .needsYou]), .needsYou)
+    }
+
+    /// Collapse All / Expand All and Hide Empty Columns update snapshot and fire
+    /// objectWillChange cleanly, and old saved JSON without `hides_empty_columns`
+    /// defaults to false.
+    func testDisplayCollapseAllAndHideEmptyColumns() async throws {
+        await open([("a", 1), ("b", 1)], project: { $0 == "a" ? "/p/one" : "/p/two" })
+        XCTAssertFalse(board.allProjectsFolded)
+        board.collapseAllProjects()
+        XCTAssertTrue(board.allProjectsFolded)
+        XCTAssertTrue(board.anyProjectFolded)
+        board.expandAllProjects()
+        XCTAssertFalse(board.anyProjectFolded)
+
+        XCTAssertFalse(board.snapshot.hidesEmptyColumns)
+        var changed = false
+        let sub = board.objectWillChange.sink { changed = true }
+        defer { sub.cancel() }
+        board.toggleHidesEmptyColumns()
+        XCTAssertTrue(changed, "toggling Hide Empty Columns must publish objectWillChange")
+        XCTAssertTrue(board.snapshot.hidesEmptyColumns)
+        let visible = BoardPage.visibleColumns(board: board, drag: board.drag)
+        XCTAssertEqual(visible.map(\.id), [BoardState.inProgress], "empty columns hidden when toggle is on")
+
+        let decodedOld = try BoardState.decode(#"{"groups_by_project":true}"#)
+        XCTAssertFalse(decodedOld.hidesEmptyColumns)
+    }
+
+    /// When Hide Empty Columns is on, a small slip OR a straight-down reorder
+    /// drag (>24pt vertically, <24pt sideways) from either the leftmost column
+    /// or the right edge of a later column stays inside its source column even
+    /// after empty columns appear and narrow the lanes; column drag only includes
+    /// visible columns.
+    func testHideEmptyColumnsDragSlipAndColumnDragSafety() async throws {
+        await open([("a1", 0.1), ("a2", 0.2), ("b", 0.3)], project: { _ in "/p/one" })
+        board.move([card("b")], to: BoardState.later, undoManager: nil)
+        board.toggleHidesEmptyColumns()
+
+        let host = NSHostingView(rootView: BoardView(board: board))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1400, height: 600),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        window.setFrameOrigin(NSPoint(x: -9000, y: -9000))
+        window.orderBack(nil)
+
+        await settle("cards placed") {
+            board.geometry.frame(.card(card("a1"))) != nil
+                && board.geometry.frame(.card(card("a2"))) != nil
+                && board.geometry.frame(.card(card("b"))) != nil
+                && board.geometry.frame(.column(BoardState.later)) != nil
+        }
+
+        func send(_ type: NSEvent.EventType, _ point: CGPoint) {
+            NSApp.sendEvent(NSEvent.mouseEvent(with: type, location: board.geometry.root!.convert(point, to: nil), modifierFlags: [],
+                                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                               context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+        }
+
+        // 1. Straight-down 80pt drag on top card of leftmost In Progress column,
+        // grabbed near its right edge (x > 400 where Needs Reply appears once narrowed):
+        // must stay in In Progress and reorder vertically below a2.
+        let topInProgress = try XCTUnwrap(cards(BoardState.inProgress).first)
+        let otherInProgress = try XCTUnwrap(cards(BoardState.inProgress).last)
+        let aStart = try XCTUnwrap(board.geometry.frame(.card(topInProgress)))
+        let aGrab = CGPoint(x: aStart.maxX - 40, y: aStart.midY)
+        send(.leftMouseDown, aGrab)
+        send(.leftMouseDragged, CGPoint(x: aGrab.x, y: aGrab.y + 80))
+        try? await Task.sleep(for: .milliseconds(100))
+        send(.leftMouseUp, CGPoint(x: aGrab.x, y: aGrab.y + 80))
+        await settle("inProgress vertical reorder dropped") { !board.drag.active }
+        XCTAssertEqual(cards(BoardState.inProgress), [otherInProgress, topInProgress],
+                       "straight-down drag in leftmost column must reorder vertically, not jump to Needs Reply")
+        XCTAssertTrue(cards(BoardState.needsReply).isEmpty)
+
+        // 2. Straight-down 60pt drag from the right edge of Later (where Done appears):
+        // must stay in Later and never drop into Done.
+        await settle("later card placed") { board.geometry.frame(.card(card("b"))) != nil }
+        let bStart = try XCTUnwrap(board.geometry.frame(.card(card("b"))))
+        let bGrab = CGPoint(x: bStart.maxX - 40, y: bStart.midY)
+        send(.leftMouseDown, bGrab)
+        send(.leftMouseDragged, CGPoint(x: bGrab.x, y: bGrab.y + 60))
+        try? await Task.sleep(for: .milliseconds(100))
+        send(.leftMouseUp, CGPoint(x: bGrab.x, y: bGrab.y + 60))
+        await settle("later straight-down dropped") { !board.drag.active }
+        XCTAssertEqual(cards(BoardState.later), [card("b")], "straight-down drag from Later must not drop into Done")
+        XCTAssertTrue(cards(BoardState.done).isEmpty)
+
+        // 3. Column drag when empty columns are hidden only includes visible columns.
+        let laterFrame = try XCTUnwrap(board.geometry.frame(.column(BoardState.later)))
+        let event = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDragged, location: board.geometry.root!.convert(CGPoint(x: laterFrame.midX, y: laterFrame.minY + 10), to: nil),
+            modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        board.drag.beginColumn(BoardState.later, from: CGPoint(x: laterFrame.midX, y: laterFrame.minY + 10), event: event, undoManager: nil)
+        XCTAssertEqual(board.drag.column?.order, [BoardState.inProgress, BoardState.later])
+        board.drag.cancel()
+    }
+
+    /// Grouped project cells cap quiet cards at `BoardLayout.groupedCellCap`
+    /// while keeping active, selected, or drop-gap items above the fold, and
+    /// `expandCell` / `ensureCellExpanded` reveal the hidden cards.
+    func testProjectCellCappedItemsKeepsActiveAndSelectedAboveFold() async throws {
+        await open((1...8).map { ("c\($0)", Double($0) * 0.1) }, project: { _ in "/p/one" })
+        let cards = board.snapshot.columns.first { $0.id == BoardState.inProgress }!.cards
+        XCTAssertEqual(cards.count, 8)
+        let items: [BoardSection.Item] = cards.map(BoardSection.Item.card) + [.gap(90)]
+        let lastID = cards[7].id
+
+        let slice = ProjectCell.cappedItems(items, cap: BoardLayout.groupedCellCap, expanded: false) { $0.id == lastID }
+        XCTAssertEqual(slice.hidden, 1, "6 capped cards + 1 kept selected card leaves 1 hidden")
+        XCTAssertTrue(slice.shown.contains { if case .card(let c) = $0 { c.id == lastID } else { false } })
+        XCTAssertTrue(slice.shown.contains { if case .gap = $0 { true } else { false } })
+
+        let expanded = ProjectCell.cappedItems(items, cap: BoardLayout.groupedCellCap, expanded: true) { _ in false }
+        XCTAssertEqual(expanded.hidden, 0)
+        XCTAssertEqual(expanded.shown.count, items.count)
+
+        let project = Fixture.key("/p/one")
+        let key = BoardModel.CellKey(project: project, column: BoardState.inProgress)
+        XCTAssertFalse(board.expandedCells.contains(key))
+        board.ensureCellExpanded(for: lastID)
+        XCTAssertTrue(board.expandedCells.contains(key), "revealing a card auto-expands its capped cell")
     }
 }

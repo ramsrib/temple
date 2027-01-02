@@ -1469,8 +1469,8 @@ defaults: **File** carries the session lifecycle (New Claude Code Session, New C
 Code Session in Project…, each with its other-agent variant named the same
 way, Reopen Closed Tab, Close Tab) in place of
 New Window, each new-session item beside its `⌥` other-agent variant; **Edit** replaces the system Find submenu with Find in Terminal
-(`⌘F`, retitled Find in History on the History tab), Find Next and Find
-Previous, disabled when no terminal is showing; **View** owns Toggle Sidebar
+(`⌘F`, retitled Find in History on the History tab and Find in Board on the Board, disabled elsewhere), Find Next and Find
+Previous (disabled when no terminal is showing); **View** owns Toggle Sidebar
 at `⌘B` plus the palette, Session History, Refresh History (`⌘R`, on the
 History tab; Check for Claude Code, Codex, and Antigravity Again on Settings; plain Refresh, disabled, elsewhere), Archived Sessions, home, and shortcuts card; a **Project** menu mirrors the switcher and project
 cycling; **Window** carries Show Previous / Next Tab; **Settings…** and **Manage Hosts…** sit in the app menu. Menu items call the same actions
@@ -1493,7 +1493,7 @@ of truth.
 | **⌥⌘[ / ⌥⌘]** | Previous / next project; returns to the session last used there. |
 | **⌘Q** | Quit, draining every agent first; closing the window does the same. Asks first if an agent is mid-task. Agents on a host keep running. |
 | **⌘P** | Project switcher (hold ⌘, tap P to walk, release to land). |
-| **⌘F** | Find in the active terminal (bar over the top-right corner); on the History tab, its search. |
+| **⌘F** | Find in the active terminal (bar over the top-right corner); on the History tab or Board, its search. |
 | **⌘G / ⌘⇧G** | Next / previous match while the find bar is open. |
 | **⌘K / ⌘⇧P** | Command palette (`⌘⇧P` as in Cursor and VS Code): open sessions in the order you last visited them when empty; ranked search over everything when typed. |
 | **⌘⇧B** | The Board. Opens or focuses it; pressed on it, stays. |

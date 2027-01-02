@@ -30,6 +30,12 @@ struct BoardView: View {
                         Button("Show All") { board.showAllColumns() }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if board.isSearching, board.snapshot.columns.filter({ !$0.collapsed }).allSatisfy({ $0.count == 0 }) {
+                    VStack(spacing: 10) {
+                        Text("No matching cards").font(.system(size: 13)).foregroundStyle(.secondary)
+                        Button("Clear Search") { board.closeSearch() }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     BoardPage(board: board, drag: drag, width: laidOut(for: width), viewportWidth: settledWidth ?? width).equatable()
                         .frame(width: width, alignment: .leading)
@@ -47,7 +53,7 @@ struct BoardView: View {
         // background and the line below it, as in History.
         .background(Palette.panelBackground, ignoresSafeAreaEdges: [])
         .overlay(alignment: .topLeading) { floating }
-        .overlay(alignment: .bottom) { notice }
+        .overlay(alignment: .bottom) { bottomBar }
         .overlay { if board.composer?.expanded == true { LargeComposer(board: board) } }
         .onChange(of: overlayActive) { _, active in if active { board.peek = nil } }
         .onChange(of: board.reveal) { reveal() }
@@ -65,7 +71,8 @@ struct BoardView: View {
     /// Columns at their narrowest scroll sideways and are the same on a page
     /// of any width, so there is nothing to lay out again.
     private func laidOut(for width: CGFloat) -> CGFloat {
-        let columns = board.snapshot.columns.count { !$0.collapsed } + (board.renaming?.isNew == true ? 1 : 0)
+        let shown = BoardPage.visibleColumns(board: board, drag: drag)
+        let columns = shown.count + (board.renaming?.isNew == true ? 1 : 0)
         let least = BoardLayout.least(columns)
         return width <= least ? least : max(least, settledWidth ?? width)
     }
@@ -110,8 +117,9 @@ struct BoardView: View {
         }
     }
 
-    private var notice: some View {
-        Group {
+    private var bottomBar: some View {
+        let selected = board.selectedInOrder
+        return Group {
             if let notice = board.notice {
                 HStack(spacing: 10) {
                     Text(notice.text).font(.system(size: 12, weight: .medium)).lineLimit(1)
@@ -136,9 +144,76 @@ struct BoardView: View {
                 .padding(.horizontal, 20)
                 .padding(.bottom, 22)
                 .transition(.opacity)
+            } else if selected.count > 1, !drag.active {
+                bulkActionBar(ids: selected)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 22)
+                    .transition(.opacity)
             }
         }
         .animation(.easeOut(duration: 0.15), value: board.notice)
+        .animation(.easeOut(duration: 0.15), value: selected.count > 1 && !drag.active)
+    }
+
+    private func bulkActionBar(ids: [BoardCardID]) -> some View {
+        let planned = ids.compactMap(\.planned)
+        let allPlanned = !ids.isEmpty && planned.count == ids.count
+        let tabs = board.closableTabs(ids)
+        return HStack(spacing: 8) {
+            Text("\(ids.count) selected")
+                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                .padding(.trailing, 2)
+            Rectangle().fill(Palette.hairline).frame(width: 1, height: 14)
+            Menu {
+                ForEach(board.snapshot.columns) { column in
+                    Button(column.name) { board.move(ids, to: column.id, undoManager: undoManager) }
+                        .disabled(column.id == BoardState.done && allPlanned)
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text("Move To")
+                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                }
+                .font(.system(size: 12, weight: .medium))
+                .padding(.horizontal, 8).frame(height: 24)
+            }
+            .menuStyle(.button)
+            .buttonStyle(QuietButtonStyle())
+            .menuIndicator(.hidden)
+            .fixedSize()
+            if !tabs.isEmpty {
+                Button { board.closeTabs(tabs, undoManager: undoManager) } label: {
+                    Text(tabs.count == 1 ? "Close Tab" : "Close \(tabs.count) Tabs")
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 8).frame(height: 24)
+                }
+                .buttonStyle(QuietButtonStyle())
+                .help(tabs.count < ids.count
+                      ? "\(tabs.count) of \(ids.count) have open tabs. Sessions are kept."
+                      : "Close open tabs. Sessions are kept.")
+            }
+            Button {
+                if allPlanned { board.deleteCards(planned, undoManager: undoManager) }
+                else { board.move(ids, to: BoardState.done, undoManager: undoManager) }
+            } label: {
+                Text(allPlanned ? "Delete Drafts" : "Move to Done")
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 8).frame(height: 24)
+            }
+            .buttonStyle(QuietButtonStyle())
+            Button { board.clearSelection() } label: {
+                Image(systemName: "xmark").font(.system(size: 10.5, weight: .semibold))
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(QuietButtonStyle())
+            .help("Clear selection (Esc)")
+            .accessibilityLabel("Clear selection")
+        }
+        .padding(.leading, 14).padding(.trailing, 6)
+        .frame(height: 36)
+        .background(Palette.floatingSurface, in: Capsule())
+        .overlay(Capsule().strokeBorder(Palette.hairline))
+        .shadow(color: .black.opacity(0.16), radius: 14, y: 4)
     }
 }
 
@@ -173,7 +248,7 @@ private func revealLazyCard(board: BoardModel, reveal: BoardModel.Reveal,
 
 /// The columns and their cards. Equal while its width is: what moves around
 /// it (the sidebar) must not have it worked out again.
-private struct BoardPage: View, Equatable {
+struct BoardPage: View, Equatable {
     @ObservedObject var board: BoardModel
     @ObservedObject var drag: BoardDrag
     let width: CGFloat
@@ -189,9 +264,21 @@ private struct BoardPage: View, Equatable {
 
     // MARK: Columns
 
+    /// Columns currently shown on the page. When `hidesEmptyColumns` is on,
+    /// empty columns stay out of the way until a card is dragged, composed, or
+    /// renamed there.
+    static func visibleColumns(board: BoardModel, drag: BoardDrag) -> [BoardSnapshot.Column] {
+        let uncollapsed = board.snapshot.columns.filter { !$0.collapsed }
+        guard board.snapshot.hidesEmptyColumns, drag.cards == nil else { return uncollapsed }
+        let nonEmpty = uncollapsed.filter {
+            $0.count > 0 || board.composer?.column == $0.id || board.renaming?.column == $0.id
+        }
+        return nonEmpty.isEmpty ? uncollapsed : nonEmpty
+    }
+
     /// The shown columns in the order to draw them, and where each goes.
     private func layout(width: CGFloat) -> (order: [String], frames: [String: CGRect], columns: [String: BoardSnapshot.Column]) {
-        let shown = board.snapshot.columns.filter { !$0.collapsed }
+        let shown = Self.visibleColumns(board: board, drag: drag)
         var order = drag.column?.order ?? shown.map(\.id)
         if board.renaming?.isNew == true {
             order.insert("", at: order.last == BoardState.done ? order.count - 1 : order.count)
@@ -307,7 +394,12 @@ private struct BoardPage: View, Equatable {
     /// The projects with a card, in the sidebar's order, and the one a card
     /// is being written for.
     private var shownProjects: [ProjectKey?] {
-        var projects = board.snapshot.projects.filter { board.filter.isEmpty || board.filter.contains($0) }.map(Optional.some)
+        let searching = board.isSearching
+        var projects = board.snapshot.projects.filter { project in
+            guard board.filter.isEmpty || board.filter.contains(project) else { return false }
+            if searching { return (board.snapshot.projectSummaries[project]?.count ?? 0) > 0 }
+            return true
+        }.map(Optional.some)
         if let composer = board.composer, let project = composer.project, !projects.contains(project) { projects.insert(project, at: 0) }
         if (board.snapshot.projectSummaries[nil]?.count ?? 0) > 0 { projects.append(nil) }
         return projects
@@ -382,6 +474,8 @@ enum BoardLayout {
     static let projectBar: CGFloat = 42
     /// Between two projects: more than between anything inside one.
     static let projectGap: CGFloat = 22
+    /// Grouped cells show this many cards before offering a quiet "Show N more".
+    static let groupedCellCap = 6
 
     /// The width of so many columns at their narrowest.
     static func least(_ columns: Int) -> CGFloat {
@@ -415,24 +509,37 @@ private struct InHand: ViewModifier {
 
 // MARK: - Header
 
-/// Which projects are shown, at the left; at the right, a new column, and how
-/// the page is laid out and which columns it has.
+/// Which projects are shown, at the left; at the right, search, a new column,
+/// and how the page is laid out and which columns it has.
 private struct BoardHeader: View {
     @ObservedObject var board: BoardModel
     let width: CGFloat
 
-    /// Reserve space for Add Column, Display, spacing and horizontal padding.
-    private static let trailingBudget: CGFloat = 260
+    private var trailingBudget: CGFloat {
+        (board.searchPresented || board.isSearching) ? 452 : 292
+    }
 
     var body: some View {
         let projects = board.snapshot.projects
-        let available = max(0, width - Self.trailingBudget)
+        let available = max(0, width - trailingBudget)
         let showing = ProjectScope.fittingCount(projects: projects, standouts: board.snapshot.standouts,
                                                 filter: board.filter, availableWidth: available)
         HStack(spacing: 8) {
             ProjectScope(board: board, projects: projects, standouts: board.snapshot.standouts,
                          filter: board.filter, showing: showing, availableWidth: available).equatable()
-            Spacer(minLength: 16)
+            Spacer(minLength: 12)
+            if board.searchPresented || board.isSearching {
+                BoardSearchField(board: board)
+            } else {
+                Button { board.openSearch() } label: {
+                    Image(systemName: "magnifyingglass").font(.system(size: 12))
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(QuietButtonStyle())
+                .fixedSize()
+                .help("Find in Board (⌘F)")
+                .accessibilityLabel("Find in Board")
+            }
             Button { board.addColumn() } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "plus").font(.system(size: 11, weight: .medium))
@@ -462,6 +569,58 @@ private struct BoardHeader: View {
     }
 }
 
+/// Compact inline filter field for the Board (`⌘F`).
+private struct BoardSearchField: View {
+    @ObservedObject var board: BoardModel
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            TextField("", text: $board.searchQuery)
+                .plainCommandField()
+                .font(.system(size: 12.5))
+                .focused($focused)
+                .accessibilityLabel("Find in Board")
+                .background(alignment: .leading) {
+                    if board.searchQuery.isEmpty {
+                        Text("Search cards").font(.system(size: 12.5)).foregroundStyle(.tertiary)
+                            .padding(.leading, 2).accessibilityHidden(true)
+                    }
+                }
+                .onExitCommand { board.closeSearch() }
+            Button { board.closeSearch() } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Palette.quietText)
+            }
+            .buttonStyle(.plain)
+            .help("Clear search (Esc)")
+            .accessibilityLabel("Clear search")
+        }
+        .padding(.horizontal, 8)
+        .frame(width: 176, height: 28)
+        .background(Palette.controlFill, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+            .strokeBorder(focused ? Palette.quietText.opacity(0.6) : Palette.hairline, lineWidth: 0.75))
+        .onAppear { claimFocusIfRequested() }
+        .onDisappear { board.searchFocused = false }
+        .onChange(of: board.searchFocusSerial) { _, _ in claimFocusIfRequested() }
+        .onChange(of: focused) { _, isFocused in
+            board.searchFocused = isFocused
+            if isFocused { OverlayFocus.suppressActiveFieldEditor(in: NSApp.keyWindow) }
+        }
+    }
+
+    private func claimFocusIfRequested() {
+        guard board.searchFocusSerial > board.lastClaimedSearchFocusSerial else { return }
+        board.lastClaimedSearchFocusSerial = board.searchFocusSerial
+        FieldFocus.claim { focused = true }
+    }
+}
+
 /// How the page is laid out, in one panel that stays open: the Board changes
 /// behind it with every click.
 private struct DisplayPanel: View {
@@ -470,11 +629,33 @@ private struct DisplayPanel: View {
     var body: some View {
         let hidden = board.snapshot.columns.contains(where: \.collapsed)
         VStack(alignment: .leading, spacing: 0) {
-            LayoutSwitch(grouped: board.state.groupsByProject) { board.toggleGrouping() }
-                // One project is not grouped by project.
-                .disabled(board.filter.count == 1)
-                .opacity(board.filter.count == 1 ? 0.45 : 1)
-                .padding(12)
+            VStack(spacing: 8) {
+                LayoutSwitch(grouped: board.state.groupsByProject) { board.toggleGrouping() }
+                    // One project is not grouped by project.
+                    .disabled(board.filter.count == 1)
+                    .opacity(board.filter.count == 1 ? 0.45 : 1)
+                if board.snapshot.grouped, !board.snapshot.projects.isEmpty {
+                    let disableCollapse = board.isSearching || board.allProjectsFolded
+                    let disableExpand = board.isSearching || !board.anyProjectFolded
+                    HStack(spacing: 6) {
+                        Button("Collapse Projects") { board.collapseAllProjects() }
+                            .buttonStyle(QuietButtonStyle())
+                            .font(.system(size: 12))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 26)
+                            .disabled(disableCollapse)
+                            .opacity(disableCollapse ? 0.45 : 1)
+                        Button("Expand Projects") { board.expandAllProjects() }
+                            .buttonStyle(QuietButtonStyle())
+                            .font(.system(size: 12))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 26)
+                            .disabled(disableExpand)
+                            .opacity(disableExpand ? 0.45 : 1)
+                    }
+                }
+            }
+            .padding(12)
             Rectangle().fill(Palette.hairline).frame(height: 1)
             VStack(spacing: 2) {
                 HStack {
@@ -486,12 +667,23 @@ private struct DisplayPanel: View {
                 }
                 .frame(height: 26)
                 ForEach(board.snapshot.columns) { column in
+                    let jumpable = !column.collapsed && (!board.snapshot.hidesEmptyColumns || column.count > 0)
                     HStack {
-                        Text(column.name).font(.system(size: 13)).lineLimit(1)
-                        Text("\(column.count)").font(.system(size: 11.5).monospacedDigit()).foregroundStyle(Palette.quietText)
-                        // The only sign of an agent in a column out of sight.
-                        if column.collapsed, let status = column.standout { StatusDot(status: status) }
-                        Spacer(minLength: 12)
+                        Button {
+                            if jumpable { board.scrollToColumn(column.id) }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(column.name).font(.system(size: 13)).lineLimit(1)
+                                Text("\(column.count)").font(.system(size: 11.5).monospacedDigit()).foregroundStyle(Palette.quietText)
+                                // The only sign of an agent in a column out of sight.
+                                if column.collapsed, let status = column.standout { StatusDot(status: status) }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!jumpable)
+                        .help(jumpable ? "Scroll to \(column.name)" : "")
                         Toggle(column.name, isOn: Binding(get: { !column.collapsed }, set: { board.showColumn(column.id, $0) }))
                             .toggleStyle(.switch).controlSize(.mini).labelsHidden()
                             .tint(Palette.accent)
@@ -501,6 +693,19 @@ private struct DisplayPanel: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
+            Rectangle().fill(Palette.hairline).frame(height: 1)
+            HStack {
+                Text("Hide Empty Columns").font(.system(size: 13))
+                Spacer(minLength: 12)
+                Toggle("Hide Empty Columns", isOn: Binding(
+                    get: { board.snapshot.hidesEmptyColumns },
+                    set: { if $0 != board.snapshot.hidesEmptyColumns { board.toggleHidesEmptyColumns() } }
+                ))
+                .toggleStyle(.switch).controlSize(.mini).labelsHidden()
+                .tint(Palette.accent)
+            }
+            .frame(height: 36)
+            .padding(.horizontal, 14)
         }
         .frame(width: 264)
     }
@@ -554,11 +759,22 @@ struct ProjectScope: View, Equatable {
                 let hidden = projects.dropFirst(count)
                 let chosen = hidden.filter(filter.contains)
                 let label = chosen.count == 1 ? chosen[0].name : chosen.isEmpty ? "\(hidden.count) More" : "\(chosen.count) Selected"
-                total += 2 + 22 + textWidth(label, attributes: labelAttributes) + 5 + 10
+                let dotW: CGFloat = Self.standout(in: hidden, standouts: standouts) != nil ? 11 : 0
+                total += 2 + 22 + textWidth(label, attributes: labelAttributes) + dotW + 5 + 10
             }
             if total <= availableWidth { return count }
         }
         return 0
+    }
+
+    /// Highest-priority standout status among overflow projects (`needsYou` >
+    /// `finished` > `working`) so an agent waiting in a hidden project stays visible.
+    static func standout<S: Sequence>(in hidden: S, standouts: [ProjectKey: BoardCard.Status]) -> BoardCard.Status? where S.Element == ProjectKey {
+        let statuses = hidden.compactMap { standouts[$0] }
+        for status in [BoardCard.Status.needsYou, .finished, .working] where statuses.contains(status) {
+            return status
+        }
+        return nil
     }
 
     var body: some View {
@@ -596,6 +812,7 @@ struct ProjectScope: View, Equatable {
 
     private func more(_ hidden: [ProjectKey], maxWidth: CGFloat?) -> some View {
         let chosen = hidden.filter(filter.contains)
+        let overflowStatus = Self.standout(in: hidden, standouts: standouts)
         return Menu {
             ForEach(hidden, id: \.self) { project in
                 Toggle(project.displayName, isOn: Binding(get: { filter.contains(project) },
@@ -606,6 +823,7 @@ struct ProjectScope: View, Equatable {
                 Text(chosen.count == 1 ? chosen[0].name : chosen.isEmpty ? "\(hidden.count) More" : "\(chosen.count) Selected")
                     .lineLimit(1)
                     .truncationMode(.middle)
+                if let overflowStatus { StatusDot(status: overflowStatus) }
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
             }
             .padding(.horizontal, 10)
@@ -850,18 +1068,13 @@ private struct ColumnHeading: View {
                 ColumnTitle(column: column)
                 // The same room on both sides, so the buttons that come and
                 // go at the ends never move the name off the middle.
-                .padding(.horizontal, 62)
+                .padding(.horizontal, alone ? 36 : 62)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay {
                     BoardMouse(geometry: board.geometry, onPress: { _ in board.clearSelection() },
                                onDoubleClick: { board.renaming = .init(column: column.id, isNew: false) },
                                onDrag: { board.drag.beginColumn(column.id, from: $0, event: $1, undoManager: undoManager) })
                         .contextMenu { ColumnMenu(board: board, column: column) }
-                }
-                .overlay(alignment: .leading) {
-                    HeadButton(symbol: "eye.slash", help: "Hide \(column.name)") { board.showColumn(column.id, false) }
-                        .opacity(lit ? 1 : 0)
-                        .padding(.leading, 8)
                 }
                 .overlay(alignment: .trailing) {
                     HStack(spacing: 2) {
@@ -975,7 +1188,7 @@ private struct ProjectPanel: View {
     let items: [String: [BoardSection.Item]]
     @Environment(\.overlayActive) private var overlayActive
 
-    private var folded: Bool { project.map(board.state.foldedProjects.contains) ?? false }
+    private var folded: Bool { !board.isSearching && (project.map(board.state.foldedProjects.contains) ?? false) }
     /// A card stays in its project: while one is in hand, the others step back.
     private var aside: Bool { drag.cards.map { $0.lead.project != project } ?? false }
     /// Holds the source project's height while dragging out of its tallest
@@ -1017,7 +1230,7 @@ private struct ProjectPanel: View {
             StickyProjectBarHost(
                 geometry: board.geometry,
                 bar: ProjectBar(board: board, project: project, summary: summary, viewportWidth: viewportWidth,
-                                folded: folded, overlayActive: overlayActive, order: order, frames: frames)
+                                folded: folded, isSearching: board.isSearching, overlayActive: overlayActive, order: order, frames: frames)
             )
         }
         .opacity(aside ? 0.4 : 1)
@@ -1048,14 +1261,22 @@ private struct StickyProjectBarHost: NSViewRepresentable {
         private var lastBar: ProjectBar
         private let cornerCover = CornerCoverView()
         private let hostingView: NSHostingView<ProjectBar>
+        private let bottomLine = HairlineView()
+        private let addButton = AddButton()
+        private var barHovering = false
+        private var addButtonHovering = false
 
         init(geometry: BoardGeometry, bar: ProjectBar) {
             self.geometry = geometry
             self.lastBar = bar
             self.hostingView = NSHostingView(rootView: bar)
             super.init(frame: .zero)
+            hostingView.wantsLayer = true
             addSubview(cornerCover)
             addSubview(hostingView)
+            addSubview(bottomLine)
+            addSubview(addButton)
+            configureBarHover()
         }
 
         required init?(coder: NSCoder) { fatalError() }
@@ -1064,8 +1285,28 @@ private struct StickyProjectBarHost: NSViewRepresentable {
 
         override func hitTest(_ point: NSPoint) -> NSView? {
             let local = convert(point, from: superview)
+            if !addButton.isHidden, addButton.frame.contains(local) {
+                return addButton.hitTest(local)
+            }
             guard hostingView.frame.contains(local) else { return nil }
             return hostingView.hitTest(local)
+        }
+
+        private func configureBarHover() {
+            var wired = lastBar
+            wired.onHoverChange = { [weak self] hovering in
+                self?.barHovering = hovering
+                self?.updateAddButton()
+            }
+            hostingView.rootView = wired
+            addButton.onClick = { [weak self] in
+                guard let self, let project = self.lastBar.project else { return }
+                self.lastBar.board.compose(for: project)
+            }
+            addButton.onHoverChange = { [weak self] hovering in
+                self?.addButtonHovering = hovering
+                self?.updateAddButton()
+            }
         }
 
         func update(geometry: BoardGeometry, bar: ProjectBar) {
@@ -1076,7 +1317,7 @@ private struct StickyProjectBarHost: NSViewRepresentable {
             }
             if lastBar != bar {
                 lastBar = bar
-                hostingView.rootView = bar
+                configureBarHover()
             }
             reposition()
         }
@@ -1101,6 +1342,11 @@ private struct StickyProjectBarHost: NSViewRepresentable {
             reposition()
         }
 
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            reposition()
+        }
+
         private func register() {
             geometry.registerStickyY(self) { [weak self] in self?.reposition() }
         }
@@ -1117,6 +1363,7 @@ private struct StickyProjectBarHost: NSViewRepresentable {
             } else {
                 down = 0
             }
+            let pinned = down > 0
             let barFrame = NSRect(x: 0, y: down, width: width, height: BoardLayout.projectBar)
             if hostingView.frame != barFrame {
                 hostingView.frame = barFrame
@@ -1125,7 +1372,39 @@ private struct StickyProjectBarHost: NSViewRepresentable {
             if cornerCover.frame != coverFrame {
                 cornerCover.frame = coverFrame
             }
-            cornerCover.isHidden = down <= 0
+            cornerCover.isHidden = !pinned
+            let lineFrame = NSRect(x: 0, y: down + BoardLayout.projectBar - 1, width: width, height: 1)
+            if bottomLine.frame != lineFrame {
+                bottomLine.frame = lineFrame
+            }
+            bottomLine.isHidden = !pinned
+            if let layer = hostingView.layer {
+                let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                layer.masksToBounds = false
+                layer.shadowColor = NSColor.black.cgColor
+                layer.shadowRadius = 4
+                layer.shadowOffset = CGSize(width: 0, height: 2)
+                layer.shadowPath = pinned ? CGPath(rect: hostingView.bounds, transform: nil) : nil
+                layer.shadowOpacity = pinned ? (isDark ? 0.28 : 0.08) : 0
+            }
+            updateAddButton()
+        }
+
+        private func updateAddButton() {
+            let show = (barHovering || addButtonHovering) && !geometry.isScrolling && !lastBar.overlayActive && lastBar.project != nil
+            if !show {
+                addButtonHovering = false
+                addButton.resetHover()
+            }
+            addButton.isHidden = !show
+            guard show else { return }
+            if let project = lastBar.project { addButton.toolTip = "New Session in \(project.name)" }
+            let width = bounds.width
+            let scrollX = max(0, geometry.scrollView(.columns)?.contentView.bounds.origin.x ?? 0)
+            let visibleRight = min(width, scrollX + max(200, lastBar.viewportWidth - 2 * BoardLayout.inset))
+            let y = hostingView.frame.minY + (BoardLayout.projectBar - 24) / 2
+            let frame = NSRect(x: max(12, visibleRight - 34), y: y, width: 24, height: 24)
+            if addButton.frame != frame { addButton.frame = frame }
         }
 
         private final class CornerCoverView: NSView {
@@ -1141,6 +1420,72 @@ private struct StickyProjectBarHost: NSViewRepresentable {
                 effectiveAppearance.performAsCurrentDrawingAppearance {
                     layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
                 }
+            }
+        }
+
+        private final class HairlineView: NSView {
+            override init(frame frameRect: NSRect) {
+                super.init(frame: frameRect)
+                wantsLayer = true
+                layerContentsRedrawPolicy = .onSetNeedsDisplay
+            }
+            required init?(coder: NSCoder) { fatalError() }
+            override var wantsUpdateLayer: Bool { true }
+            override func hitTest(_ point: NSPoint) -> NSView? { nil }
+            override func updateLayer() {
+                let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                layer?.backgroundColor = NSColor(white: isDark ? 1 : 0, alpha: isDark ? 0.13 : 0.11).cgColor
+            }
+        }
+
+        private final class AddButton: NSButton {
+            var onClick: (() -> Void)?
+            var onHoverChange: ((Bool) -> Void)?
+            private var hoverTrackingArea: NSTrackingArea?
+
+            override init(frame frameRect: NSRect) {
+                super.init(frame: frameRect)
+                isBordered = false
+                bezelStyle = .regularSquare
+                title = ""
+                let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+                image = NSImage(systemSymbolName: "plus", accessibilityDescription: "New Session")?.withSymbolConfiguration(config)
+                contentTintColor = .secondaryLabelColor
+                toolTip = "New Session"
+                wantsLayer = true
+                layer?.cornerRadius = Radius.control
+                layer?.cornerCurve = .continuous
+                target = self
+                action = #selector(pressed)
+            }
+
+            required init?(coder: NSCoder) { fatalError() }
+
+            @objc private func pressed() { onClick?() }
+
+            func resetHover() {
+                contentTintColor = .secondaryLabelColor
+                layer?.backgroundColor = nil
+            }
+
+            override func updateTrackingAreas() {
+                super.updateTrackingAreas()
+                if let hoverTrackingArea { removeTrackingArea(hoverTrackingArea) }
+                let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self)
+                addTrackingArea(area)
+                hoverTrackingArea = area
+            }
+
+            override func mouseEntered(with event: NSEvent) {
+                contentTintColor = .labelColor
+                let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                layer?.backgroundColor = NSColor(white: isDark ? 1 : 0, alpha: isDark ? 0.10 : 0.06).cgColor
+                onHoverChange?(true)
+            }
+
+            override func mouseExited(with event: NSEvent) {
+                resetHover()
+                onHoverChange?(false)
             }
         }
     }
@@ -1219,6 +1564,11 @@ private struct StickyProjectLabelHost<Content: View>: NSViewRepresentable {
             reposition()
         }
 
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            reposition()
+        }
+
         private func register() {
             geometry.registerStickyX(self) { [weak self] in self?.reposition() }
         }
@@ -1252,15 +1602,17 @@ private struct ProjectBar: View, Equatable {
     let summary: BoardSnapshot.ProjectSummary
     let viewportWidth: CGFloat
     let folded: Bool
+    let isSearching: Bool
     let overlayActive: Bool
     let order: [String]
     let frames: [String: CGRect]
+    var onHoverChange: ((Bool) -> Void)?
     @State private var hovering = false
 
     /// The page asks at every step of a scroll or a slide.
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.project == b.project && a.summary == b.summary && a.viewportWidth == b.viewportWidth
-            && a.folded == b.folded && a.overlayActive == b.overlayActive && a.order == b.order && a.frames == b.frames
+            && a.folded == b.folded && a.isSearching == b.isSearching && a.overlayActive == b.overlayActive && a.order == b.order && a.frames == b.frames
     }
 
     /// The bar's colour, opaque.
@@ -1273,7 +1625,7 @@ private struct ProjectBar: View, Equatable {
     }
 
     private func toggle(_ keys: NSEvent.ModifierFlags = []) {
-        guard let project else { return }
+        guard !isSearching, let project else { return }
         if !folded { board.geometry.holdBar(of: project) }
         withAnimation(.easeOut(duration: 0.2)) {
             if keys.contains(.option) { board.toggleAllProjects(like: project) } else { board.toggleProject(project) }
@@ -1319,7 +1671,10 @@ private struct ProjectBar: View, Equatable {
                                content: labelContent.accessibilityHidden(true))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .overlay {
-            BoardMouse(geometry: board.geometry, onRelease: toggle, onDoubleClick: { toggle() }, onHover: { hovering = $0 })
+            BoardMouse(geometry: board.geometry, onRelease: toggle, onDoubleClick: { toggle() }, onHover: {
+                hovering = $0
+                onHoverChange?($0)
+            })
                 .contextMenu { if let project { menu(project) } }
         }
         .frame(height: BoardLayout.projectBar)
@@ -1341,8 +1696,11 @@ private struct ProjectBar: View, Equatable {
     @ViewBuilder
     private func menu(_ project: ProjectKey) -> some View {
         Button(folded ? "Expand" : "Collapse") { board.toggleProject(project) }
+            .disabled(isSearching)
         Button("Collapse Other Projects") { board.foldOthers(than: project) }
+            .disabled(isSearching)
         Button(folded ? "Expand All Projects" : "Collapse All Projects") { board.toggleAllProjects(like: project) }
+            .disabled(isSearching)
         Divider()
         Button("Show Only This Project") { board.filter = [project] }
         Button("New Session") { board.compose(for: project) }
@@ -1350,7 +1708,7 @@ private struct ProjectBar: View, Equatable {
 }
 
 /// Where a project and a column cross.
-private struct ProjectCell: View {
+struct ProjectCell: View {
     @ObservedObject var board: BoardModel
     let project: ProjectKey?
     let column: BoardSnapshot.Column
@@ -1360,10 +1718,50 @@ private struct ProjectCell: View {
     private var writing: Bool {
         board.composer.map { $0.column == column.id && $0.editing == nil && $0.project == project } ?? false
     }
+    private var expanded: Bool {
+        board.isSearching || board.expandedCells.contains(.init(project: project, column: column.id))
+    }
+
+    /// Shows the top `cap` cards plus any active (`working`/`needsYou`/`finished`),
+    /// selected, or edited card and any drop gap so tall project columns stay compact.
+    static func cappedItems(_ items: [BoardSection.Item], cap: Int, expanded: Bool,
+                            keep: (BoardCard) -> Bool) -> (shown: [BoardSection.Item], hidden: Int) {
+        guard !expanded else { return (items, 0) }
+        let cardCount = items.count { if case .card = $0 { true } else { false } }
+        guard cardCount > cap else { return (items, 0) }
+        var kept: [BoardSection.Item] = []
+        var takenCards = 0
+        var hidden = 0
+        for item in items {
+            switch item {
+            case .gap:
+                kept.append(item)
+            case .card(let card):
+                if takenCards < cap || keep(card) {
+                    kept.append(item)
+                    takenCards += 1
+                } else {
+                    hidden += 1
+                }
+            }
+        }
+        return (kept, hidden)
+    }
 
     var body: some View {
+        let editingID = board.composer?.editing.map(BoardCardID.planned)
+        let slice = Self.cappedItems(items, cap: BoardLayout.groupedCellCap, expanded: expanded) { card in
+            card.status == .working || card.status == .needsYou || card.status == .finished
+                || board.selection.contains(card.id) || card.id == editingID
+        }
         VStack(spacing: 8) {
-            BoardCards(board: board, column: column, grouped: true, items: items)
+            BoardCards(board: board, column: column, grouped: true, items: slice.shown)
+            if slice.hidden > 0 {
+                let total = items.count { if case .card = $0 { true } else { false } }
+                ShowMoreCardsButton(geometry: board.geometry, total: total) {
+                    board.expandCell(project: project, column: column.id)
+                }
+            }
             // Where the + was.
             if writing { ComposerView(board: board) } else if writes { add }
         }
@@ -1377,8 +1775,31 @@ private struct ProjectCell: View {
     }
 }
 
-/// As wide as a card, right after the last one: where the next will be. The
-/// same words always, faint until the pointer is on the button itself.
+private struct ShowMoreCardsButton: View {
+    let geometry: BoardGeometry
+    let total: Int
+    let action: () -> Void
+    @State private var hovering = false
+    @Environment(\.overlayActive) private var overlayActive
+
+    var body: some View {
+        let lit = hovering && !overlayActive
+        Button(action: action) {
+            Text("Show all \(total)")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(lit ? AnyShapeStyle(.primary) : AnyShapeStyle(Palette.quietText))
+                .frame(maxWidth: .infinity).frame(height: 26)
+                .background(lit ? Palette.hoverFill : .clear, in: RoundedRectangle(cornerRadius: CardFace.radius, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(BoardHoverArea(geometry: geometry) { hovering = $0 })
+    }
+}
+
+/// As wide as a card, right after the last one: where the next will be. Kept
+/// quiet at rest (no card box) so empty columns stay calm; surfaces softly on
+/// deliberate hover.
 private struct NewSessionButton: View {
     let geometry: BoardGeometry
     let action: () -> Void
@@ -1389,12 +1810,12 @@ private struct NewSessionButton: View {
         let lit = hovering && !overlayActive
         Button(action: action) {
             HStack(spacing: 5) {
-                Image(systemName: "plus").font(.system(size: 10.5, weight: .semibold))
-                Text("New Session").font(.system(size: 12, weight: .medium))
+                Image(systemName: "plus").font(.system(size: 10, weight: .semibold))
+                Text("New Session").font(.system(size: 11.5, weight: .medium))
             }
-            .foregroundStyle(lit ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
-            .frame(maxWidth: .infinity).frame(height: 30)
-            .background(CardFace.surface.opacity(lit ? 1 : 0.4), in: RoundedRectangle(cornerRadius: CardFace.radius, style: .continuous))
+            .foregroundStyle(lit ? AnyShapeStyle(.primary) : AnyShapeStyle(Palette.quietText.opacity(0.6)))
+            .frame(maxWidth: .infinity).frame(height: 28)
+            .background(lit ? Palette.hoverFill : .clear, in: RoundedRectangle(cornerRadius: CardFace.radius, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: CardFace.radius, style: .continuous).strokeBorder(Palette.hairline).opacity(lit ? 1 : 0))
             .contentShape(Rectangle())
         }
@@ -1626,14 +2047,14 @@ struct CardFace: View {
                     if let agent = card.agent {
                         WorkingMark(agent: agent, size: Self.mark, working: card.reportsWorking)
                             .grayscale(card.status == .exited ? 1 : 0)
-                            .opacity(card.hasTab || lit ? 1 : 0.6)
+                            .opacity(card.hasTab ? 1 : lit ? 0.85 : 0.55)
                     }
                 }
                 .frame(width: Self.mark)
                 .padding(.top, 1)
                 Text(card.title)
                     .font(.system(size: 14, weight: quiet ? .medium : .semibold))
-                    .foregroundStyle(Palette.cardTitle)
+                    .foregroundStyle(quiet ? Palette.closedRowText : Palette.cardTitle)
                     .lineSpacing(2)
                     // A draft's title is the whole message.
                     .lineLimit(card.status == .notStarted ? 6 : 4)
@@ -1670,23 +2091,31 @@ struct CardFace: View {
             }
             .padding(.leading, Self.mark + 9)
         }
-        .padding(.horizontal, 14)
+        .padding(.leading, card.color != nil ? 16 : 14)
+        .padding(.trailing, 14)
         .padding(.vertical, 13)
         .frame(maxWidth: .infinity, alignment: .leading)
         // The mark the session has in the sidebar, where it has it there.
         .overlay(alignment: .leading) {
-            if let color = card.color { Capsule().fill(color.color).frame(width: 3).padding(.vertical, 10).padding(.leading, 4) }
+            if let color = card.color { Capsule().fill(color.color).frame(width: 3).padding(.vertical, 10).padding(.leading, 3) }
         }
         .background {
             let shape = RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
             shape
-                .fill(Self.surface)
+                .fill(card.status == .notStarted ? Self.surface.opacity(0.75) : Self.surface)
                 .shadow(color: .black.opacity(elevated ? 0.14 : 0), radius: elevated ? 5 : 0, y: elevated ? 2 : 0)
             if fill != .clear {
                 shape.fill(fill)
             }
         }
-        .overlay(RoundedRectangle(cornerRadius: Self.radius, style: .continuous).strokeBorder(line, lineWidth: lineWidth))
+        .overlay {
+            let shape = RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
+            if card.status == .notStarted {
+                shape.strokeBorder(line, style: StrokeStyle(lineWidth: lineWidth, dash: [4, 3]))
+            } else {
+                shape.strokeBorder(line, lineWidth: lineWidth)
+            }
+        }
     }
 }
 
@@ -2293,12 +2722,32 @@ private struct BoardTipView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(card.title).fontWeight(.semibold).lineLimit(card.id.planned == nil ? 3 : 14)
+            HStack(spacing: 8) {
+                if let agent = card.agent { AgentBadge(agent: agent, size: 12) }
+                if let project = card.project {
+                    Text(project.name).truncationMode(.middle)
+                }
+                if let branch = said?.branch ?? board.lastMessages[card.id]?.branch {
+                    HStack(spacing: 3) { BranchMark(); Text(branch).truncationMode(.middle) }
+                }
+                Text(card.age).layoutPriority(1)
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(Palette.quietText)
+            .lineLimit(1)
             if let question = card.question { Text(question).lineLimit(6) }
             if let you = said?.you, you != card.title { Text("You: " + you).foregroundStyle(.secondary).lineLimit(2) }
             if let reply = said?.reply { Text(reply).lineLimit(8) }
             else if read, card.id.session != nil, said?.you == nil {
                 Text("No messages").foregroundStyle(.secondary)
             }
+            Rectangle().fill(Palette.hairline.opacity(0.6)).frame(height: 1).padding(.top, 2)
+            HStack(spacing: 10) {
+                Text("↩ Open")
+                Text("Space Close Preview")
+            }
+            .font(.system(size: 10.5))
+            .foregroundStyle(Palette.quietText)
         }
         .font(.system(size: 12))
         .lineSpacing(1.5)

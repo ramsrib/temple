@@ -46,6 +46,8 @@ final class BoardGeometry {
     /// so cards sliding beneath a stationary pointer don't re-render mid-swipe.
     private(set) var isScrolling = false
     private weak var hoveredView: BoardMouse.MouseView?
+    private weak var hoveredTracker: BoardHoverArea.TrackerView?
+    private var programmaticScrollUntil: ContinuousClock.Instant?
 
     deinit {
         for observer in observers.values { NotificationCenter.default.removeObserver(observer) }
@@ -96,6 +98,16 @@ final class BoardGeometry {
 
     func unregisterHoverTracker(_ tracker: BoardHoverArea.TrackerView) {
         hoverTrackers.remove(tracker)
+        if hoveredTracker === tracker { hoveredTracker = nil }
+    }
+
+    func setHoveredTracker(_ tracker: BoardHoverArea.TrackerView) {
+        if hoveredTracker !== tracker { hoveredTracker?.clearHoverFromMutualExclusion() }
+        hoveredTracker = tracker
+    }
+
+    func clearHoveredTracker(_ tracker: BoardHoverArea.TrackerView) {
+        if hoveredTracker === tracker { hoveredTracker = nil }
     }
 
     func setHovered(_ view: BoardMouse.MouseView) {
@@ -128,6 +140,8 @@ final class BoardGeometry {
             isScrolling = true
             hoveredView?.clearHoverForScroll()
             hoveredView = nil
+            hoveredTracker?.clearHoverForScroll()
+            hoveredTracker = nil
             for tracker in hoverTrackers.allObjects {
                 tracker.clearHoverForScroll()
             }
@@ -145,12 +159,12 @@ final class BoardGeometry {
             }
         }
         wheelScrollSettle = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16, execute: work)
     }
 
     private func finishScrollingIfSettled() {
         pruneDetachedLiveScrolls()
-        guard activeLiveScrolls.allObjects.isEmpty else { return }
+        guard activeLiveScrolls.allObjects.isEmpty, wheelScrollSettle == nil else { return }
         isScrolling = false
         for tracker in hoverTrackers.allObjects {
             tracker.syncHoverAfterScroll()
@@ -211,6 +225,7 @@ final class BoardGeometry {
 
     func reveal(_ part: Part) {
         guard let view = view(part) else { return }
+        programmaticScrollUntil = .now + .milliseconds(80)
         // Grouped, a project's bar stays over the top of the list.
         let above: CGFloat = scrollView(.projects) == nil ? 10 : 10 + BoardLayout.projectBar
         var room = view.bounds.insetBy(dx: -8, dy: 0)
@@ -219,12 +234,26 @@ final class BoardGeometry {
         view.scrollToVisible(room)
     }
 
+    /// Scrolls the horizontal columns container by `deltaX` (clamped), marked
+    /// programmatic so hover suppression isn't triggered as user scrolling.
+    func scrollColumns(by deltaX: CGFloat) {
+        guard abs(deltaX) > 0.5, let scroll = scrollView(.columns), let document = scroll.documentView else { return }
+        let clip = scroll.contentView
+        let maxX = max(0, document.frame.width - clip.bounds.width)
+        let targetX = max(0, min(maxX, clip.bounds.origin.x + deltaX))
+        guard abs(targetX - clip.bounds.origin.x) > 0.5 else { return }
+        programmaticScrollUntil = .now + .milliseconds(80)
+        clip.scroll(to: CGPoint(x: targetX, y: clip.bounds.origin.y))
+        scroll.reflectScrolledClipView(clip)
+    }
+
     /// Before a project folds with its top scrolled away: its bar is at the top
     /// of the list then, and stays there, under the pointer that clicked it.
     func holdBar(of project: ProjectKey) {
         guard let scroll = scrollView(.projects), let document = scroll.documentView, let panel = view(.project(project)) else { return }
         let top = panel.convert(panel.bounds, to: document).minY, clip = scroll.contentView
         guard top < clip.bounds.minY else { return }
+        programmaticScrollUntil = .now + .milliseconds(80)
         clip.scroll(to: CGPoint(x: clip.bounds.minX, y: top))
         scroll.reflectScrolledClipView(clip)
     }
@@ -233,9 +262,11 @@ final class BoardGeometry {
     func track(_ part: Part) {
         guard let scroll = scrollView(part) else { return }
         if let saved = offsets[part], saved != scroll.contentView.bounds.origin {
+            programmaticScrollUntil = .now + .milliseconds(80)
             scroll.contentView.scroll(to: saved)
             scroll.reflectScrolledClipView(scroll.contentView)
         }
+        offsets[part] = scroll.contentView.bounds.origin
         if part == .projects { updateStickyY() }
         if part == .columns { updateStickyX() }
         scroll.contentView.postsBoundsChangedNotifications = true
@@ -244,14 +275,19 @@ final class BoardGeometry {
             forName: NSView.boundsDidChangeNotification, object: scroll.contentView, queue: .main) { [weak self, weak scroll] _ in
                 MainActor.assumeIsolated {
                     guard let self, let scroll, scroll.window != nil else { return }
-                    self.offsets[part] = scroll.contentView.bounds.origin
+                    let origin = scroll.contentView.bounds.origin
+                    let previous = self.offsets[part]
+                    let moved = previous.map { abs($0.x - origin.x) > 0.5 || abs($0.y - origin.y) > 0.5 } ?? false
+                    self.offsets[part] = origin
                     if part == .projects { self.updateStickyY() }
                     if part == .columns { self.updateStickyX() }
-                    // The person's own scrolling, not the page following
-                    // the arrow keys.
-                    if NSApp.currentEvent?.type == .scrollWheel {
+                    let programmatic = self.programmaticScrollUntil.map { ContinuousClock.now < $0 } ?? false
+                    // Trackpad momentum frames often arrive with a nil or
+                    // applicationDefined currentEvent rather than .scrollWheel,
+                    // so suppress hover on any non-programmatic scroll movement.
+                    if NSApp.currentEvent?.type == .scrollWheel || (moved && !programmatic) {
                         self.noteWheelScroll()
-                        self.onScroll?()
+                        if NSApp.currentEvent?.type == .scrollWheel { self.onScroll?() }
                     }
                 }
             }
@@ -467,6 +503,21 @@ struct BoardHoverArea: NSViewRepresentable {
             let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self)
             addTrackingArea(area)
             tracking = area
+            // Recreating a tracking area during scroll can swallow a pending
+            // mouseExited event; drop stale hover if the pointer is no longer inside.
+            if reportedHover {
+                if geometry?.isScrolling == true {
+                    clearHoverForScroll()
+                } else if let window, window.isKeyWindow {
+                    let local = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+                    if !visibleRect.contains(local) {
+                        pointerInside = false
+                        reportedHover = false
+                        geometry?.clearHoveredTracker(self)
+                        onHover(false)
+                    }
+                }
+            }
         }
 
         override func viewDidMoveToWindow() {
@@ -493,20 +544,30 @@ struct BoardHoverArea: NSViewRepresentable {
             pointerInside = true
             if geometry?.isScrolling != true, !reportedHover {
                 reportedHover = true
+                geometry?.setHoveredTracker(self)
                 onHover(true)
             }
         }
 
         override func mouseEntered(with event: NSEvent) {
+            if geometry?.isScrolling == true || NSApp.currentEvent?.type == .scrollWheel {
+                pointerInside = true
+                return
+            }
+            if let window, window.isKeyWindow {
+                let local = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+                guard visibleRect.contains(local) else { return }
+            }
             pointerInside = true
-            if geometry?.isScrolling == true { return }
             guard !reportedHover else { return }
             reportedHover = true
+            geometry?.setHoveredTracker(self)
             onHover(true)
         }
 
         override func mouseExited(with event: NSEvent) {
             pointerInside = false
+            geometry?.clearHoveredTracker(self)
             guard reportedHover else { return }
             reportedHover = false
             onHover(false)
@@ -515,7 +576,13 @@ struct BoardHoverArea: NSViewRepresentable {
         func clearHoverForScroll() {
             guard reportedHover else { return }
             reportedHover = false
+            geometry?.clearHoveredTracker(self)
             onHover(false)
+        }
+
+        func clearHoverFromMutualExclusion() {
+            pointerInside = false
+            clearHoverForScroll()
         }
 
         func syncHoverAfterScroll() {
@@ -529,6 +596,7 @@ struct BoardHoverArea: NSViewRepresentable {
             }
             guard shouldHover != reportedHover else { return }
             reportedHover = shouldHover
+            if shouldHover { geometry?.setHoveredTracker(self) } else { geometry?.clearHoveredTracker(self) }
             onHover(shouldHover)
         }
     }
@@ -604,10 +672,20 @@ final class BoardDrag: ObservableObject {
     @Published private(set) var column: ColumnInHand?
     let ghost = BoardGhost()
 
+    /// When starting a drag reveals previously hidden empty columns, keeps the
+    /// target inside the card's source column until the pointer moves a clear
+    /// horizontal distance so narrowing columns cannot drop a vertical reorder
+    /// or small slip into a neighbouring column (such as Done).
+    private struct RelayoutAnchor {
+        var originX: CGFloat
+        var sourceColumnID: String
+    }
+
     private unowned let board: BoardModel
     private var geometry: BoardGeometry { board.geometry }
     private var grip = CGPoint.zero
     private var pointer = CGPoint.zero
+    private var relayoutAnchor: RelayoutAnchor?
     private var monitor: Any?
     private var resign: NSObjectProtocol?
     private var scroller: Timer?
@@ -631,12 +709,31 @@ final class BoardDrag: ObservableObject {
         ghost.landing = false
         ghost.origin = frame.origin
         self.undoManager = undoManager
-        let said = board.lastMessages[id], shows = board.snapshot.column(of: id)?.showsLastMessages ?? false
+        let visibleBefore = BoardPage.visibleColumns(board: board, drag: self)
+        let allUncollapsed = board.snapshot.columns.filter { !$0.collapsed }
+        let revealsEmptyColumns = visibleBefore.count < allUncollapsed.count
+        let sourceColumn = board.snapshot.column(of: id)
+        let said = board.lastMessages[id], shows = sourceColumn?.showsLastMessages ?? false
         let projectFloorHeight = board.snapshot.grouped ? geometry.frame(.project(lead.project))?.height : nil
-        cards = Cards(ids: board.targets(of: id), lead: lead, lastMessage: shows ? said?.reply : nil, branch: said?.branch,
-                      size: frame.size, projectFloorHeight: projectFloorHeight)
+        let picked = Cards(ids: board.targets(of: id), lead: lead, lastMessage: shows ? said?.reply : nil, branch: said?.branch,
+                           size: frame.size, projectFloorHeight: projectFloorHeight)
+        let startPoint = geometry.point(event)
+        if revealsEmptyColumns, let sourceColumn {
+            relayoutAnchor = RelayoutAnchor(originX: startPoint.x, sourceColumnID: sourceColumn.id)
+        } else {
+            relayoutAnchor = nil
+        }
+        cards = picked
+        if revealsEmptyColumns, let sourceID = sourceColumn?.id {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.cards == picked,
+                      let newFrame = self.geometry.frame(.column(sourceID)) else { return }
+                let desiredMinX = startPoint.x - min(self.grip.x, newFrame.width / 2)
+                self.geometry.scrollColumns(by: newFrame.minX - desiredMinX)
+            }
+        }
         follow()
-        moved(geometry.point(event))
+        moved(startPoint)
     }
 
     private func moved(_ point: CGPoint) {
@@ -644,17 +741,31 @@ final class BoardDrag: ObservableObject {
         if column != nil { return movedColumn() }
         guard let cards, !ghost.landing else { return }
         ghost.origin = CGPoint(x: point.x - grip.x, y: point.y - grip.y)
-        let next = cardTarget(cards)
+        var lockedColumn: String?
+        if let anchor = relayoutAnchor {
+            if abs(point.x - anchor.originX) < 24 {
+                lockedColumn = anchor.sourceColumnID
+            } else {
+                relayoutAnchor = nil
+            }
+        }
+        let next = cardTarget(cards, lockedColumn: lockedColumn)
         if next != target { withAnimation(Self.settle) { target = next } }
     }
 
     static let settle = Animation.easeOut(duration: 0.18)
 
-    private func cardTarget(_ cards: Cards) -> Target? {
+    private func cardTarget(_ cards: Cards, lockedColumn: String? = nil) -> Target? {
         let columns = board.snapshot.columns
-        guard let over = columns.first(where: { column in
-            !column.collapsed && geometry.frame(.column(column.id)).map { pointer.x >= $0.minX - 5 && pointer.x <= $0.maxX + 5 && pointer.y >= $0.minY - 20 } ?? false
-        }) else { return target }   // between two columns: where it was
+        let over: BoardSnapshot.Column?
+        if let lockedColumn {
+            over = columns.first { $0.id == lockedColumn && !$0.collapsed }
+        } else {
+            over = columns.first { column in
+                !column.collapsed && geometry.frame(.column(column.id)).map { pointer.x >= $0.minX - 5 && pointer.x <= $0.maxX + 5 && pointer.y >= $0.minY - 20 } ?? false
+            }
+        }
+        guard let over else { return target }   // between two columns: where it was
         let middle = ghost.origin.y + cards.size.height / 2
         // Grouped by project, a card can only sit among its own project's.
         let candidates = Self.candidates(in: over, for: cards, grouped: board.snapshot.grouped)
@@ -722,7 +833,7 @@ final class BoardDrag: ObservableObject {
     // MARK: A column
 
     func beginColumn(_ id: String, from: CGPoint, event: NSEvent, undoManager: UndoManager?) {
-        let order = board.snapshot.columns.filter { !$0.collapsed }.map(\.id)
+        let order = BoardPage.visibleColumns(board: board, drag: self).map(\.id)
         guard !active, order.count > 1, let frame = columnFrames(order)[id] else { return }
         board.held = true
         self.undoManager = undoManager
@@ -842,7 +953,7 @@ final class BoardDrag: ObservableObject {
 
     private func end() {
         stopFollowing()
-        cards = nil; target = nil; column = nil
+        cards = nil; target = nil; column = nil; relayoutAnchor = nil
         ghost.columnOffset = 0; ghost.landing = false
         undoManager = nil
         board.held = false

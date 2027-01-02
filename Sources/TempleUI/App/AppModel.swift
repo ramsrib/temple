@@ -889,12 +889,16 @@ public final class AppModel: ObservableObject {
         openSessions.activeTab?.kind == .history
     }
 
-    /// ⌘F: the terminal's find bar — or, on the History tab (no terminal to
-    /// find in), History's own search field.
+    /// ⌘F: the terminal's find bar — or, on History / Board (no terminal to
+    /// find in), that page's own search field.
     public func findInActiveTerminal() {
         guard !panelPresented else { return }
         if historyActive {
             history.requestSearchFocus()
+            return
+        }
+        if boardActive {
+            board.openSearch()
             return
         }
         activeTerminalFind?.open()

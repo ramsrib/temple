@@ -169,6 +169,8 @@ struct BoardState: Codable, Equatable {
     /// person chose last.
     var sendsNewMessages = false
     var groupsByProject = true
+    /// Hide columns that currently have zero cards (except during drag/compose).
+    var hidesEmptyColumns = false
     /// Projects collapsed while the Board is grouped by project: a project is
     /// one panel across every column, so it folds as one.
     var foldedProjects: Set<ProjectKey> = []
@@ -214,7 +216,7 @@ struct BoardState: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case columns, placements, planned, sent, asking
         case sendsNewMessages = "sends_new_messages"
-        case groupsByProject = "groups_by_project", foldedProjects = "folded_projects"
+        case groupsByProject = "groups_by_project", hidesEmptyColumns = "hides_empty_columns", foldedProjects = "folded_projects"
     }
 
     init(from decoder: Decoder) throws {
@@ -233,6 +235,7 @@ struct BoardState: Codable, Equatable {
             .map { SessionKey(id: $0.sessionID, host: HostID(rawValue: $0.host)) })
         sendsNewMessages = try values.decodeIfPresent(Bool.self, forKey: .sendsNewMessages) ?? false
         groupsByProject = try values.decodeIfPresent(Bool.self, forKey: .groupsByProject) ?? true
+        hidesEmptyColumns = try values.decodeIfPresent(Bool.self, forKey: .hidesEmptyColumns) ?? false
         foldedProjects = Set((try values.decodeIfPresent([SavedProject].self, forKey: .foldedProjects) ?? [])
             .map { ProjectKey(host: HostID(rawValue: $0.host), path: $0.directory) })
     }
@@ -246,6 +249,7 @@ struct BoardState: Codable, Equatable {
         try values.encode(asking.sorted().map { SavedSession(sessionID: $0.id, host: $0.host.rawValue) }, forKey: .asking)
         try values.encode(sendsNewMessages, forKey: .sendsNewMessages)
         try values.encode(groupsByProject, forKey: .groupsByProject)
+        try values.encode(hidesEmptyColumns, forKey: .hidesEmptyColumns)
         try values.encode(foldedProjects.map { SavedProject(host: $0.host.rawValue, directory: $0.path) }
             .sorted { ($0.host, $0.directory) < ($1.host, $1.directory) }, forKey: .foldedProjects)
     }

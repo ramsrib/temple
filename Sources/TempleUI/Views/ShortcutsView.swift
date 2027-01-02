@@ -67,6 +67,7 @@ struct ShortcutsView: View {
     ]
 
     private static let board: [Shortcut] = [
+        .init(keys: "⌘F", action: "Find in Board"),
         .init(keys: "↑↓←→", action: "Move between cards"),
         .init(keys: "↩", action: "Open the card's session, or edit a draft"),
         .init(keys: "Space", action: "Preview the card"),

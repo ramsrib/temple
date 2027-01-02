@@ -985,7 +985,7 @@ struct KeyCatcher: NSViewRepresentable {
                 if editor?.hasMarkedText() != true,
                    let command = BoardKeys.route(keyCode: event.keyCode, modifiers: event.modifierFlags,
                                                  editing: editor != nil, writing: editor.map(model.board.geometry.holds) ?? false,
-                                                 message: model.board.composer != nil && model.board.renaming == nil,
+                                                 message: model.board.composer != nil && model.board.renaming == nil && !model.board.searchFocused,
                                                  control: model.board.composer?.control != nil) {
                     BoardKeys.perform(command, on: model.board, undoManager: event.window?.undoManager)
                     return true
@@ -1053,11 +1053,13 @@ struct KeyCatcher: NSViewRepresentable {
             case "H":   // ⌘⇧H — home; plain ⌘H stays the system Hide
                 model.openSessions.showHome(); return true
             case "f":
-                // Find in the terminal. With no terminal showing the key falls
-                // through to the (disabled) menu item; sidebar search is a click.
+                // Find in the terminal or Board. With no terminal or Board
+                // showing the key falls through to the menu item (History uses
+                // it; elsewhere it is disabled); sidebar search is a click.
                 // Under a floating panel the key is swallowed: the panel owns
                 // the keyboard, and the bar must not take focus beneath it.
                 if model.panelPresented { return true }
+                if model.boardActive { model.findInActiveTerminal(); return true }
                 guard let find = model.activeTerminalFind else { return false }
                 find.open(); return true
             case "g", "G":
